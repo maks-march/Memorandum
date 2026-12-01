@@ -6,7 +6,7 @@
 #  его отдаёт /api/health в поле version: по нему smoke подтверждает, что на стенде
 #  именно эта сборка. При локальной сборке остаётся "local".
 # ─────────────────────────────────────────────────────────────────────────────
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 ARG SOURCE_REVISION=local
 WORKDIR /src
 COPY backend/ backend/
