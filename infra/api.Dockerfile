@@ -14,7 +14,7 @@ RUN dotnet restore backend/src/Memorandum.Api/Memorandum.Api.csproj
 RUN dotnet publish backend/src/Memorandum.Api/Memorandum.Api.csproj -c Release -o /app --no-restore \
     -p:SourceRevisionId=${SOURCE_REVISION}
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:11.0 AS runtime
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends wget \
     && rm -rf /var/lib/apt/lists/*
