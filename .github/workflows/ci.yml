@@ -21,6 +21,33 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
+    # Тесты работают на живых Postgres и Redis с localhost — поднимаем оба рядом с job.
+    # Без Postgres падает любой тест, которому нужна схема; без Redis — коды и сценарий смены пароля.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: memorandum
+          POSTGRES_USER: memorandum
+          POSTGRES_PASSWORD: memorandum
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U memorandum -d memorandum"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
     steps:
       - uses: actions/checkout@v4
 
@@ -38,11 +65,36 @@ jobs:
       - name: Сборка
         run: dotnet build backend/Memorandum.slnx --no-restore -c Release
 
+      - name: Ждать Postgres и Redis
+        run: |
+          for _ in {1..30}; do
+            if docker run --rm --network host redis:7-alpine redis-cli -h 127.0.0.1 ping | grep -q PONG; then
+              echo "Redis готов"
+              break
+            fi
+            sleep 1
+          done
+
+          for _ in {1..30}; do
+            if docker run --rm --network host postgres:17-alpine \
+                 pg_isready -h 127.0.0.1 -U memorandum -d memorandum; then
+              echo "Postgres готов"
+              exit 0
+            fi
+            sleep 1
+          done
+
+          echo "Postgres не поднялся за 30 с"
+          exit 1
+
       - name: Тесты
+        env:
+          REDIS: localhost:6379
+          POSTGRES: "Host=localhost;Port=5432;Database=memorandum;Username=memorandum;Password=memorandum"
         run: >
           dotnet test backend/Memorandum.slnx
           --no-build -c Release
-          --logger "console;verbosity=normal"
+          --logger "console;verbosity=minimal"
           --logger "trx;LogFileName=tests.trx"
           --results-directory ${{ github.workspace }}/test-results
 
@@ -108,7 +160,7 @@ jobs:
       - name: shellcheck
         run: |
           docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable \
-            infra/prod-up.sh
+            infra/prod-up.sh backend/migrations.sh
 
       - name: Подготовить .env
         run: cp infra/.env.example infra/.env
@@ -123,43 +175,87 @@ jobs:
           docker build -f infra/api.Dockerfile -t memorandum-api:ci .
           docker build -f infra/web.Dockerfile -t memorandum-web:ci .
 
-      - name: api-образ отвечает на health в прод-конфиге
+      # Проверяем артефакт: образ должен стартовать в прод-конфиге и отвечать.
+      # Postgres для этого не нужен — у сервиса api-ci миграции на старте
+      # выключены (Database__ApplyMigrationsOnStartup=false), иначе старт
+      # зависел бы от готовности базы.
+      - name: Запустить api-образ в прод-конфиге
         run: |
           set -eu
-          docker run -d --name api-ci -p 18080:8080 \
-            -e AllowedHosts=localhost \
-            -e Database__Provider=Postgres \
-            -e ConnectionStrings__Postgres="Host=db;Port=5432;Database=x;Username=u;Password=p" \
-            -e Proxy__TrustedNetworks__0=172.16.0.0/12 \
-            memorandum-api:ci
+          docker rm -f api-ci >/dev/null 2>&1 || true
 
+          # Без --rm: удалённый контейнер не отдаст логи, если упал на старте.
+          API_IMAGE=memorandum-api IMAGE_TAG=ci \
+            docker compose -f infra/docker-compose.prod.yml --env-file infra/.env \
+            run -d --no-deps --name api-ci --service-ports api-ci
+
+      - name: api-ответ отвечает на health
+        run: |
+          set -eu
+          up=0
           for i in $(seq 1 30); do
             if curl -fsS -m 2 -o /dev/null http://localhost:18080/api/health; then
               echo "health ответил за $((i * 2)) с"
+              up=1
               break
+            fi
+            if [ "$(docker inspect -f '{{.State.Running}}' api-ci 2>/dev/null || echo false)" != "true" ]; then
+              echo "контейнер api-ci завершился на старте:"
+              docker logs api-ci || true
+              exit 1
             fi
             sleep 2
           done
 
+          if [ "$up" -ne 1 ]; then
+            echo "health не ответил за 60 с:"
+            docker logs api-ci || true
+            exit 1
+          fi
+
           body="$(curl -fsS http://localhost:18080/api/health)"
           echo "$body"
           echo "$body" | grep -q '"environment":"Production"'
-          docker rm -f api-ci
 
       - name: api-образ без AllowedHosts падает (fail-fast на артефакте)
         run: |
           set -eu
-          if docker run --name api-nohosts \
-               -e Database__Provider=Postgres \
-               -e ConnectionStrings__Postgres="Host=db;Port=5432;Database=x;Username=u;Password=p" \
-               -e Proxy__TrustedNetworks__0=172.16.0.0/12 \
-               memorandum-api:ci; then
+          if API_IMAGE=memorandum-api IMAGE_TAG=ci \
+             docker compose -f infra/docker-compose.prod.yml --env-file infra/.env \
+               run --rm --no-deps -e AllowedHosts="" api-ci; then
             echo "контейнер стартовал без AllowedHosts — fail-fast не работает"
-            docker rm -f api-nohosts || true
             exit 1
           fi
-          docker rm -f api-nohosts || true
           echo "контейнер завершился с ошибкой, как и требовалось"
+
+      - name: api-образ без Smtp__From падает
+        run: |
+          set -eu
+          if API_IMAGE=memorandum-api IMAGE_TAG=ci \
+             docker compose -f infra/docker-compose.prod.yml --env-file infra/.env \
+               run --rm --no-deps -e Smtp__From="" api-ci; then
+            echo "контейнер стартовал без адреса отправителя — fail-fast не работает"
+            exit 1
+          fi
+          echo "контейнер завершился с ошибкой, как и требовалось"
+
+      - name: api-образ без PasswordReset__CodePepper падает
+        run: |
+          set -eu
+          if API_IMAGE=memorandum-api IMAGE_TAG=ci \
+             docker compose -f infra/docker-compose.prod.yml --env-file infra/.env \
+               run --rm --no-deps -e PasswordReset__CodePepper="" api-ci; then
+            echo "контейнер стартовал без соли кодов — fail-fast не работает"
+            exit 1
+          fi
+          echo "контейнер завершился с ошибкой, как и требовалось"
+
+      - name: Убрать контейнеры
+        if: always()
+        run: |
+          docker rm -f api-ci || true
+          docker compose -f infra/docker-compose.prod.yml --env-file infra/.env \
+            down -v --remove-orphans || true
 
       - name: nginx -t (HTTP-шаблон)
         run: |

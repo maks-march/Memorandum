@@ -70,3 +70,6 @@ backups/
 DESIGN.md
 PRODUCT.md
 
+AGENTS.md
+.tools*
+.vscode
