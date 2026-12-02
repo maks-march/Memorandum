@@ -1,125 +1,52 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { fetchHealth, type HealthResult } from './api';
-
-const isDev = import.meta.env.DEV;
-const proxyTarget = import.meta.env.VITE_API_TARGET ?? 'http://localhost:5000';
-
-/** Версия статики: в CI подставляется короткий git sha, локально — "local". */
-const appVersion = import.meta.env.VITE_APP_VERSION ?? 'local';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { AppLayout } from '@/components/layout/AppLayout/AppLayout';
+import { AuthLayout } from '@/components/layout/AuthLayout/AuthLayout';
+import { DashboardLayout } from '@/components/layout/DashboardLayout/DashboardLayout';
+import { HomePage } from '@/pages/HomePage/HomePage';
+import { LoginPage } from '@/pages/LoginPage/LoginPage';
+import { RegisterPage } from '@/pages/RegisterPage/RegisterPage';
+import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage/ForgotPasswordPage';
+import { ResetPasswordPage } from '@/pages/ResetPasswordPage/ResetPasswordPage';
+import { ProjectsPage } from '@/pages/ProjectsPage/ProjectsPage';
+import { NewProjectPage } from '@/pages/NewProjectPage/NewProjectPage';
+import { DocumentsPage } from '@/pages/DocumentsPage/DocumentsPage';
+import { NewDocumentPage } from '@/pages/NewDocumentPage/NewDocumentPage';
+import { ImportDocumentPage } from '@/pages/ImportDocumentPage/ImportDocumentPage';
+import { OrganizationPage } from '@/pages/OrganizationPage/OrganizationPage';
+import { AdminPage } from '@/pages/AdminPage/AdminPage';
 
 export default function App() {
-  const [health, setHealth] = useState<HealthResult | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  const lastRequest = useRef(0);
-  const alive = useRef(true);
-
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
-
-  const call = useCallback(async (path: string) => {
-    const id = ++lastRequest.current;
-    setLoading(true);
-
-    const result = await fetchHealth(path);
-
-    if (!alive.current || id !== lastRequest.current) return;
-
-    setHealth(result);
-    setLoading(false);
-  }, []);
-
-  useEffect(() => {
-    void call('/api/health');
-  }, [call]);
-
   return (
-    <main className="page">
-      <header className="head">
-        <h1>Memorandum · health</h1>
-        <div className="badges">
-          <span className={`badge ${isDev ? 'badge-dev' : 'badge-prod'}`}>
-            {isDev ? 'DEV (vite)' : 'PROD (static build)'}
-          </span>
-          <span className="badge" title="версия сборки статики (git sha)">
-            сборка: {appVersion}
-          </span>
-          {health?.ok && (
-            <span className="badge badge-api">
-              ответ от: {health.data.mode === 'mock' ? 'MOCK' : 'API'}
-            </span>
-          )}
-          {loading && <span className="badge">загрузка…</span>}
-        </div>
-      </header>
+    <BrowserRouter>
+      <Routes>
+        {/* Главная страница с хейдером по макету Figma */}
+        <Route element={<AppLayout />}>
+          <Route path="/" element={<HomePage />} />
+        </Route>
 
-      <section className="card">
-        <p className="hint">
-          Запросы идут по относительным путям. Версия API — сегмент URL:{' '}
-          <code>/api/v1/system/info</code>; health от версии не зависит
-          (<code>/api/health</code>).
-          {isDev ? (
-            <>
-              {' '}В dev их проксирует Vite на <code>{proxyTarget}</code>.
-            </>
-          ) : (
-            <> В этой сборке запросы обрабатывает сервер, раздающий статику (в проде — nginx).</>
-          )}
-        </p>
+        {/* Экраны авторизации и восстановления доступа (split-макет без хедера) */}
+        <Route element={<AuthLayout />}>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<RegisterPage />} />
+          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
+        </Route>
 
-        <div className="actions">
-          <button onClick={() => void call('/api/health')} disabled={loading}>
-            GET /api/health
-          </button>
-          <button onClick={() => void call('/api/v1/auth/csrf')} disabled={loading} className="secondary">
-            GET /api/v1/auth/csrf
-          </button>
-          <button onClick={() => void call('/api/v1/system/info')} disabled={loading} className="secondary">
-            GET /api/v1/system/info
-          </button>
-        </div>
-      </section>
+        {/* Раздел проектов и документов с левым сайдбаром (макет Figma) */}
+        <Route element={<DashboardLayout />}>
+          <Route path="/projects" element={<ProjectsPage />} />
+          <Route path="/projects/new" element={<NewProjectPage />} />
+          <Route path="/documents" element={<DocumentsPage />} />
+          <Route path="/projects/:projectId/documents" element={<DocumentsPage />} />
+          <Route path="/projects/:projectId/documents/new" element={<NewDocumentPage />} />
+          <Route path="/projects/:projectId/documents/import" element={<ImportDocumentPage />} />
+          <Route path="/organization" element={<OrganizationPage />} />
+          <Route path="/admin" element={<AdminPage />} />
+        </Route>
 
-      <section className="card">
-        <div className="result-head">
-          <h2>Результат</h2>
-          {health && (
-            <span className={health.ok ? 'ok' : 'err'}>
-              {health.ok ? `200 OK · ${health.ms} ms` : `ошибка · ${health.ms} ms`}
-            </span>
-          )}
-        </div>
-
-        {!health && <p className="hint">Нет данных.</p>}
-
-        {health && health.ok && (
-          <>
-            <table className="kv">
-              <tbody>
-                <tr><th>status</th><td>{health.data.status}</td></tr>
-                <tr><th>mode</th><td>{health.data.mode}</td></tr>
-                <tr><th>environment</th><td>{health.data.environment}</td></tr>
-                <tr><th>database</th><td>{health.data.database}</td></tr>
-                <tr><th>version</th><td>{health.data.version}</td></tr>
-                <tr><th>machine</th><td>{health.data.machine}</td></tr>
-                <tr><th>timeUtc</th><td>{health.data.timeUtc}</td></tr>
-              </tbody>
-            </table>
-            <pre className="json">{JSON.stringify(health.data, null, 2)}</pre>
-          </>
-        )}
-
-        {health && !health.ok && (
-          <>
-            <p className="err">{health.error}</p>
-            <pre className="json">{health.error}</pre>
-          </>
-        )}
-      </section>
-    </main>
+        {/* Фоллбек для любых других путей */}
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </BrowserRouter>
   );
 }
