@@ -13,4 +13,9 @@ public interface IUserRepository : IRepository<User>
 
     /// <summary>Отслеживаемый пользователь: нужен сценариям, которые меняют состояние.</summary>
     Task<User?> GetForUpdateAsync(long id, CancellationToken cancellationToken = default);
+
+    /// <summary>ФИО по идентификаторам: списки показывают ответственных без N+1.</summary>
+    Task<IReadOnlyDictionary<long, string>> GetFullNamesAsync(
+        IReadOnlyCollection<long> ids,
+        CancellationToken cancellationToken = default);
 }

@@ -8,7 +8,17 @@ public sealed record ActiveMembership(
     long OrganizationId,
     string OrganizationName,
     OrganizationRole Role,
-    string? Position);
+    string? Position)
+{
+    /// <summary>Читать данные организации может любая роль, включая наблюдателя.</summary>
+    public bool CanRead => Role is OrganizationRole.OrgAdmin or OrganizationRole.Editor or OrganizationRole.Viewer;
+
+    /// <summary>Менять проекты и документы может администратор и редактор.</summary>
+    public bool CanWrite => Role is OrganizationRole.OrgAdmin or OrganizationRole.Editor;
+
+    /// <summary>Приглашения и роли сотрудников — только администратор организации.</summary>
+    public bool IsOrgAdmin => Role == OrganizationRole.OrgAdmin;
+}
 
 public interface IOrganizationRepository : IRepository<Organization>
 {

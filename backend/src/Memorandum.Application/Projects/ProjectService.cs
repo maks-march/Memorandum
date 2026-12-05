@@ -1,0 +1,185 @@
+using FluentValidation;
+using Memorandum.Application.Abstractions;
+using Memorandum.Application.Common;
+using Memorandum.Application.Projects.Models;
+using Memorandum.Domain.Common;
+using Memorandum.Domain.Documents;
+using Memorandum.Domain.Projects;
+using Memorandum.Domain.Users;
+
+namespace Memorandum.Application.Projects;
+
+public sealed class ProjectService(
+    IProjectRepository projects,
+    IOrganizationRepository organizations,
+    IUserRepository users,
+    ICurrentUser currentUser,
+    IValidator<ProjectPageRequest> pageValidator) : IProjectService
+{
+    public async Task<Result<ProjectPageDto>> GetPageAsync(
+        ProjectPageRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var validation = await pageValidator.ValidateAsync(request, cancellationToken);
+        if (!validation.IsValid)
+            return Result<ProjectPageDto>.Failure(validation.ToError());
+
+        if (currentUser.Id is not { } userId)
+            return Result<ProjectPageDto>.Failure(Required());
+
+        var membership = await organizations.GetActiveMembershipAsync(userId, cancellationToken);
+
+        if (membership is null)
+            return Result<ProjectPageDto>.Failure(NoOrganization());
+
+        if (!membership.CanRead)
+            return Result<ProjectPageDto>.Failure(Forbidden("Роль не позволяет просматривать проекты."));
+
+        var query = new ProjectQuery(
+            request.Search,
+            request.Archived,
+            request.ResponsibleId,
+            ParseWorkType(request.WorkType),
+            request.Page,
+            request.PageSize);
+
+        var page = await projects.GetPageAsync(membership.OrganizationId, query, cancellationToken);
+        var items = await MapAsync(page.Items, cancellationToken);
+
+        return Result<ProjectPageDto>.Success(
+            new ProjectPageDto(items, page.Total, request.Page, request.PageSize));
+    }
+
+    public async Task<Result<ProjectDetailsDto>> GetDetailsAsync(
+        long projectId,
+        CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAsync(projectId, cancellationToken);
+        if (access.IsFailure)
+            return Result<ProjectDetailsDto>.Failure(access.Error);
+
+        var (project, membership) = access.Value;
+
+        if (!membership.CanRead)
+            return Result<ProjectDetailsDto>.Failure(Forbidden("Роль не позволяет просматривать проекты."));
+
+        var counts = await CountAsync(projectId, cancellationToken);
+        var item = await MapAsync(project, counts.Total, cancellationToken);
+
+        return Result<ProjectDetailsDto>.Success(new ProjectDetailsDto(item, counts));
+    }
+
+    public async Task<Result<ProjectDocumentsCountDto>> GetDocumentsCountAsync(
+        long projectId,
+        CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAsync(projectId, cancellationToken);
+        if (access.IsFailure)
+            return Result<ProjectDocumentsCountDto>.Failure(access.Error);
+
+        return access.Value.Membership.CanRead
+            ? Result<ProjectDocumentsCountDto>.Success(await CountAsync(projectId, cancellationToken))
+            : Result<ProjectDocumentsCountDto>.Failure(Forbidden("Роль не позволяет просматривать документы."));
+    }
+
+    /// <summary>Проект организации пользователя или ошибка доступа.</summary>
+    private async Task<Result<(Project Project, ActiveMembership Membership)>> ResolveAsync(
+        long projectId,
+        CancellationToken cancellationToken)
+    {
+        if (currentUser.Id is not { } userId)
+            return Result<(Project, ActiveMembership)>.Failure(Required());
+
+        var membership = await organizations.GetActiveMembershipAsync(userId, cancellationToken);
+
+        if (membership is null)
+            return Result<(Project, ActiveMembership)>.Failure(NoOrganization());
+
+        Guard.PositiveId(projectId, "Проект");
+        var project = await projects.GetByIdAsync(projectId, cancellationToken);
+
+        // Чужой проект неотличим от несуществующего: иначе по коду ответа
+        // можно перебрать проекты других организаций.
+        if (project is null || project.OrganizationId != membership.OrganizationId)
+            return Result<(Project, ActiveMembership)>.Failure(
+                Error.NotFound("Проект", projectId));
+
+        return Result<(Project, ActiveMembership)>.Success((project, membership));
+    }
+
+    private async Task<ProjectDocumentsCountDto> CountAsync(long projectId, CancellationToken cancellationToken)
+    {
+        var total = await projects.CountDocumentsAsync(projectId, cancellationToken: cancellationToken);
+        var draft = await projects.CountDocumentsAsync(projectId, [DocumentStatus.Draft], cancellationToken);
+        var verified = await projects.CountDocumentsAsync(projectId, [DocumentStatus.Verified], cancellationToken);
+        var hasErrors = await projects.CountDocumentsAsync(projectId, [DocumentStatus.HasErrors], cancellationToken);
+        var archived = await projects.CountDocumentsAsync(projectId, [DocumentStatus.Archived], cancellationToken);
+
+        return new ProjectDocumentsCountDto(total, draft, verified, hasErrors, archived);
+    }
+
+    private async Task<IReadOnlyList<ProjectListItemDto>> MapAsync(
+        IReadOnlyList<ProjectListItem> items,
+        CancellationToken cancellationToken)
+    {
+        var responsibleIds = items
+            .Select(item => item.Project.ResponsibleUserId)
+            .OfType<long>()
+            .Distinct()
+            .ToArray();
+
+        // Имена ответственных — одним запросом: иначе на строку приходится по запросу.
+        var names = responsibleIds.Length == 0
+            ? new Dictionary<long, string>()
+            : await users.GetFullNamesAsync(responsibleIds, cancellationToken);
+
+        return items
+            .Select(item => Map(item.Project, item.DocumentsCount, names))
+            .ToArray();
+    }
+
+    private async Task<ProjectListItemDto> MapAsync(
+        Project project,
+        int documentsCount,
+        CancellationToken cancellationToken)
+    {
+        var names = project.ResponsibleUserId is { } responsibleId
+            ? await users.GetFullNamesAsync([responsibleId], cancellationToken)
+            : new Dictionary<long, string>();
+
+        return Map(project, documentsCount, names);
+    }
+
+    private static ProjectListItemDto Map(
+        Project project,
+        int documentsCount,
+        IReadOnlyDictionary<long, string> names) =>
+        new(
+            project.Id,
+            project.Name,
+            project.ObjectName,
+            project.WorkType.ToString(),
+            project.ObjectKind.ToString(),
+            project.AddressText,
+            project.RegionCode,
+            project.OktmoCode,
+            project.OktmoName,
+            project.Code,
+            project.ResponsibleUserId is { } id && names.TryGetValue(id, out var fullName)
+                ? new ProjectResponsibleDto(id, fullName)
+                : null,
+            project.IsArchived,
+            documentsCount,
+            project.CreatedAt);
+
+    private static WorkType? ParseWorkType(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : Enum.Parse<WorkType>(value, ignoreCase: true);
+
+    private static Error Required() =>
+        Error.Business(ErrorCodes.InvalidCredentials, "Требуется вход.");
+
+    private static Error NoOrganization() =>
+        Error.Business(ErrorCodes.Forbidden, "Пользователь не состоит в организации.");
+
+    private static Error Forbidden(string message) => Error.Business(ErrorCodes.Forbidden, message);
+}
