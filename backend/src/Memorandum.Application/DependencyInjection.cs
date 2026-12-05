@@ -16,6 +16,7 @@ using Memorandum.Application.Projects.Validators;
 using Memorandum.Application.Documents;
 using Memorandum.Application.Documents.Models;
 using Memorandum.Application.Documents.Validators;
+using Memorandum.Application.Schemas;
 
 namespace Memorandum.Application;
 
@@ -33,6 +34,7 @@ public static class DependencyInjection
         services.AddScoped<IInviteCodeService, InviteCodeService>();
         services.AddScoped<IProjectService, ProjectService>();
         services.AddScoped<IDocumentService, DocumentService>();
+        services.AddScoped<ISchemaVersionService, SchemaVersionService>();
 
         services.AddScoped<IValidator<RegisterRequest>, RegisterRequestValidator>();
         services.AddScoped<IValidator<LoginRequest>, LoginRequestValidator>();
