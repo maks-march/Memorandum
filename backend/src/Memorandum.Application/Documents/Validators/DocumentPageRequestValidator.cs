@@ -1,0 +1,47 @@
+using FluentValidation;
+using Memorandum.Application.Documents.Models;
+using Memorandum.Domain.Documents;
+
+namespace Memorandum.Application.Documents.Validators;
+
+public sealed class DocumentPageRequestValidator : AbstractValidator<DocumentPageRequest>
+{
+    public const int MaxPageSize = 100;
+
+    /// <summary>Сортировки из макета: последнее изменение, название, статус.</summary>
+    public static readonly IReadOnlyCollection<string> Sorts = ["-updatedAt", "updatedAt", "title", "-title", "status"];
+
+    public DocumentPageRequestValidator()
+    {
+        RuleFor(request => request.Page)
+            .GreaterThan(0).WithMessage("Страница начинается с 1.")
+            .OverridePropertyName("page");
+
+        RuleFor(request => request.PageSize)
+            .InclusiveBetween(1, MaxPageSize)
+            .WithMessage($"Размер страницы — от 1 до {MaxPageSize}.")
+            .OverridePropertyName("pageSize");
+
+        RuleFor(request => request.ProjectId)
+            .GreaterThan(0).When(request => request.ProjectId is not null)
+            .WithMessage("Идентификатор проекта должен быть больше нуля.")
+            .OverridePropertyName("projectId");
+
+        RuleFor(request => request.AuthorId)
+            .GreaterThan(0).When(request => request.AuthorId is not null)
+            .WithMessage("Идентификатор автора должен быть больше нуля.")
+            .OverridePropertyName("authorId");
+
+        // Пустая строка в query-строке значит «все статусы».
+        RuleFor(request => request.Status)
+            .Must(value => string.IsNullOrWhiteSpace(value)
+                           || Enum.TryParse<DocumentStatus>(value, ignoreCase: true, out _))
+            .WithMessage("Статус: Draft, Verified, HasErrors или Archived.")
+            .OverridePropertyName("status");
+
+        RuleFor(request => request.Sort)
+            .Must(value => string.IsNullOrWhiteSpace(value) || Sorts.Contains(value))
+            .WithMessage($"Сортировка: {string.Join(", ", Sorts)}.")
+            .OverridePropertyName("sort");
+    }
+}

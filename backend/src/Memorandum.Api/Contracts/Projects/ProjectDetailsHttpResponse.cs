@@ -12,8 +12,6 @@ public sealed record ProjectDocumentsCountHttpResponse(
 {
     public static ProjectDocumentsCountHttpResponse From(ProjectDocumentsCountDto dto) =>
         new(dto.Total, dto.Draft, dto.Verified, dto.HasErrors, dto.Archived);
-    
-    public static ProjectDocumentsCountHttpResponse Mock() => new(Total: 3, Draft: 1, Verified: 1, HasErrors: 0, Archived: 1);
 }
 
 /// <summary>Карточка проекта: он сам и счётчики его документов.</summary>

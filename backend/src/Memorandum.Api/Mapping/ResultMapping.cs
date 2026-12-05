@@ -57,9 +57,20 @@ internal static class ResultMapping
         ErrorCodes.InviteCodeInvalid or ErrorCodes.InviteCodeExpired
             or ErrorCodes.InviteCodeMissing => StatusCodes.Status422UnprocessableEntity,
         ErrorCodes.InvalidCredentials or ErrorCodes.UserInactive => StatusCodes.Status401Unauthorized,
+        // Состояние не то, чтобы выполнить операцию: объект в архиве, заголовок занят,
+        // версия схемы уже используется. Клиент может исправить запрос и повторить.
         ErrorCodes.EmailDuplicate or ErrorCodes.ReferenceInUse
             or ErrorCodes.MemberAlreadyExists or ErrorCodes.OrganizationInactive
-            or ErrorCodes.LastOrgAdminRequired => StatusCodes.Status409Conflict,
+            or ErrorCodes.LastOrgAdminRequired or ErrorCodes.ProjectArchived
+            or ErrorCodes.ProjectHasDocuments or ErrorCodes.DocumentArchived
+            or ErrorCodes.DocumentNotEditable or ErrorCodes.DocumentTitleDuplicate
+            or ErrorCodes.DocumentNotVerified or ErrorCodes.SchemaInUse
+            or ErrorCodes.ParticipantDuplicateGip or ErrorCodes.StaleVersion
+            => StatusCodes.Status409Conflict,
+        // Ссылка на справочник не разрешилась: версия схемы не найдена или не подходит.
+        ErrorCodes.SchemaNotFound or ErrorCodes.SchemaInactive or ErrorCodes.SchemaMismatch
+            or ErrorCodes.SchemaVersionInactive or ErrorCodes.ImportUnknownVersion
+            => StatusCodes.Status422UnprocessableEntity,
         _ => StatusCodes.Status400BadRequest,
     };
 
@@ -67,7 +78,7 @@ internal static class ResultMapping
     {
         StatusCodes.Status401Unauthorized => "Требуется вход",
         StatusCodes.Status403Forbidden => "Недостаточно прав",
-        StatusCodes.Status422UnprocessableEntity => "Код приглашения недействителен",
+        StatusCodes.Status422UnprocessableEntity => "Запрос не может быть выполнен",
         StatusCodes.Status404NotFound => "Не найдено",
         StatusCodes.Status409Conflict => "Конфликт состояния",
         StatusCodes.Status429TooManyRequests => "Слишком много запросов",

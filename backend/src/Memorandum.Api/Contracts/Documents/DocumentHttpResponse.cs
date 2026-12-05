@@ -21,6 +21,18 @@ public sealed record DocumentHttpResponse(
     string SchemaCode,
     DateTime UpdatedAt)
 {
+    public static DocumentHttpResponse From(Memorandum.Application.Documents.Models.DocumentListItemDto dto) =>
+        new(
+            dto.Id,
+            dto.ProjectId,
+            dto.ProjectName,
+            dto.Title,
+            dto.OrganizationName,
+            dto.Author,
+            dto.Status,
+            dto.SchemaCode,
+            dto.UpdatedAt);
+
     /// <summary>Моковая версия для <c>/api/v1/mocks/documents</c>.</summary>
     public static DocumentHttpResponse Mock(long id = 1, long projectId = 1) =>
         new(
