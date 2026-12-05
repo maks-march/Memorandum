@@ -240,19 +240,17 @@ public sealed class DocumentService(
             item.Document.Title,
             item.OrganizationName,
             item.AuthorName,
-            StatusCode(item.Document.Status),
+            DocumentStatusCodes.ToCode(item.Document.Status),
             item.Document.SchemaVersion?.Code ?? string.Empty,
             item.Document.UpdatedAt);
 
-    /// <summary>Код статуса наружу: строчными, как в контракте (<c>has_errors</c>).</summary>
-    public static string StatusCode(DocumentStatus status) => status switch
-    {
-        DocumentStatus.HasErrors => "has_errors",
-        _ => status.ToString().ToLowerInvariant(),
-    };
-
+    /// <summary>Разбор статуса: наружу и внутрь — один и тот же код (<c>has_errors</c>).</summary>
+    /// <remarks>
+    /// В перечислении имя <c>HasErrors</c>, а в контракте — <c>has_errors</c>.
+    /// Разбор терпит оба написания, чтобы список и фильтр не расходились.
+    /// </remarks>
     private static DocumentStatus? ParseStatus(string? value) =>
-        string.IsNullOrWhiteSpace(value) ? null : Enum.Parse<DocumentStatus>(value, ignoreCase: true);
+        string.IsNullOrWhiteSpace(value) ? null : DocumentStatusCodes.Parse(value);
 
     private static Error TitleDuplicate() =>
         Error.Business(ErrorCodes.DocumentTitleDuplicate, "Документ с таким заголовком в проекте уже есть.");

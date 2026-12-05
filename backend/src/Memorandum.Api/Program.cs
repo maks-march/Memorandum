@@ -40,6 +40,10 @@ app.MapControllers();
 
 await app.ApplyMigrationsAsync();
 
+// В Development база сразу наполняется демо-данными (admin/admin): см.
+// SeedOptions — в остальных окружениях этот шаг ничего не делает.
+await app.ApplySeedsAsync();
+
 app.Run();
 
 /// <summary>Точка входа. Публичный partial нужен интеграционным тестам (WebApplicationFactory&lt;Program&gt;).</summary>

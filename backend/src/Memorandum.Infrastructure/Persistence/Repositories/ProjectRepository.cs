@@ -64,6 +64,14 @@ public sealed class ProjectRepository(AppDbContext db) : EfRepository<Project>(d
         return new ProjectPage(items, total);
     }
 
+    public Task<Project?> FindByNameAsync(
+        long organizationId,
+        string name,
+        CancellationToken cancellationToken = default) =>
+        Set.FirstOrDefaultAsync(
+            project => project.OrganizationId == organizationId && project.Name == name,
+            cancellationToken);
+
     public Task<int> CountDocumentsAsync(
         long projectId,
         IReadOnlyCollection<DocumentStatus>? statuses = null,

@@ -15,9 +15,10 @@ public sealed record MeHttpResponse(
     string? Position,
     long? OrganizationId,
     string? OrganizationName,
-    OrganizationRole? Role)
+    OrganizationRole? Role,
+    bool IsServiceAdmin = false)
 {
     public static MeHttpResponse From(CurrentUserDto dto) =>
         new(dto.Id, dto.Email, dto.FullName, dto.Phone, dto.Position,
-            dto.OrganizationId, dto.OrganizationName, dto.Role);
+            dto.OrganizationId, dto.OrganizationName, dto.Role, dto.IsServiceAdmin);
 }

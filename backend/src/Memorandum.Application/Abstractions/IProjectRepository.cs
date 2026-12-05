@@ -30,6 +30,12 @@ public interface IProjectRepository : IRepository<Project>
         ProjectQuery query,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Проект организации по названию: повторный запуск сидов не создаёт дубль.</summary>
+    Task<Project?> FindByNameAsync(
+        long organizationId,
+        string name,
+        CancellationToken cancellationToken = default);
+
     Task<int> CountDocumentsAsync(
         long projectId,
         IReadOnlyCollection<DocumentStatus>? statuses = null,

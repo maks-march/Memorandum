@@ -89,10 +89,38 @@ public sealed class DocumentsApiTests : IClassFixture<ApiFixture>
 
         Assert.Equal("Смета", Assert.Single(page!.Items).Title);
 
-        using var wrongStatus = await session.GetAsync("/api/v1/documents?status=Archived");
+        // Статус фильтруется тем же кодом, что приходит в ответе (has_errors).
+        using var wrongStatus = await session.GetAsync("/api/v1/documents?status=archived");
         var empty = await wrongStatus.Content.ReadFromJsonAsync<PagedHttpResponse<DocumentHttpResponse>>(Json);
 
         Assert.Empty(empty!.Items);
+    }
+
+    [Fact]
+    public async Task Status_filter_accepts_code_from_response()
+    {
+        // Экран подставляет в фильтр код из ответа: has_errors должен приниматься.
+        var session = await Session.StartAsync(Client);
+        var userId = await RegisterAndLoginAsync(session);
+        var projectId = await SeedProjectAsync(userId, "Статусы в фильтре", ["Черновик", "С ошибками"]);
+
+        await using (var context = _fixture.NewContext())
+        {
+            var document = await context.Documents.FirstAsync(item => item.Title == "С ошибками");
+            document.RecordCheck(ok: false, [], DateTime.UtcNow, "test");
+            await context.SaveChangesAsync();
+        }
+
+        using var response = await session.GetAsync("/api/v1/documents?status=has_errors");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var page = await response.Content.ReadFromJsonAsync<PagedHttpResponse<DocumentHttpResponse>>(Json);
+
+        var item = Assert.Single(page!.Items);
+
+        Assert.Equal("С ошибками", item.Title);
+        Assert.Equal("has_errors", item.Status);
     }
 
     [Fact]
@@ -210,6 +238,30 @@ public sealed class DocumentsApiTests : IClassFixture<ApiFixture>
             var document = await context.Documents.SingleAsync(item => item.Id == documentId);
             Assert.Equal(DocumentStatus.Draft, document.Status);
         }
+    }
+
+    [Fact]
+    public async Task Document_with_failed_check_is_has_errors_outside()
+    {
+        // Статус «с ошибками» пишется через подчёркивание: так его ждёт фронт.
+        var session = await Session.StartAsync(Client);
+        var userId = await RegisterAndLoginAsync(session);
+        var projectId = await SeedProjectAsync(userId, "Проверка схемы", ["Записка с замечаниями"]);
+
+        await using (var context = _fixture.NewContext())
+        {
+            var document = await context.Documents.SingleAsync(item => item.ProjectId == projectId);
+            document.RecordCheck(ok: false, [], DateTime.UtcNow, "test");
+            await context.SaveChangesAsync();
+        }
+
+        using var response = await session.GetAsync($"/api/v1/projects/{projectId}/documents");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var page = await response.Content.ReadFromJsonAsync<PagedHttpResponse<DocumentHttpResponse>>(Json);
+
+        Assert.Equal("has_errors", Assert.Single(page!.Items).Status);
     }
 
     [Fact]

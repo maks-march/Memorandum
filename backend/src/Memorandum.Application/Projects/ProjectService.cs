@@ -172,8 +172,15 @@ public sealed class ProjectService(
             documentsCount,
             project.CreatedAt);
 
+    /// <summary>Разбор вида работ: неизвестный код — ошибка валидации, а не 500.</summary>
+    /// <remarks>
+    /// Валидатор проверяет только известные значения, поэтому сюда попадают
+    /// либо код из перечисления, либо пустая строка («все виды работ»).
+    /// </remarks>
     private static WorkType? ParseWorkType(string? value) =>
-        string.IsNullOrWhiteSpace(value) ? null : Enum.Parse<WorkType>(value, ignoreCase: true);
+        string.IsNullOrWhiteSpace(value) || !Enum.TryParse<WorkType>(value, ignoreCase: true, out var workType)
+            ? null
+            : workType;
 
     private static Error Required() =>
         Error.Business(ErrorCodes.InvalidCredentials, "Требуется вход.");

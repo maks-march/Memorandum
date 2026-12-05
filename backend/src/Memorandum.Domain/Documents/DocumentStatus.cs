@@ -16,6 +16,49 @@ public enum DocumentStatus
     Archived = 4,
 }
 
+/// <summary>Код статуса документа наружу: строчными, как в контракте API.</summary>
+/// <remarks>
+/// Ошибки проверки пишутся через подчёркивание (<c>has_errors</c>), остальные
+/// статусы — просто строчными. Одна точка нужна потому, что код попадает
+/// и в список документов, и в карточку.
+/// </remarks>
+public static class DocumentStatusCodes
+{
+    public static string ToCode(DocumentStatus status) => status switch
+    {
+        DocumentStatus.HasErrors => "has_errors",
+        _ => status.ToString().ToLowerInvariant(),
+    };
+
+    /// <summary>
+    /// Разбор кода из запроса. Терпит и <c>has_errors</c>, и <c>HasErrors</c>:
+    /// клиенты присылают то написание, которое увидели в ответе.
+    /// </summary>
+    public static DocumentStatus Parse(string code) =>
+        TryParse(code, out var status)
+            ? status
+            : throw new Common.ValidationException(
+                Common.ErrorCodes.ValidationFailed,
+                $"Статус «{code}» неизвестен: допустимые — {string.Join(", ", AllCodes)}.");
+
+    /// <summary>Проверка кода без исключения: нужна валидаторам.</summary>
+    public static bool TryParse(string? code, out DocumentStatus status)
+    {
+        status = default;
+
+        if (string.IsNullOrWhiteSpace(code))
+            return false;
+
+        var normalized = code.Replace("_", string.Empty, StringComparison.Ordinal).Trim();
+
+        return Enum.TryParse(normalized, ignoreCase: true, out status);
+    }
+
+    /// <summary>Коды статусов в контракте: подсказка для сообщения об ошибке.</summary>
+    public static IReadOnlyCollection<string> AllCodes { get; } =
+        Enum.GetValues<DocumentStatus>().Select(ToCode).ToArray();
+}
+
 /// <summary>Разделы пояснительной записки: коды совпадают с <c>section</c> в API и манифесте схемы.</summary>
 public enum DocumentSectionCode
 {

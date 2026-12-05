@@ -18,6 +18,7 @@ using StackExchange.Redis;
 using Memorandum.Infrastructure.Persistence.DataProtection;
 using Memorandum.Infrastructure.Persistence.Repositories;
 using Memorandum.Infrastructure.Security;
+using Memorandum.Infrastructure.Seeding;
 
 namespace Memorandum.Infrastructure;
 
@@ -57,6 +58,7 @@ public static class DependencyInjection
         services.AddScoped<ICurrentUser, HttpContextCurrentUser>();
 
         services.AddPasswordReset(configuration);
+        services.AddSeeding(configuration, environment);
         services.AddInvitations(configuration);
         services.AddEmail(configuration, environment);
 
@@ -68,6 +70,28 @@ public static class DependencyInjection
     /// Соединение — синглтон; <c>abortConnect=false</c>, чтобы недоступный Redis
     /// не валил старт сервиса целиком.
     /// </summary>
+    /// <summary>
+    /// Сиды: в Development включены по умолчанию (Seed:Enabled не задан),
+    /// в остальных окружениях — только по явному флагу.
+    /// </summary>
+    private static void AddSeeding(
+        this IServiceCollection services,
+        IConfiguration configuration,
+        IHostEnvironment environment)
+    {
+        var section = configuration.GetSection(SeedOptions.SectionName);
+        services.Configure<SeedOptions>(section);
+
+        var options = section.Get<SeedOptions>() ?? new SeedOptions();
+
+        if (!options.IsEnabled(environment.EnvironmentName))
+            return;
+
+        services.AddScoped<ISeedValidator, SeedValidator>();
+        services.AddScoped<ISeedService, SeedService>();
+        services.AddScoped<SeedStartup>();
+    }
+
     private static void AddPasswordReset(this IServiceCollection services, IConfiguration configuration)
     {
         services.Configure<PasswordResetOptions>(configuration.GetSection(PasswordResetOptions.SectionName));

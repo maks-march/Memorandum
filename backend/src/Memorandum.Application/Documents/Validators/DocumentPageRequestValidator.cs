@@ -32,11 +32,12 @@ public sealed class DocumentPageRequestValidator : AbstractValidator<DocumentPag
             .WithMessage("Идентификатор автора должен быть больше нуля.")
             .OverridePropertyName("authorId");
 
-        // Пустая строка в query-строке значит «все статусы».
+        // Пустая строка в query-строке значит «все статусы». Код статуса
+        // принимается в контрактном написании (has_errors), см. DocumentStatusCodes.
         RuleFor(request => request.Status)
             .Must(value => string.IsNullOrWhiteSpace(value)
-                           || Enum.TryParse<DocumentStatus>(value, ignoreCase: true, out _))
-            .WithMessage("Статус: Draft, Verified, HasErrors или Archived.")
+                           || DocumentStatusCodes.TryParse(value, out _))
+            .WithMessage($"Статус: {string.Join(", ", DocumentStatusCodes.AllCodes)}.")
             .OverridePropertyName("status");
 
         RuleFor(request => request.Sort)
