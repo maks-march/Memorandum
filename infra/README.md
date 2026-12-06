@@ -18,13 +18,32 @@ docker compose -f infra/docker-compose.dev.yml up
 
 Тестам нужен Redis на хосте: `docker run -d -p 6379:6379 redis:7-alpine` (адрес меняется переменной `REDIS`).
 
-Без Docker:
+### Демо-данные
+
+`infra/seed-data.json` — администратор `admin@example.ru` / `admin` (сервисный администратор и
+администратор организации), организация «ООО «Проект»», версии схем 01.05–01.07, два проекта и
+пять документов во всех статусах.
+
+В Development бэкенд применяет этот файл сам при старте — отдельная команда не нужна:
 
 ```bash
-# терминал 1
-cd backend && dotnet run --project src/Memorandum.Api        # http://localhost:5000
-# терминал 2
-cd frontend && npm install && npm run dev             # http://localhost:5173
+docker compose -f infra/docker-compose.dev.yml up     # api наполнит базу после миграций
+cd backend && dotnet run --project src/Memorandum.Api # то же самое без Docker
+# в логе: «Сиды применены (...): организации +1, пользователи +1, ...»
+```
+
+Записи создаются через домен и ищутся по естественным ключам, поэтому повторный старт
+ничего не дублирует (в логе — «демо-данные уже на месте»). Выключить можно флагом
+`Seed__Enabled=false` (в compose — `SEED_ENABLED=false` в `infra/.env`), отключить только
+применение при старте — `Seed__ApplyOnStartup=false`. Другой файл задаётся `Seed__DataFile`
+(или `SEED_DATA_FILE`).
+
+В проде сидов нет: `SeedOptions` применяет их при старте только в Development, даже если флаг
+включён. Для осознанного наполнения другой базы есть инструмент и скрипт:
+
+```bash
+./infra/seed.sh
+./infra/seed.sh infra/seed-data.json     # свой файл
 ```
 
 ## PROD — с нуля одной командой
@@ -158,5 +177,7 @@ infra/
 ├─ nginx/snippets/proxy.conf  заголовки прокси
 ├─ nginx/snippets/hsts.conf   HSTS для HTTPS-блоков
 ├─ prod-up.sh                 подготовка сервера и первый запуск прода (пакеты, клон, .env, smoke)
-└─ .env.example               переменные для prod (в т.ч. образы GHCR)
+├─ seed-data.json             демо-данные для сидов (администратор, организация, схемы, проекты)
+├─ seed.sh                    запуск сидов без Docker
+└─ .env.example               переменные окружения для dev и prod (в т.ч. образы GHCR и сиды)
 ```

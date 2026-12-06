@@ -1,0 +1,69 @@
+{
+  "organization": {
+    "name": "ООО «Проект»",
+    "inn": "6671000000",
+    "kpp": "667101001",
+    "ogrn": "1026600000000",
+    "address": "г. Екатеринбург, ул. Ленина, 15"
+  },
+  "users": [
+    {
+      "email": "admin@example.ru",
+      "password": "admin",
+      "fullName": "Администратор Сервиса",
+      "position": "Администратор",
+      "role": "OrgAdmin",
+      "isServiceAdmin": true
+    }
+  ],
+  "schemaVersions": [
+    {
+      "code": "01.05",
+      "title": "Редакция 01.05",
+      "effectiveFrom": "2025-03-28T00:00:00Z",
+      "isDefault": false,
+      "isActive": false
+    },
+    {
+      "code": "01.06",
+      "title": "Редакция 01.06",
+      "effectiveFrom": "2026-01-29T00:00:00Z",
+      "isDefault": false,
+      "isActive": true
+    },
+    {
+      "code": "01.07",
+      "title": "Редакция 01.07",
+      "effectiveFrom": "2026-06-11T00:00:00Z",
+      "isDefault": true,
+      "isActive": true
+    }
+  ],
+  "projects": [
+    {
+      "name": "Жилой комплекс № 1",
+      "objectName": "Многоквартирный жилой дом",
+      "workType": "Construction",
+      "objectKind": "NonIndustrial",
+      "addressText": "г. Екатеринбург, ул. Ленина, 15",
+      "code": "1234-ПЗ",
+      "documents": [
+        { "title": "Пояснительная записка", "schemaCode": "01.07", "status": "verified" },
+        { "title": "Пояснительная записка - ред. 2", "schemaCode": "01.07", "status": "draft" }
+      ]
+    },
+    {
+      "name": "Реконструкция корпуса",
+      "objectName": "Корпус № 2",
+      "workType": "Reconstruction",
+      "objectKind": "Linear",
+      "addressText": "г. Екатеринбург, ул. Мира, 8",
+      "code": "5678-ПЗ",
+      "documents": [
+        { "title": "Пояснительная записка", "schemaCode": "01.06", "status": "draft" },
+        { "title": "Пояснительная записка - проверка", "schemaCode": "01.06", "status": "has_errors" },
+        { "title": "Пояснительная записка - архив", "schemaCode": "01.06", "status": "archived" }
+      ]
+    }
+  ]
+}

@@ -10,6 +10,13 @@ using Memorandum.Application.Invitations.Models;
 using Memorandum.Application.Invitations.Validators;
 using Memorandum.Application.CurrentUser.Models;
 using Memorandum.Application.CurrentUser.Validators;
+using Memorandum.Application.Projects;
+using Memorandum.Application.Projects.Models;
+using Memorandum.Application.Projects.Validators;
+using Memorandum.Application.Documents;
+using Memorandum.Application.Documents.Models;
+using Memorandum.Application.Documents.Validators;
+using Memorandum.Application.Schemas;
 
 namespace Memorandum.Application;
 
@@ -25,6 +32,9 @@ public static class DependencyInjection
         services.AddScoped<ICurrentUserService, CurrentUserService>();
         services.AddScoped<IPasswordChangeService, PasswordChangeService>();
         services.AddScoped<IInviteCodeService, InviteCodeService>();
+        services.AddScoped<IProjectService, ProjectService>();
+        services.AddScoped<IDocumentService, DocumentService>();
+        services.AddScoped<ISchemaVersionService, SchemaVersionService>();
 
         services.AddScoped<IValidator<RegisterRequest>, RegisterRequestValidator>();
         services.AddScoped<IValidator<LoginRequest>, LoginRequestValidator>();
@@ -32,6 +42,9 @@ public static class DependencyInjection
         services.AddScoped<IValidator<RequestInviteCodeRequest>, RequestInviteCodeRequestValidator>();
         services.AddScoped<IValidator<RequestPasswordChangeCodeRequest>, RequestPasswordChangeCodeRequestValidator>();
         services.AddScoped<IValidator<(long UserId, string? Code, string? NewPassword)>, ConfirmPasswordChangeRequestValidator>();
+        services.AddScoped<IValidator<ProjectPageRequest>, ProjectPageRequestValidator>();
+        services.AddScoped<IValidator<DocumentPageRequest>, DocumentPageRequestValidator>();
+        services.AddScoped<IValidator<CreateDocumentRequest>, CreateDocumentRequestValidator>();
 
         return services;
     }

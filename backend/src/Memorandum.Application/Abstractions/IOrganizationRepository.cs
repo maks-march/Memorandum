@@ -8,10 +8,23 @@ public sealed record ActiveMembership(
     long OrganizationId,
     string OrganizationName,
     OrganizationRole Role,
-    string? Position);
+    string? Position)
+{
+    /// <summary>Читать данные организации может любая роль, включая наблюдателя.</summary>
+    public bool CanRead => Role is OrganizationRole.OrgAdmin or OrganizationRole.Editor or OrganizationRole.Viewer;
+
+    /// <summary>Менять проекты и документы может администратор и редактор.</summary>
+    public bool CanWrite => Role is OrganizationRole.OrgAdmin or OrganizationRole.Editor;
+
+    /// <summary>Приглашения и роли сотрудников — только администратор организации.</summary>
+    public bool IsOrgAdmin => Role == OrganizationRole.OrgAdmin;
+}
 
 public interface IOrganizationRepository : IRepository<Organization>
 {
     /// <summary>Участие в организации, выбранной пользователем как текущая.</summary>
     Task<ActiveMembership?> GetActiveMembershipAsync(long userId, CancellationToken cancellationToken = default);
+
+    /// <summary>Организация по названию: сиды и импорт не заводят вторую такую же.</summary>
+    Task<Organization?> FindByNameAsync(string name, CancellationToken cancellationToken = default);
 }

@@ -78,5 +78,9 @@ public sealed class CurrentUserService(
             membership?.Position,
             membership?.OrganizationId,
             membership?.OrganizationName,
-            membership?.Role);
+            membership?.Role,
+
+            // Сервисный администратор: интерфейсу нужен признак, чтобы показать
+            // разделы, доступные вне организации.
+            user.IsServiceAdmin);
 }

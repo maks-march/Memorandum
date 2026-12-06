@@ -1,0 +1,38 @@
+using Asp.Versioning;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Memorandum.Api.Contracts.Schemas;
+using Memorandum.Api.Mapping;
+using Memorandum.Application.Schemas;
+
+namespace Memorandum.Api.Controllers.Schemas;
+
+/// <summary>Версии XML-схем, доступные для новых документов.</summary>
+[ApiController]
+[ApiVersion("1.0")]
+[Route("api/v{version:apiVersion}/schema-versions")]
+[Tags("Schemas")]
+[Authorize]
+public sealed class SchemaVersionsController(ISchemaVersionService schemaService) : ControllerBase
+{
+    /// <summary>Активные версии схем: свежая и версия по умолчанию — первыми.</summary>
+    /// <remarks>
+    /// Ответ — массив, а не страница: версий единицы, и они целиком нужны
+    /// форме создания документа.
+    /// </remarks>
+    /// <response code="200">Список версий.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Пользователь не состоит в организации.</response>
+    [HttpGet]
+    [ProducesResponseType<IReadOnlyList<SchemaVersionHttpResponse>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    public async Task<IActionResult> List(CancellationToken cancellationToken)
+    {
+        var result = await schemaService.GetActiveAsync(cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(result.Value.Select(SchemaVersionHttpResponse.From).ToArray())
+            : result.Error.ToProblem(this);
+    }
+}
