@@ -33,6 +33,7 @@ public static class DependencyInjection
         services.AddScoped<IPasswordChangeService, PasswordChangeService>();
         services.AddScoped<IInviteCodeService, InviteCodeService>();
         services.AddScoped<IProjectService, ProjectService>();
+        services.AddScoped<IProjectCardService, ProjectCardService>();
         services.AddScoped<IDocumentService, DocumentService>();
         services.AddScoped<ISchemaVersionService, SchemaVersionService>();
 
@@ -43,6 +44,7 @@ public static class DependencyInjection
         services.AddScoped<IValidator<RequestPasswordChangeCodeRequest>, RequestPasswordChangeCodeRequestValidator>();
         services.AddScoped<IValidator<(long UserId, string? Code, string? NewPassword)>, ConfirmPasswordChangeRequestValidator>();
         services.AddScoped<IValidator<ProjectPageRequest>, ProjectPageRequestValidator>();
+        services.AddScoped<IValidator<ProjectEditRequestFields>, ProjectEditValidator>();
         services.AddScoped<IValidator<DocumentPageRequest>, DocumentPageRequestValidator>();
         services.AddScoped<IValidator<CreateDocumentRequest>, CreateDocumentRequestValidator>();
 
