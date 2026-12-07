@@ -1,0 +1,370 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Memorandum.Api.Contracts;
+using Memorandum.Api.Contracts.Documents;
+using Memorandum.Api.Contracts.Projects;
+using Memorandum.Application.Documents.Models;
+using Memorandum.Domain.Organizations;
+using Memorandum.Domain.Schemas;
+using Microsoft.EntityFrameworkCore;
+using Memorandum.Tests.Infrastructure;
+
+namespace Memorandum.Tests.Infrastructure.Api;
+
+/// <summary>
+/// HTTP-контракт редактора: карточка, правка, разделы, прогресс, участники, версии.
+/// Документы создаются через API — так тест видит ровно то, что доступно клиенту.
+/// </summary>
+public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    private readonly ApiFixture _fixture;
+
+    public DocumentEditorApiTests(ApiFixture fixture) => _fixture = fixture;
+
+    private HttpClient Client => _fixture.Client;
+
+    [Fact]
+    public async Task Card_returns_object_snapshot_sections_and_completion()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var response = await session.GetAsync($"/api/v1/documents/{documentId}");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var card = await response.Content.ReadFromJsonAsync<DocumentDetailsHttpResponse>(Json);
+
+        Assert.Equal(documentId, card!.Document.Id);
+        Assert.Equal("draft", card.Document.Status);
+        Assert.Equal("Многоквартирный жилой дом", card.Object.ObjectName);
+        Assert.Equal("Construction", card.Object.WorkType);
+        Assert.Equal(10, card.Sections.Count);
+        Assert.False(card.CanDownloadXml);
+        Assert.Equal(0, card.Completion.Percent);
+        Assert.Equal(10, card.Completion.Sections.Count);
+    }
+
+    [Fact]
+    public async Task Section_save_keeps_other_sections_and_changes_progress()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var saved = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"1200"}""")));
+
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+
+        var section = await saved.Content.ReadFromJsonAsync<DocumentSectionHttpResponse>(Json);
+
+        Assert.Equal("tep", section!.Code);
+        Assert.True(section.Filled);
+
+        using var completion = await session.GetAsync($"/api/v1/documents/{documentId}/completion");
+        var progress = await completion.Content.ReadFromJsonAsync<DocumentCompletionHttpResponse>(Json);
+
+        Assert.True(progress!.Percent > 0);
+        Assert.Equal(1, progress.Sections.Single(item => item.Code == "tep").Filled);
+
+        // Соседние разделы не затёрты: сохранялся только ТЭП.
+        using var objectSection = await session.GetAsync($"/api/v1/documents/{documentId}/sections");
+        var sections = await objectSection.Content.ReadFromJsonAsync<DocumentSectionHttpResponse[]>(Json);
+
+        Assert.False(sections!.Single(item => item.Code == "object").Filled);
+    }
+
+    [Fact]
+    public async Task Section_save_with_empty_body_clears_it()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/basis",
+            JsonContent.Create(new FillSectionHttpRequest("""{"documents":["Задание"]}""")));
+
+        using var cleared = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/basis",
+            JsonContent.Create(new FillSectionHttpRequest(null)));
+
+        var section = await cleared.Content.ReadFromJsonAsync<DocumentSectionHttpResponse>(Json);
+
+        Assert.False(section!.Filled);
+        Assert.Null(section.DataJson);
+    }
+
+    [Fact]
+    public async Task Unknown_section_is_validation_error()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var response = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/unknown",
+            JsonContent.Create(new FillSectionHttpRequest("{}")));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("SECTION_UNKNOWN", await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Invalid_json_in_section_is_rejected()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var response = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("{ это не json")));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("INVALID_FORMAT", await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Patch_renames_document_and_checks_duplicates()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var renamed = await session.SendAsync(
+            HttpMethod.Patch,
+            $"/api/v1/documents/{documentId}",
+            JsonContent.Create(new UpdateDocumentHttpRequest(Title: "Записка — ред. 2")));
+
+        Assert.Equal(HttpStatusCode.OK, renamed.StatusCode);
+
+        var card = await renamed.Content.ReadFromJsonAsync<DocumentDetailsHttpResponse>(Json);
+        Assert.Equal("Записка — ред. 2", card!.Document.Title);
+
+        // Второй документ с тем же заголовком в проекте — конфликт.
+        var projectId = card.Document.ProjectId;
+
+        using var duplicate = await session.SendAsync(
+            HttpMethod.Patch,
+            $"/api/v1/documents/{documentId}",
+            JsonContent.Create(new UpdateDocumentHttpRequest(Title: "Записка")));
+
+        Assert.Equal(HttpStatusCode.OK, duplicate.StatusCode);
+
+        using var second = await session.PostAsync(
+            $"/api/v1/projects/{projectId}/documents",
+            new { title = "Записка — ред. 2", schemaCode = "01.07" });
+        Assert.Equal(HttpStatusCode.Created, second.StatusCode);
+
+        var secondId = (await second.Content.ReadFromJsonAsync<DocumentHttpResponse>(Json))!.Id;
+
+        using var conflict = await session.SendAsync(
+            HttpMethod.Patch,
+            $"/api/v1/documents/{secondId}",
+            JsonContent.Create(new UpdateDocumentHttpRequest(Title: "Записка")));
+
+        Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+        Assert.Contains("DOCUMENT_TITLE_DUPLICATE", await conflict.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Versions_are_created_listed_and_restored()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        // Содержимое первой редакции.
+        await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"1200"}""")));
+
+        using var created = await session.PostAsync(
+            $"/api/v1/documents/{documentId}/versions",
+            new CreateVersionHttpRequest("Первая редакция"));
+
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+
+        var version = await created.Content.ReadFromJsonAsync<DocumentVersionHttpResponse>(Json);
+        Assert.Equal(1, version!.Number);
+        Assert.False(version.IsAuto);
+        Assert.Equal("Первая редакция", version.Comment);
+
+        // Правка после снапшота.
+        await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"1500"}""")));
+
+        using var list = await session.GetAsync($"/api/v1/documents/{documentId}/versions");
+        var versions = await list.Content.ReadFromJsonAsync<DocumentVersionHttpResponse[]>(Json);
+        Assert.Equal(1, Assert.Single(versions!).Number);
+
+        using var restored = await session.PostAsync(
+            $"/api/v1/documents/{documentId}/versions/1/restore",
+            new RestoreVersionRequest(1));
+
+        Assert.Equal(HttpStatusCode.OK, restored.StatusCode);
+
+        var card = await restored.Content.ReadFromJsonAsync<DocumentDetailsHttpResponse>(Json);
+        Assert.Contains("1200", card!.Sections.Single(item => item.Code == "tep").DataJson);
+
+        // Восстановление сняло автоснапшот «как было до»: 1 — ручной, 2 — авто.
+        using var after = await session.GetAsync($"/api/v1/documents/{documentId}/versions");
+        var all = await after.Content.ReadFromJsonAsync<DocumentVersionHttpResponse[]>(Json);
+
+        Assert.Equal(2, all!.Length);
+        Assert.True(all.Single(item => item.Number == 2).IsAuto);
+    }
+
+    [Fact]
+    public async Task Missing_version_returns_404()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var response = await session.GetAsync($"/api/v1/documents/{documentId}/versions/99");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Participants_list_is_empty_for_new_document()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var response = await session.GetAsync($"/api/v1/documents/{documentId}/participants");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Empty((await response.Content.ReadFromJsonAsync<DocumentParticipantHttpResponse[]>(Json))!);
+    }
+
+    [Fact]
+    public async Task Archived_document_cannot_be_edited()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var archived = await session.PostAsync($"/api/v1/documents/{documentId}/archive", body: null);
+        archived.EnsureSuccessStatusCode();
+
+        using var patch = await session.SendAsync(
+            HttpMethod.Patch,
+            $"/api/v1/documents/{documentId}",
+            JsonContent.Create(new UpdateDocumentHttpRequest(Title: "Правка архива")));
+
+        using var section = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("{}")));
+
+        Assert.Equal(HttpStatusCode.Conflict, patch.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, section.StatusCode);
+        Assert.Contains("DOCUMENT_ARCHIVED", await section.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Viewer_reads_card_but_cannot_edit()
+    {
+        var (admin, documentId) = await CreateDocumentAsync();
+
+        var invite = await admin.IssueInviteCodeAsync(OrganizationRole.Viewer);
+        var viewer = await Session.StartAsync(Client);
+        var email = $"viewer-doc-{Guid.NewGuid():N}@example.ru";
+        await viewer.AcceptInviteAsync(invite.Code, email);
+        await viewer.LoginAsync(email);
+
+        using var card = await viewer.GetAsync($"/api/v1/documents/{documentId}");
+        using var patch = await viewer.SendAsync(
+            HttpMethod.Patch,
+            $"/api/v1/documents/{documentId}",
+            JsonContent.Create(new UpdateDocumentHttpRequest(Title: "Правка наблюдателя")));
+
+        Assert.Equal(HttpStatusCode.OK, card.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, patch.StatusCode);
+    }
+
+    [Fact]
+    public async Task Foreign_document_is_hidden_behind_404()
+    {
+        var (owner, documentId) = await CreateDocumentAsync();
+        Assert.NotNull(owner);
+
+        var stranger = await Session.StartAsync(Client);
+        var email = $"stranger-doc-{Guid.NewGuid():N}@example.ru";
+        await stranger.RegisterAsync(email, "ООО Чужое");
+        await stranger.LoginAsync(email);
+
+        using var card = await stranger.GetAsync($"/api/v1/documents/{documentId}");
+        using var sections = await stranger.GetAsync($"/api/v1/documents/{documentId}/sections");
+
+        Assert.Equal(HttpStatusCode.NotFound, card.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, sections.StatusCode);
+    }
+
+    /// <summary>
+    /// Вошедшая сессия и созданный ею документ в новом проекте.
+    /// </summary>
+    /// <remarks>
+    /// Версия схемы заводится в базе стенда заранее: сценария загрузки комплекта
+    /// схем ещё нет (§12 контракта), а создание документа требует действующую версию.
+    /// </remarks>
+    private async Task<(Session Session, long DocumentId)> CreateDocumentAsync()
+    {
+        await EnsureSchemaAsync();
+
+        var session = await Session.StartAsync(Client);
+        var email = $"editor-{Guid.NewGuid():N}@example.ru";
+        await session.RegisterAsync(email, "ООО Редактор");
+        await session.LoginAsync(email);
+
+        using var project = await session.PostAsync(
+            "/api/v1/projects",
+            new CreateProjectHttpRequest(
+                $"Проект {Guid.NewGuid():N}"[..20],
+                "Многоквартирный жилой дом",
+                "Construction",
+                "NonIndustrial",
+                AddressText: "г. Екатеринбург, ул. Ленина, 15"));
+
+        var projectRaw = await project.Content.ReadAsStringAsync();
+        Assert.True(project.IsSuccessStatusCode, $"Проект не создан ({(int)project.StatusCode}): {projectRaw}");
+        var projectId = JsonSerializer.Deserialize<ProjectDetailsHttpResponse>(projectRaw, Json)!.Project.Id;
+
+        using var document = await session.PostAsync(
+            $"/api/v1/projects/{projectId}/documents",
+            new { title = "Записка", schemaCode = "01.07" });
+
+        var documentRaw = await document.Content.ReadAsStringAsync();
+        Assert.True(document.IsSuccessStatusCode, $"Документ не создан ({(int)document.StatusCode}): {documentRaw}");
+
+        // Ответ на создание — строка списка документов; карточка читается отдельно.
+        var created = JsonSerializer.Deserialize<DocumentHttpResponse>(documentRaw, Json);
+
+        return (session, created!.Id);
+    }
+
+    /// <summary>Версия схемы 01.07 с каталогом полей: без неё документ не создать.</summary>
+    private async Task EnsureSchemaAsync()
+    {
+        await using var context = _fixture.NewContext();
+
+        if (await context.SchemaVersions.AnyAsync(item => item.Code == "01.07"))
+            return;
+
+        var now = DateTime.UtcNow;
+        var schema = SchemaVersion.Register("01.07", "Редакция 01.07", now, now, "test");
+
+        // Два поля ТЭП: по ним проверяется прогресс и заполнение раздела.
+        // Файл комплекта не нужен: каталог полей публикуется отдельно от выгрузки XSD.
+        schema.Publish(
+            new string('a', 64),
+            [new SchemaFile(SchemaFileKind.Xsd, "01.07.xsd", "01.07.xsd", 100, new string('b', 64), null)],
+            [
+                new SchemaField("tep.area", "tep", "Площадь", FieldKind.Number, required: true, sortOrder: 1),
+                new SchemaField("tep.volume", "tep", "Строительный объём", FieldKind.Number, required: false, sortOrder: 2),
+            ],
+            now,
+            "test");
+
+        context.SchemaVersions.Add(schema);
+        await context.SaveChangesAsync();
+    }
+}

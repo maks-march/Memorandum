@@ -116,7 +116,11 @@ internal sealed class Session(HttpClient client)
     public Task<HttpResponseMessage> PostAsync(string path, HttpContent? body) =>
         SendAsync(HttpMethod.Post, path, body);
 
-    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, HttpContent? content)
+    /// <summary>Произвольный метод: PATCH и DELETE проверяются теми же cookie и токеном.</summary>
+    public Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, HttpContent? content) =>
+        SendCoreAsync(method, path, content);
+
+    private async Task<HttpResponseMessage> SendCoreAsync(HttpMethod method, string path, HttpContent? content)
     {
         using var request = new HttpRequestMessage(method, path);
 
