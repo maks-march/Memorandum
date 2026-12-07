@@ -25,6 +25,31 @@ public sealed record CreateVersionRequest(string? Comment = null);
 /// <summary>Восстановление версии: содержимое заменяется снимком, текущее сохраняется автоснапшотом.</summary>
 public sealed record RestoreVersionRequest(int? Number);
 
+/// <summary>Участник документа в запросе: ГИП, застройщик, специалист.</summary>
+/// <param name="Kind">Роль: Customer, Designer, Gip, Gap, Nrs, Surveyor, Contractor.</param>
+/// <param name="PartyType">Тип стороны: Organization, Entrepreneur, Individual, Foreign.</param>
+/// <param name="FullName">Наименование организации или ФИО.</param>
+/// <param name="Position">Должность подписанта.</param>
+/// <param name="Snils">СНИЛС специалиста: обязателен по формату, если указан.</param>
+/// <param name="NrsNopriz">Номер в НРС НОПРИЗ.</param>
+/// <param name="Order">Порядок вывода в документе.</param>
+public sealed record AddParticipantRequest(
+    string? Kind,
+    string? PartyType,
+    string? FullName,
+    string? Position = null,
+    string? Snils = null,
+    string? NrsNopriz = null,
+    int Order = 0);
+
+/// <summary>Правка участника документа: незаданное поле остаётся прежним.</summary>
+public sealed record UpdateParticipantRequest(
+    string? FullName = null,
+    string? Position = null,
+    string? Snils = null,
+    string? NrsNopriz = null,
+    int? Order = null);
+
 /// <summary>Снимок объекта для правки из документа.</summary>
 public sealed record UpdateDocumentObjectRequest(
     string? ObjectName = null,

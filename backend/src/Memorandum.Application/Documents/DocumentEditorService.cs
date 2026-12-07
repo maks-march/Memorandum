@@ -563,4 +563,203 @@ public sealed class DocumentEditorService(
 
     private static Error TitleDuplicate() =>
         Error.Business(ErrorCodes.DocumentTitleDuplicate, "Документ с таким заголовком в проекте уже есть.");
+
+    public async Task<Result<DocumentDetailsDto>> UpdateObjectAsync(
+        long documentId,
+        UpdateDocumentObjectRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAsync(documentId, requireWrite: true, cancellationToken);
+        if (access.IsFailure)
+            return Result<DocumentDetailsDto>.Failure(access.Error);
+
+        var document = access.Value.Document;
+
+        try
+        {
+            // Незаданное поле остаётся прежним: правят обычно одно-два значения.
+            document.Object.Change(
+                request.ObjectName ?? document.Object.ObjectName,
+                request.WorkType is { } workType ? ParseWorkType(workType) : document.Object.WorkType,
+                request.ObjectKind is { } objectKind ? ParseObjectKind(objectKind) : document.Object.ObjectKind,
+                request.AddressText ?? document.Object.AddressText,
+                request.RegionCode ?? document.Object.RegionCode,
+                request.OktmoCode ?? document.Object.OktmoCode,
+                request.OktmoName ?? document.Object.OktmoName);
+
+            document.MarkContentChanged(timeProvider.GetUtcNow().UtcDateTime, currentUser.Name);
+        }
+        catch (DomainException exception)
+        {
+            return Result<DocumentDetailsDto>.Failure(Error.FromDomainException(exception));
+        }
+
+        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+
+        return saved.IsFailure
+            ? Result<DocumentDetailsDto>.Failure(saved.Error)
+            : Result<DocumentDetailsDto>.Success(await ToDetailsAsync(document, cancellationToken));
+    }
+
+    public async Task<Result<IReadOnlyList<DocumentParticipantDto>>> AddParticipantAsync(
+        long documentId,
+        AddParticipantRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAsync(documentId, requireWrite: true, cancellationToken);
+        if (access.IsFailure)
+            return Result<IReadOnlyList<DocumentParticipantDto>>.Failure(access.Error);
+
+        var document = access.Value.Document;
+
+        if (!Enum.TryParse<DocumentParticipantKind>(request.Kind, ignoreCase: true, out var kind))
+            return Result<IReadOnlyList<DocumentParticipantDto>>.Failure(Error.Business(
+                ErrorCodes.Validation,
+                $"Роль участника: допустимые значения — {string.Join(", ", Enum.GetNames<DocumentParticipantKind>())}."));
+
+        if (!Enum.TryParse<PartyType>(request.PartyType, ignoreCase: true, out var partyType))
+            return Result<IReadOnlyList<DocumentParticipantDto>>.Failure(Error.Business(
+                ErrorCodes.Validation,
+                $"Тип стороны: допустимые значения — {string.Join(", ", Enum.GetNames<PartyType>())}."));
+
+        try
+        {
+            document.AddParticipant(
+                kind,
+                partyType,
+                request.FullName,
+                timeProvider.GetUtcNow().UtcDateTime,
+                position: request.Position,
+                snils: request.Snils,
+                nrsNopriz: request.NrsNopriz,
+                order: request.Order,
+                createdBy: currentUser.Name);
+        }
+        catch (DomainException exception)
+        {
+            return Result<IReadOnlyList<DocumentParticipantDto>>.Failure(Error.FromDomainException(exception));
+        }
+
+        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+
+        return saved.IsFailure
+            ? Result<IReadOnlyList<DocumentParticipantDto>>.Failure(saved.Error)
+            : Result<IReadOnlyList<DocumentParticipantDto>>.Success(Participants(document));
+    }
+
+    public async Task<Result<IReadOnlyList<DocumentParticipantDto>>> UpdateParticipantAsync(
+        long documentId,
+        string kindCode,
+        UpdateParticipantRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAsync(documentId, requireWrite: true, cancellationToken);
+        if (access.IsFailure)
+            return Result<IReadOnlyList<DocumentParticipantDto>>.Failure(access.Error);
+
+        var document = access.Value.Document;
+
+        if (!Enum.TryParse<DocumentParticipantKind>(kindCode, ignoreCase: true, out var kind))
+            return Result<IReadOnlyList<DocumentParticipantDto>>.Failure(Error.Business(
+                ErrorCodes.Validation,
+                $"Роль участника: допустимые значения — {string.Join(", ", Enum.GetNames<DocumentParticipantKind>())}."));
+
+        var participant = document.Participants.FirstOrDefault(item => item.Kind == kind);
+
+        if (participant is null)
+            return Result<IReadOnlyList<DocumentParticipantDto>>.Failure(
+                Error.NotFound("Участник документа", kindCode));
+
+        try
+        {
+            var now = timeProvider.GetUtcNow().UtcDateTime;
+
+            if (request.FullName is not null
+                || request.Position is not null
+                || request.Snils is not null
+                || request.NrsNopriz is not null)
+            {
+                participant.Change(
+                    request.FullName ?? participant.FullName,
+                    request.Position ?? participant.Position,
+                    request.Snils ?? participant.Snils,
+                    request.NrsNopriz ?? participant.NrsNopriz,
+                    now,
+                    currentUser.Name);
+            }
+
+            if (request.Order is { } order)
+                participant.Reorder(order, now, currentUser.Name);
+
+            document.MarkContentChanged(now, currentUser.Name);
+        }
+        catch (DomainException exception)
+        {
+            return Result<IReadOnlyList<DocumentParticipantDto>>.Failure(Error.FromDomainException(exception));
+        }
+
+        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+
+        return saved.IsFailure
+            ? Result<IReadOnlyList<DocumentParticipantDto>>.Failure(saved.Error)
+            : Result<IReadOnlyList<DocumentParticipantDto>>.Success(Participants(document));
+    }
+
+    public async Task<Result<IReadOnlyList<DocumentParticipantDto>>> RemoveParticipantAsync(
+        long documentId,
+        string kindCode,
+        CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAsync(documentId, requireWrite: true, cancellationToken);
+        if (access.IsFailure)
+            return Result<IReadOnlyList<DocumentParticipantDto>>.Failure(access.Error);
+
+        var document = access.Value.Document;
+
+        if (!Enum.TryParse<DocumentParticipantKind>(kindCode, ignoreCase: true, out var kind))
+            return Result<IReadOnlyList<DocumentParticipantDto>>.Failure(Error.Business(
+                ErrorCodes.Validation,
+                $"Роль участника: допустимые значения — {string.Join(", ", Enum.GetNames<DocumentParticipantKind>())}."));
+
+        try
+        {
+            document.RemoveParticipant(kind, timeProvider.GetUtcNow().UtcDateTime, currentUser.Name);
+        }
+        catch (DomainException exception)
+        {
+            return Result<IReadOnlyList<DocumentParticipantDto>>.Failure(Error.FromDomainException(exception));
+        }
+
+        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+
+        return saved.IsFailure
+            ? Result<IReadOnlyList<DocumentParticipantDto>>.Failure(saved.Error)
+            : Result<IReadOnlyList<DocumentParticipantDto>>.Success(Participants(document));
+    }
+
+    /// <summary>Участники документа в порядке вывода.</summary>
+    private static IReadOnlyList<DocumentParticipantDto> Participants(Document document) =>
+        document.Participants
+            .OrderBy(participant => participant.Order)
+            .Select(participant => new DocumentParticipantDto(
+                participant.Kind,
+                participant.Kind.ToString(),
+                participant.PartyType,
+                participant.PartyType.ToString(),
+                participant.FullName,
+                participant.Position,
+                participant.Snils,
+                participant.NrsNopriz,
+                participant.Order))
+            .ToArray();
+
+    private static WorkType ParseWorkType(string value) =>
+        Enum.TryParse<WorkType>(value, ignoreCase: true, out var workType)
+            ? workType
+            : throw ProjectKinds.InvalidWorkType();
+
+    private static ObjectKind ParseObjectKind(string value) =>
+        Enum.TryParse<ObjectKind>(value, ignoreCase: true, out var objectKind)
+            ? objectKind
+            : throw ProjectKinds.InvalidObjectKind();
 }

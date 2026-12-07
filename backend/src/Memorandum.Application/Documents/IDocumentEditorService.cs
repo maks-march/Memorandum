@@ -36,8 +36,31 @@ public interface IDocumentEditorService
         FillSectionRequest request,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Правка снимка сведений об объекте: часть полей уточняется в документе.</summary>
+    Task<Result<DocumentDetailsDto>> UpdateObjectAsync(
+        long documentId,
+        UpdateDocumentObjectRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<Result<IReadOnlyList<DocumentParticipantDto>>> GetParticipantsAsync(
         long documentId,
+        CancellationToken cancellationToken = default);
+
+    Task<Result<IReadOnlyList<DocumentParticipantDto>>> AddParticipantAsync(
+        long documentId,
+        AddParticipantRequest request,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Правка участника: роль и тип стороны не меняются — это другой участник.</summary>
+    Task<Result<IReadOnlyList<DocumentParticipantDto>>> UpdateParticipantAsync(
+        long documentId,
+        string kindCode,
+        UpdateParticipantRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<Result<IReadOnlyList<DocumentParticipantDto>>> RemoveParticipantAsync(
+        long documentId,
+        string kindCode,
         CancellationToken cancellationToken = default);
 
     /// <summary>Прогресс заполнения по каталогу полей версии схемы документа.</summary>

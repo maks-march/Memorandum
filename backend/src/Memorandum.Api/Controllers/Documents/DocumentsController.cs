@@ -182,6 +182,124 @@ public sealed class DocumentsController(
             : result.Error.ToProblem(this);
     }
 
+    /// <summary>Изменить сведения об объекте в документе.</summary>
+    /// <remarks>
+    /// Снимок объекта копируется из проекта при создании записки, но уточняется здесь:
+    /// в экспертизу уходит то, что заполнено в документе. Правка снимает отметку проверки.
+    /// </remarks>
+    /// <response code="200">Документ после изменений.</response>
+    /// <response code="400">Некорректный код вида работ, типа объекта, региона или ОКТМО.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет изменять документы.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    /// <response code="409">Документ в архиве.</response>
+    [HttpPatch("{id:long}/object")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<DocumentDetailsHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> UpdateObject(
+        long id,
+        [FromBody] UpdateDocumentObjectHttpRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await editorService.UpdateObjectAsync(id, request.ToRequest(), cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(DocumentDetailsHttpResponse.From(result.Value))
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Добавить участника документа.</summary>
+    /// <remarks>
+    /// ГИП в документе один: повторный добавляет 409 <c>PARTICIPANT_DUPLICATE_GIP</c>.
+    /// СНИЛС и НРС проверяются по формату, если указаны.
+    /// </remarks>
+    /// <response code="201">Участник добавлен; тело — список участников.</response>
+    /// <response code="400">Неизвестная роль, тип стороны или формат СНИЛС/НРС.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет изменять документы.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    /// <response code="409">ГИП уже указан или документ в архиве.</response>
+    [HttpPost("{id:long}/participants")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<IReadOnlyList<DocumentParticipantHttpResponse>>(StatusCodes.Status201Created)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> AddParticipant(
+        long id,
+        [FromBody] AddParticipantHttpRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await editorService.AddParticipantAsync(id, request.ToRequest(), cancellationToken);
+
+        return result.IsSuccess
+            ? Created($"/api/v1/documents/{id}/participants", result.Value.Select(DocumentParticipantHttpResponse.From).ToArray())
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Изменить участника документа.</summary>
+    /// <remarks>Роль и тип стороны не меняются: другой участник — это добавление и удаление.</remarks>
+    /// <response code="200">Участники после изменений.</response>
+    /// <response code="400">Некорректный формат СНИЛС или НРС.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет изменять документы.</response>
+    /// <response code="404">Документа или такого участника нет.</response>
+    /// <response code="409">Документ в архиве.</response>
+    [HttpPatch("{id:long}/participants/{kind}")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<IReadOnlyList<DocumentParticipantHttpResponse>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> UpdateParticipant(
+        long id,
+        string kind,
+        [FromBody] UpdateParticipantHttpRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await editorService.UpdateParticipantAsync(id, kind, request.ToRequest(), cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(result.Value.Select(DocumentParticipantHttpResponse.From).ToArray())
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Убрать участника из документа.</summary>
+    /// <response code="200">Участники после изменений.</response>
+    /// <response code="400">Неизвестная роль участника.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет изменять документы.</response>
+    /// <response code="404">Документа или такого участника нет.</response>
+    /// <response code="409">Документ в архиве.</response>
+    [HttpDelete("{id:long}/participants/{kind}")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<IReadOnlyList<DocumentParticipantHttpResponse>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> RemoveParticipant(
+        long id,
+        string kind,
+        CancellationToken cancellationToken)
+    {
+        var result = await editorService.RemoveParticipantAsync(id, kind, cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(result.Value.Select(DocumentParticipantHttpResponse.From).ToArray())
+            : result.Error.ToProblem(this);
+    }
+
     /// <summary>Версии документа: снапшоты содержимого, свежие первыми.</summary>
     /// <response code="200">Список версий.</response>
     /// <response code="401">Нет cookie или сессия отозвана.</response>

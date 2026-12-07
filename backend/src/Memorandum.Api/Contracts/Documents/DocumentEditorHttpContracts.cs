@@ -49,3 +49,56 @@ public sealed record DocumentVersionDetailsHttpResponse(
     public static DocumentVersionDetailsHttpResponse From(DocumentVersionDetailsDto dto) =>
         new(dto.Number, dto.CreatedAt, dto.CreatedBy, dto.Comment, dto.IsAuto, dto.Status, dto.DataJson);
 }
+
+/// <summary>Правка снимка сведений об объекте: незаданное поле остаётся прежним.</summary>
+/// <param name="ObjectName">Наименование объекта капитального строительства.</param>
+/// <param name="WorkType">Вид работ: Construction, Reconstruction, MajorRepair, Demolition.</param>
+/// <param name="ObjectKind">Тип объекта: Linear, Industrial, NonIndustrial.</param>
+/// <param name="AddressText">Адрес (местоположение) объекта.</param>
+/// <param name="RegionCode">Код субъекта РФ: две цифры.</param>
+/// <param name="OktmoCode">Код ОКТМО: 8 или 11 цифр.</param>
+/// <param name="OktmoName">Наименование ОКТМО.</param>
+public sealed record UpdateDocumentObjectHttpRequest(
+    string? ObjectName = null,
+    string? WorkType = null,
+    string? ObjectKind = null,
+    string? AddressText = null,
+    string? RegionCode = null,
+    string? OktmoCode = null,
+    string? OktmoName = null)
+{
+    public UpdateDocumentObjectRequest ToRequest() =>
+        new(ObjectName, WorkType, ObjectKind, AddressText, RegionCode, OktmoCode, OktmoName);
+}
+
+/// <summary>Новый участник документа.</summary>
+/// <param name="Kind">Роль: Customer, Designer, Gip, Gap, Nrs, Surveyor, Contractor.</param>
+/// <param name="PartyType">Тип стороны: Organization, Entrepreneur, Individual, Foreign.</param>
+/// <param name="FullName">Наименование организации или ФИО.</param>
+/// <param name="Position">Должность подписанта.</param>
+/// <param name="Snils">СНИЛС: 11 цифр, если указан.</param>
+/// <param name="NrsNopriz">Номер в НРС НОПРИЗ.</param>
+/// <param name="Order">Порядок вывода в документе.</param>
+public sealed record AddParticipantHttpRequest(
+    string? Kind,
+    string? PartyType,
+    string? FullName,
+    string? Position = null,
+    string? Snils = null,
+    string? NrsNopriz = null,
+    int Order = 0)
+{
+    public AddParticipantRequest ToRequest() =>
+        new(Kind, PartyType, FullName, Position, Snils, NrsNopriz, Order);
+}
+
+/// <summary>Правка участника: роль и тип стороны не меняются.</summary>
+public sealed record UpdateParticipantHttpRequest(
+    string? FullName = null,
+    string? Position = null,
+    string? Snils = null,
+    string? NrsNopriz = null,
+    int? Order = null)
+{
+    public UpdateParticipantRequest ToRequest() => new(FullName, Position, Snils, NrsNopriz, Order);
+}

@@ -410,6 +410,124 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
         return (session, created!.Id);
     }
 
+    [Fact]
+    public async Task Object_snapshot_is_edited_in_document()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var response = await session.SendAsync(
+            HttpMethod.Patch,
+            $"/api/v1/documents/{documentId}/object",
+            JsonContent.Create(new UpdateDocumentObjectHttpRequest(
+                ObjectName: "Жилой дом, корпус 2",
+                OktmoCode: "65701000")));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var card = await response.Content.ReadFromJsonAsync<DocumentDetailsHttpResponse>(Json);
+
+        Assert.Equal("Жилой дом, корпус 2", card!.Object.ObjectName);
+        Assert.Equal("65701000", card.Object.OktmoCode);
+        Assert.Equal("Construction", card.Object.WorkType);
+    }
+
+    [Fact]
+    public async Task Invalid_object_code_is_rejected()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var response = await session.SendAsync(
+            HttpMethod.Patch,
+            $"/api/v1/documents/{documentId}/object",
+            JsonContent.Create(new UpdateDocumentObjectHttpRequest(WorkType: "Строительство")));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Participants_are_added_edited_and_removed()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var added = await session.PostAsync(
+            $"/api/v1/documents/{documentId}/participants",
+            new AddParticipantHttpRequest(
+                "Gip", "Individual", "Иванов Иван Иванович",
+                Position: "Главный инженер проекта", Snils: "12345678901", NrsNopriz: "П-123456"));
+
+        Assert.Equal(HttpStatusCode.Created, added.StatusCode);
+
+        var participants = await added.Content.ReadFromJsonAsync<DocumentParticipantHttpResponse[]>(Json);
+        var participant = Assert.Single(participants!);
+
+        Assert.Equal("Gip", participant.Kind);
+        Assert.Equal("Главный инженер проекта", participant.Position);
+
+        using var edited = await session.SendAsync(
+            HttpMethod.Patch,
+            $"/api/v1/documents/{documentId}/participants/Gip",
+            JsonContent.Create(new UpdateParticipantHttpRequest(Position: "ГИП", Order: 2)));
+
+        Assert.Equal(HttpStatusCode.OK, edited.StatusCode);
+
+        var afterEdit = await edited.Content.ReadFromJsonAsync<DocumentParticipantHttpResponse[]>(Json);
+        var editedParticipant = Assert.Single(afterEdit!);
+
+        Assert.Equal("ГИП", editedParticipant.Position);
+        Assert.Equal(2, editedParticipant.Order);
+
+        using var removed = await session.SendAsync(
+            HttpMethod.Delete,
+            $"/api/v1/documents/{documentId}/participants/Gip",
+            content: null);
+
+        Assert.Equal(HttpStatusCode.OK, removed.StatusCode);
+        Assert.Empty((await removed.Content.ReadFromJsonAsync<DocumentParticipantHttpResponse[]>(Json))!);
+    }
+
+    [Fact]
+    public async Task Second_gip_is_conflict()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var first = await session.PostAsync(
+            $"/api/v1/documents/{documentId}/participants",
+            new AddParticipantHttpRequest("Gip", "Individual", "Иванов Иван Иванович"));
+        first.EnsureSuccessStatusCode();
+
+        using var second = await session.PostAsync(
+            $"/api/v1/documents/{documentId}/participants",
+            new AddParticipantHttpRequest("Gip", "Individual", "Петров Пётр Петрович"));
+
+        Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
+        Assert.Contains("PARTICIPANT_DUPLICATE_GIP", await second.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Participant_with_invalid_snils_is_rejected()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var response = await session.PostAsync(
+            $"/api/v1/documents/{documentId}/participants",
+            new AddParticipantHttpRequest("Designer", "Organization", "ООО Проект", Snils: "12-34"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Unknown_participant_returns_404()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var response = await session.SendAsync(
+            HttpMethod.Delete,
+            $"/api/v1/documents/{documentId}/participants/Gip",
+            content: null);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
     /// <summary>Версия схемы 01.07 с каталогом полей: без неё документ не создать.</summary>
     private async Task EnsureSchemaAsync()
     {
