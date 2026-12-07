@@ -16,6 +16,11 @@ public sealed class OrganizationRepository(AppDbContext db) : EfRepository<Organ
          select new ActiveMembership(organization.Id, organization.Name, membership.Role, membership.Position))
         .FirstOrDefaultAsync(cancellationToken);
 
+    public Task<Organization?> GetForUpdateAsync(long id, CancellationToken cancellationToken = default) =>
+        Set.Include(organization => organization.Memberships)
+            .ThenInclude(membership => membership.User)
+            .FirstOrDefaultAsync(organization => organization.Id == id, cancellationToken);
+
     public Task<Organization?> FindByNameAsync(string name, CancellationToken cancellationToken = default) =>
         Set.Include(organization => organization.Memberships)
             .FirstOrDefaultAsync(organization => organization.Name == name, cancellationToken);

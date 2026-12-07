@@ -27,4 +27,10 @@ public interface IOrganizationRepository : IRepository<Organization>
 
     /// <summary>Организация по названию: сиды и импорт не заводят вторую такую же.</summary>
     Task<Organization?> FindByNameAsync(string name, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Организация с участиями и пользователями: список сотрудников и правка ролей
+    /// идут через агрегат, которому нужны его члены.
+    /// </summary>
+    Task<Organization?> GetForUpdateAsync(long id, CancellationToken cancellationToken = default);
 }
