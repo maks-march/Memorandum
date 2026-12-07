@@ -44,6 +44,7 @@ public static class DependencyInjection
         services.AddScoped<IDocumentRepository, DocumentRepository>();
         services.AddScoped<ISchemaVersionRepository, SchemaVersionRepository>();
         services.AddScoped<ICredentialRepository, CredentialRepository>();
+        services.AddScoped<IDictionaryRepository, DictionaryRepository>();
         services.AddScoped<IUnitOfWork, UnitOfWork>();
 
         // Ключи Data Protection — в БД и с общим именем приложения: иначе после деплоя

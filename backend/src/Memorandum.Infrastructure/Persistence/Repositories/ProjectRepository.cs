@@ -64,6 +64,24 @@ public sealed class ProjectRepository(AppDbContext db) : EfRepository<Project>(d
         return new ProjectPage(items, total);
     }
 
+    public Task<Project?> GetForUpdateAsync(long id, CancellationToken cancellationToken = default) =>
+        // Участники нужны правилу «ответственный — только участник проекта»,
+        // организация — проверке её активности при правке карточки.
+        Set.Include(project => project.Members)
+            .Include(project => project.Organization)
+            .FirstOrDefaultAsync(project => project.Id == id, cancellationToken);
+
+    public Task<bool> HasNameAsync(
+        long organizationId,
+        string name,
+        long? exceptProjectId = null,
+        CancellationToken cancellationToken = default) =>
+        Set.AnyAsync(
+            project => project.OrganizationId == organizationId
+                       && project.Name == name
+                       && (exceptProjectId == null || project.Id != exceptProjectId),
+            cancellationToken);
+
     public Task<Project?> FindByNameAsync(
         long organizationId,
         string name,

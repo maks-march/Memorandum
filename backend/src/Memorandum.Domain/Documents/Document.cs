@@ -174,6 +174,22 @@ public sealed class Document : AuditableEntity
         Touch(utcNow, updatedBy);
     }
 
+    /// <summary>
+    /// Отметка правки, сделанной через части агрегата: снимок объекта и участники.
+    /// </summary>
+    /// <remarks>
+    /// Правило одно для любого изменения содержимого: прежний результат проверки
+    /// относился к другому документу, поэтому отметка снимается и статус
+    /// возвращается в <c>draft</c>.
+    /// </remarks>
+    public void MarkContentChanged(DateTime utcNow, string? updatedBy = null)
+    {
+        EnsureContentEditable("Нельзя изменить архивный документ.");
+
+        Reopen();
+        Touch(utcNow, updatedBy);
+    }
+
     /// <summary>Содержимое раздела из общего JSON; <c>null</c> — раздел не заполнялся.</summary>
     public string? SectionData(DocumentSectionCode section) => DocumentData.Section(DataJson, section);
 

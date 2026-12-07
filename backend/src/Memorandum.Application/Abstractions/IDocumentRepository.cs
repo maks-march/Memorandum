@@ -42,6 +42,12 @@ public interface IDocumentRepository : IRepository<Document>
     /// <summary>Документ вместе с проектом: для мутаций нужны его правила.</summary>
     Task<Document?> GetForUpdateAsync(long id, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Документ целиком: разделы содержимого, участники, версии, проверки и XML.
+    /// Нужен карточке и редактору — им требуются все части агрегата сразу.
+    /// </summary>
+    Task<Document?> GetDetailsAsync(long id, CancellationToken cancellationToken = default);
+
     /// <summary>Есть ли у проекта документ с таким заголовком: заголовки в проекте уникальны.</summary>
     Task<bool> HasTitleAsync(long projectId, string title, CancellationToken cancellationToken = default);
 

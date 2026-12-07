@@ -17,6 +17,10 @@ public sealed record SchemaFieldHttpResponse(
     string? Dictionary,
     string? XmlPath)
 {
+    public static SchemaFieldHttpResponse From(
+        Memorandum.Application.Schemas.SchemaFieldDto dto) =>
+        new(dto.FieldId, dto.Section, dto.Label, dto.Kind, dto.Required, dto.Dictionary, dto.XmlPath);
+
     /// <summary>Моковый каталог полей.</summary>
     public static SchemaFieldHttpResponse Mock(string fieldId = "objectName", string section = "object") =>
         new(

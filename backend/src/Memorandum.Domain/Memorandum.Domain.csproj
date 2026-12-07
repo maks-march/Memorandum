@@ -7,4 +7,10 @@
     <RootNamespace>Memorandum.Domain</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Тесты стенда заводят версию схемы напрямую: сценария публикации комплекта
+         в API ещё нет, а внутренние конструкторы каталога полей закрыты доменом. -->
+    <InternalsVisibleTo Include="Memorandum.Tests" />
+  </ItemGroup>
+
 </Project>

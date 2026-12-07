@@ -3,10 +3,25 @@ namespace Memorandum.Api.Contracts.Documents;
 /// <summary>Прогресс заполнения документа.</summary>
 /// <param name="Percent">Общий процент по обязательным полям.</param>
 /// <param name="Sections">Разбивка по разделам.</param>
+/// <param name="FilledFields">Сколько полей заполнено всего.</param>
+/// <param name="TotalFields">Сколько полей в документе всего.</param>
 public sealed record DocumentCompletionHttpResponse(
     int Percent,
-    IReadOnlyList<DocumentSectionCompletionHttpResponse> Sections)
+    IReadOnlyList<DocumentSectionCompletionHttpResponse> Sections,
+    int FilledFields = 0,
+    int TotalFields = 0)
 {
+    public static DocumentCompletionHttpResponse From(
+        Memorandum.Application.Documents.Models.DocumentCompletionDto dto) =>
+        new(
+            dto.Percent,
+            dto.Sections
+                .Select(section => new DocumentSectionCompletionHttpResponse(
+                    section.Code, section.Filled, section.Total, section.Required))
+                .ToArray(),
+            dto.FilledFields,
+            dto.TotalFields);
+
     /// <summary>Моковый прогресс для карточки документа.</summary>
     public static DocumentCompletionHttpResponse Mock() =>
         new(

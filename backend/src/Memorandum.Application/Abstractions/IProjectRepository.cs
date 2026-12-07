@@ -30,6 +30,19 @@ public interface IProjectRepository : IRepository<Project>
         ProjectQuery query,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Проект организации по названию для правки: отслеживаемый, вместе с участниками
+    /// и организацией. Архивный проект тоже находится — правило проверяет домен.
+    /// </summary>
+    Task<Project?> GetForUpdateAsync(long id, CancellationToken cancellationToken = default);
+
+    /// <summary>Есть ли в организации проект с таким названием: названия не повторяются.</summary>
+    Task<bool> HasNameAsync(
+        long organizationId,
+        string name,
+        long? exceptProjectId = null,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Проект организации по названию: повторный запуск сидов не создаёт дубль.</summary>
     Task<Project?> FindByNameAsync(
         long organizationId,
