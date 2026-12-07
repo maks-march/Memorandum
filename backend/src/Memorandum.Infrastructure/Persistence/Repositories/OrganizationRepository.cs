@@ -16,6 +16,22 @@ public sealed class OrganizationRepository(AppDbContext db) : EfRepository<Organ
          select new ActiveMembership(organization.Id, organization.Name, membership.Role, membership.Position))
         .FirstOrDefaultAsync(cancellationToken);
 
+    public async Task<IReadOnlyDictionary<long, OrganizationRole>> GetRolesAsync(
+        long organizationId,
+        IReadOnlyCollection<long> userIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (userIds.Count == 0)
+            return new Dictionary<long, OrganizationRole>();
+
+        return await Db.Memberships
+            .AsNoTracking()
+            .Where(membership => membership.OrganizationId == organizationId
+                                 && membership.IsActive
+                                 && userIds.Contains(membership.UserId))
+            .ToDictionaryAsync(membership => membership.UserId, membership => membership.Role, cancellationToken);
+    }
+
     public Task<Organization?> GetForUpdateAsync(long id, CancellationToken cancellationToken = default) =>
         Set.Include(organization => organization.Memberships)
             .ThenInclude(membership => membership.User)

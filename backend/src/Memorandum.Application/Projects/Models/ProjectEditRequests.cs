@@ -38,3 +38,12 @@ public sealed record UpdateProjectRequest(
     string? OktmoCode = null,
     string? OktmoName = null,
     long? ResponsibleUserId = null);
+
+/// <summary>
+/// Участник проекта: сотрудник, допущенный к работе с проектом.
+/// </summary>
+/// <param name="UserId">Идентификатор сотрудника.</param>
+/// <param name="FullName">ФИО.</param>
+/// <param name="Role">Роль в организации — по ней интерфейс решает, что показывать.</param>
+/// <param name="IsResponsible">Этот сотрудник — ответственный за проект.</param>
+public sealed record ProjectMemberDto(long UserId, string FullName, string Role, bool IsResponsible);

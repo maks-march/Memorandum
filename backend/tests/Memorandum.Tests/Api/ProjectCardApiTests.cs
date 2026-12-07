@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Memorandum.Api.Contracts;
 using Memorandum.Api.Contracts.Projects;
 using Memorandum.Domain.Organizations;
+using Memorandum.Domain.Schemas;
 using Memorandum.Tests.Infrastructure;
 
 namespace Memorandum.Tests.Infrastructure.Api;
@@ -261,6 +262,174 @@ public sealed class ProjectCardApiTests : IClassFixture<ApiFixture>
 
         Assert.Equal(HttpStatusCode.Forbidden, create.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, patch.StatusCode);
+    }
+
+    [Fact]
+    public async Task Delete_removes_project_without_documents()
+    {
+        var session = await Session.StartAsync(Client);
+        await RegisterAndLoginAsync(session);
+
+        using var created = await session.PostAsync("/api/v1/projects", NewProject());
+        var projectId = (await created.Content.ReadFromJsonAsync<ProjectDetailsHttpResponse>(Json))!.Project.Id;
+
+        using var deleted = await session.SendAsync(
+            HttpMethod.Delete,
+            $"/api/v1/projects/{projectId}",
+            content: null);
+
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+
+        using var details = await session.GetAsync($"/api/v1/projects/{projectId}");
+        Assert.Equal(HttpStatusCode.NotFound, details.StatusCode);
+    }
+
+    [Fact]
+    public async Task Project_with_documents_cannot_be_deleted()
+    {
+        var session = await Session.StartAsync(Client);
+        await RegisterAndLoginAsync(session);
+
+        using var created = await session.PostAsync("/api/v1/projects", NewProject());
+        var projectId = (await created.Content.ReadFromJsonAsync<ProjectDetailsHttpResponse>(Json))!.Project.Id;
+
+        await EnsureSchemaAsync();
+
+        using var document = await session.PostAsync(
+            $"/api/v1/projects/{projectId}/documents",
+            new { title = "Записка", schemaCode = "01.07" });
+        document.EnsureSuccessStatusCode();
+
+        using var response = await session.SendAsync(
+            HttpMethod.Delete,
+            $"/api/v1/projects/{projectId}",
+            content: null);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Contains("PROJECT_HAS_DOCUMENTS", await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Members_are_listed_added_and_removed()
+    {
+        var admin = await Session.StartAsync(Client);
+        var adminId = await RegisterAndLoginAsync(admin);
+
+        using var created = await admin.PostAsync("/api/v1/projects", NewProject());
+        var projectId = (await created.Content.ReadFromJsonAsync<ProjectDetailsHttpResponse>(Json))!.Project.Id;
+
+        // Создатель уже участник: список не пуст с первого дня.
+        using var initial = await admin.GetAsync($"/api/v1/projects/{projectId}/members");
+        var initialMembers = await initial.Content.ReadFromJsonAsync<ProjectMemberHttpResponse[]>(Json);
+
+        Assert.Equal(adminId, Assert.Single(initialMembers!).UserId);
+
+        var invite = await admin.IssueInviteCodeAsync(OrganizationRole.Editor);
+        var editor = await Session.StartAsync(Client);
+        var editorId = await editor.AcceptInviteAsync(invite.Code, $"editor-member-{Guid.NewGuid():N}@example.ru");
+
+        using var added = await admin.PostAsync(
+            $"/api/v1/projects/{projectId}/members/{editorId}",
+            body: null);
+
+        Assert.Equal(HttpStatusCode.OK, added.StatusCode);
+
+        var afterAdd = await added.Content.ReadFromJsonAsync<ProjectMemberHttpResponse[]>(Json);
+        Assert.Equal(2, afterAdd!.Length);
+        Assert.Contains(afterAdd, member => member.UserId == editorId && member.Role == "Editor");
+
+        // Повторное добавление — конфликт домена.
+        using var again = await admin.PostAsync(
+            $"/api/v1/projects/{projectId}/members/{editorId}",
+            body: null);
+        Assert.Equal(HttpStatusCode.Conflict, again.StatusCode);
+
+        using var removed = await admin.SendAsync(
+            HttpMethod.Delete,
+            $"/api/v1/projects/{projectId}/members/{editorId}",
+            content: null);
+
+        var afterRemove = await removed.Content.ReadFromJsonAsync<ProjectMemberHttpResponse[]>(Json);
+        Assert.Equal(adminId, Assert.Single(afterRemove!).UserId);
+    }
+
+    [Fact]
+    public async Task Removing_responsible_clears_responsible()
+    {
+        var admin = await Session.StartAsync(Client);
+        var adminId = await RegisterAndLoginAsync(admin);
+
+        var invite = await admin.IssueInviteCodeAsync(OrganizationRole.Editor);
+        var editor = await Session.StartAsync(Client);
+        var editorId = await editor.AcceptInviteAsync(invite.Code, $"editor-resp-{Guid.NewGuid():N}@example.ru");
+
+        using var created = await admin.PostAsync(
+            "/api/v1/projects",
+            NewProject() with { ResponsibleUserId = adminId });
+        var projectId = (await created.Content.ReadFromJsonAsync<ProjectDetailsHttpResponse>(Json))!.Project.Id;
+
+        await admin.PostAsync($"/api/v1/projects/{projectId}/members/{editorId}", body: null);
+
+        // Меняем ответственного на редактора, затем убираем его из проекта.
+        using var patched = await admin.SendAsync(
+            HttpMethod.Patch,
+            $"/api/v1/projects/{projectId}",
+            JsonContent.Create(new UpdateProjectHttpRequest(ResponsibleUserId: editorId)));
+        Assert.Equal(HttpStatusCode.OK, patched.StatusCode);
+
+        using var removed = await admin.SendAsync(
+            HttpMethod.Delete,
+            $"/api/v1/projects/{projectId}/members/{editorId}",
+            content: null);
+
+        Assert.Equal(HttpStatusCode.OK, removed.StatusCode);
+
+        using var details = await admin.GetAsync($"/api/v1/projects/{projectId}");
+        var card = await details.Content.ReadFromJsonAsync<ProjectDetailsHttpResponse>(Json);
+
+        Assert.Null(card!.Project.Responsible);
+    }
+
+    [Fact]
+    public async Task Member_from_another_organization_is_rejected()
+    {
+        var stranger = await Session.StartAsync(Client);
+        var strangerId = await stranger.RegisterAsync($"stranger-member-{Guid.NewGuid():N}@example.ru", "ООО Чужое");
+
+        var session = await Session.StartAsync(Client);
+        await RegisterAndLoginAsync(session);
+
+        using var created = await session.PostAsync("/api/v1/projects", NewProject());
+        var projectId = (await created.Content.ReadFromJsonAsync<ProjectDetailsHttpResponse>(Json))!.Project.Id;
+
+        using var response = await session.PostAsync(
+            $"/api/v1/projects/{projectId}/members/{strangerId}",
+            body: null);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("ORGANIZATION_MISMATCH", await response.Content.ReadAsStringAsync());
+    }
+
+    /// <summary>Версия схемы для создания документа: комплект схем в API ещё не загружается.</summary>
+    private async Task EnsureSchemaAsync()
+    {
+        await using var context = _fixture.NewContext();
+
+        if (await context.SchemaVersions.AnyAsync(item => item.Code == "01.07"))
+            return;
+
+        var now = DateTime.UtcNow;
+        var schema = SchemaVersion.Register("01.07", "Редакция 01.07", now, now, "test");
+
+        schema.Publish(
+            new string('a', 64),
+            [new SchemaFile(SchemaFileKind.Xsd, "01.07.xsd", "01.07.xsd", 100, new string('b', 64), null)],
+            [new SchemaField("tep.area", "tep", "Площадь", FieldKind.Number, required: true, sortOrder: 1)],
+            now,
+            "test");
+
+        context.SchemaVersions.Add(schema);
+        await context.SaveChangesAsync();
     }
 
     private static async Task<long> RegisterAndLoginAsync(Session session)

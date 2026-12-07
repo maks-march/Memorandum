@@ -44,4 +44,25 @@ public interface IProjectCardService
     Task<Result<ProjectDetailsDto>> UnarchiveAsync(
         long projectId,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Удалить проект. С документами — 409 <c>PROJECT_HAS_DOCUMENTS</c>:
+    /// документы хранят версии и XML, их удаляют по одному.
+    /// </summary>
+    Task<Result> DeleteAsync(long projectId, CancellationToken cancellationToken = default);
+
+    Task<Result<IReadOnlyList<ProjectMemberDto>>> GetMembersAsync(
+        long projectId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Добавить сотрудника организации в участники проекта.</summary>
+    Task<Result<IReadOnlyList<ProjectMemberDto>>> AddMemberAsync(
+        long projectId,
+        long userId,
+        CancellationToken cancellationToken = default);
+
+    Task<Result<IReadOnlyList<ProjectMemberDto>>> RemoveMemberAsync(
+        long projectId,
+        long userId,
+        CancellationToken cancellationToken = default);
 }

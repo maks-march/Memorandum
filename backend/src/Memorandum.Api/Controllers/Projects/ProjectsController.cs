@@ -186,4 +186,107 @@ public sealed class ProjectsController(
             ? Ok(ProjectDetailsHttpResponse.From(result.Value))
             : result.Error.ToProblem(this);
     }
+
+    /// <summary>Удалить проект.</summary>
+    /// <remarks>
+    /// Проект с документами не удаляется (409 <c>PROJECT_HAS_DOCUMENTS</c>): документы
+    /// хранят версии, проверки и XML. Если проект нужен только «убрать с глаз» —
+    /// используйте архив. Участники проекта удаляются вместе с ним.
+    /// </remarks>
+    /// <response code="204">Проект удалён.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет удалять проекты.</response>
+    /// <response code="404">Проекта нет или он принадлежит другой организации.</response>
+    /// <response code="409">В проекте есть документы.</response>
+    [HttpDelete("{id:long}")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> Delete(long id, CancellationToken cancellationToken)
+    {
+        var result = await projectCardService.DeleteAsync(id, cancellationToken);
+
+        return result.IsSuccess ? NoContent() : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Участники проекта.</summary>
+    /// <remarks>
+    /// Список нужен экрану выбора ответственного: назначать можно только участника,
+    /// иначе он не увидит документы проекта.
+    /// </remarks>
+    /// <response code="200">Участники с ролями и признаком ответственного.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Пользователь не состоит в организации.</response>
+    /// <response code="404">Проекта нет или он принадлежит другой организации.</response>
+    [HttpGet("{id:long}/members")]
+    [ProducesResponseType<IReadOnlyList<ProjectMemberHttpResponse>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Members(long id, CancellationToken cancellationToken)
+    {
+        var result = await projectCardService.GetMembersAsync(id, cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(result.Value.Select(ProjectMemberHttpResponse.From).ToArray())
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Добавить участника.</summary>
+    /// <remarks>
+    /// Участником становится сотрудник организации проекта: чужой пользователь
+    /// даёт 400 <c>ORGANIZATION_MISMATCH</c>. Повторное добавление — 409
+    /// <c>MEMBER_ALREADY_EXISTS</c>. В архивный проект участников не добавляют.
+    /// </remarks>
+    /// <response code="200">Участники после изменения.</response>
+    /// <response code="400">Сотрудник не найден или из другой организации.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет изменять проекты.</response>
+    /// <response code="404">Проекта нет или он принадлежит другой организации.</response>
+    /// <response code="409">Сотрудник уже участвует или проект в архиве.</response>
+    [HttpPost("{id:long}/members/{userId:long}")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<IReadOnlyList<ProjectMemberHttpResponse>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> AddMember(long id, long userId, CancellationToken cancellationToken)
+    {
+        var result = await projectCardService.AddMemberAsync(id, userId, cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(result.Value.Select(ProjectMemberHttpResponse.From).ToArray())
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Убрать участника из проекта.</summary>
+    /// <remarks>
+    /// Если сотрудник был ответственным, проект остаётся без ответственного:
+    /// выбывший не должен сохранять доступ. Повторное удаление — 404.
+    /// </remarks>
+    /// <response code="200">Участники после изменения.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет изменять проекты.</response>
+    /// <response code="404">Проекта нет или сотрудник не участвует.</response>
+    /// <response code="409">Проект в архиве.</response>
+    [HttpDelete("{id:long}/members/{userId:long}")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<IReadOnlyList<ProjectMemberHttpResponse>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> RemoveMember(long id, long userId, CancellationToken cancellationToken)
+    {
+        var result = await projectCardService.RemoveMemberAsync(id, userId, cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(result.Value.Select(ProjectMemberHttpResponse.From).ToArray())
+            : result.Error.ToProblem(this);
+    }
 }

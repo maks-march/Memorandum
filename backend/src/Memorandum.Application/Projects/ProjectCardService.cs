@@ -365,4 +365,150 @@ public sealed class ProjectCardService(
 
     private static Error NameDuplicate(string name) =>
         Error.Business(ErrorCodes.ReferenceInUse, $"Проект «{name}» в организации уже есть.");
+
+    public async Task<Result> DeleteAsync(long projectId, CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAccessAsync(requireWrite: true, cancellationToken);
+        if (access.IsFailure)
+            return Result.Failure(access.Error);
+
+        var membership = access.Value;
+        var project = await FindProjectAsync(projectId, membership.OrganizationId, cancellationToken);
+
+        if (project.IsFailure)
+            return Result.Failure(project.Error);
+
+        // Документы хранят версии, проверки и XML: удалять их вместе с проектом
+        // значит терять следы экспертизы. Сначала документы, потом проект.
+        var documents = await projects.CountDocumentsAsync(projectId, cancellationToken: cancellationToken);
+
+        if (documents > 0)
+            return Result.Failure(Error.Business(
+                ErrorCodes.ProjectHasDocuments,
+                $"В проекте {documents} документ(ов): удалите их или отправьте проект в архив."));
+
+        projects.Remove(project.Value);
+
+        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+        return saved.IsFailure ? Result.Failure(saved.Error) : Result.Success();
+    }
+
+    public async Task<Result<IReadOnlyList<ProjectMemberDto>>> GetMembersAsync(
+        long projectId,
+        CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAccessAsync(requireWrite: false, cancellationToken);
+        if (access.IsFailure)
+            return Result<IReadOnlyList<ProjectMemberDto>>.Failure(access.Error);
+
+        var project = await FindProjectAsync(projectId, access.Value.OrganizationId, cancellationToken);
+
+        return project.IsFailure
+            ? Result<IReadOnlyList<ProjectMemberDto>>.Failure(project.Error)
+            : Result<IReadOnlyList<ProjectMemberDto>>.Success(
+                await ToMembersAsync(project.Value, cancellationToken));
+    }
+
+    public async Task<Result<IReadOnlyList<ProjectMemberDto>>> AddMemberAsync(
+        long projectId,
+        long userId,
+        CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAccessAsync(requireWrite: true, cancellationToken);
+        if (access.IsFailure)
+            return Result<IReadOnlyList<ProjectMemberDto>>.Failure(access.Error);
+
+        var organizationId = access.Value.OrganizationId;
+        var project = await FindProjectAsync(projectId, organizationId, cancellationToken);
+
+        if (project.IsFailure)
+            return Result<IReadOnlyList<ProjectMemberDto>>.Failure(project.Error);
+
+        var target = project.Value;
+
+        // Явное добавление уже добавленного — конфликт: клиент должен видеть,
+        // что действие не изменило состав участников.
+        if (target.HasMember(userId))
+            return Result<IReadOnlyList<ProjectMemberDto>>.Failure(Error.Business(
+                ErrorCodes.MemberAlreadyExists,
+                "Сотрудник уже участвует в проекте."));
+
+        try
+        {
+            // Проверка «сотрудник той же организации» — в домене, повторно не пишем.
+            await EnsureMemberCandidateAsync(target, organizationId, userId, cancellationToken);
+        }
+        catch (DomainException exception)
+        {
+            return Result<IReadOnlyList<ProjectMemberDto>>.Failure(Error.FromDomainException(exception));
+        }
+
+        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+
+        return saved.IsFailure
+            ? Result<IReadOnlyList<ProjectMemberDto>>.Failure(saved.Error)
+            : Result<IReadOnlyList<ProjectMemberDto>>.Success(await ToMembersAsync(target, cancellationToken));
+    }
+
+    public async Task<Result<IReadOnlyList<ProjectMemberDto>>> RemoveMemberAsync(
+        long projectId,
+        long userId,
+        CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAccessAsync(requireWrite: true, cancellationToken);
+        if (access.IsFailure)
+            return Result<IReadOnlyList<ProjectMemberDto>>.Failure(access.Error);
+
+        var project = await FindProjectAsync(projectId, access.Value.OrganizationId, cancellationToken);
+
+        if (project.IsFailure)
+            return Result<IReadOnlyList<ProjectMemberDto>>.Failure(project.Error);
+
+        var target = project.Value;
+
+        try
+        {
+            // Выбывший ответственный перестаёт быть ответственным — это правило домена.
+            target.RemoveMember(userId, timeProvider.GetUtcNow().UtcDateTime, currentUser.Name);
+        }
+        catch (DomainException exception)
+        {
+            return Result<IReadOnlyList<ProjectMemberDto>>.Failure(Error.FromDomainException(exception));
+        }
+
+        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+
+        return saved.IsFailure
+            ? Result<IReadOnlyList<ProjectMemberDto>>.Failure(saved.Error)
+            : Result<IReadOnlyList<ProjectMemberDto>>.Success(await ToMembersAsync(target, cancellationToken));
+    }
+
+    /// <summary>Участники проекта с ФИО и ролями — одним запросом к пользователям.</summary>
+    private async Task<IReadOnlyList<ProjectMemberDto>> ToMembersAsync(
+        Project project,
+        CancellationToken cancellationToken)
+    {
+        var active = project.Members.Where(member => member.IsActive).ToArray();
+
+        if (active.Length == 0)
+            return [];
+
+        var names = await users.GetFullNamesAsync(
+            active.Select(member => member.UserId).Distinct().ToArray(),
+            cancellationToken);
+
+        var roles = await organizations.GetRolesAsync(
+            project.OrganizationId,
+            names.Keys.ToArray(),
+            cancellationToken);
+
+        return active
+            .Select(member => new ProjectMemberDto(
+                member.UserId,
+                names.TryGetValue(member.UserId, out var name) ? name : string.Empty,
+                roles.TryGetValue(member.UserId, out var role) ? role.ToString() : string.Empty,
+                project.ResponsibleUserId == member.UserId))
+            .OrderBy(member => member.FullName, StringComparer.CurrentCulture)
+            .ToArray();
+    }
 }

@@ -28,6 +28,12 @@ public interface IOrganizationRepository : IRepository<Organization>
     /// <summary>Организация по названию: сиды и импорт не заводят вторую такую же.</summary>
     Task<Organization?> FindByNameAsync(string name, CancellationToken cancellationToken = default);
 
+    /// <summary>Роли сотрудников в организации: по ним интерфейс показывает участников.</summary>
+    Task<IReadOnlyDictionary<long, OrganizationRole>> GetRolesAsync(
+        long organizationId,
+        IReadOnlyCollection<long> userIds,
+        CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Организация с участиями и пользователями: список сотрудников и правка ролей
     /// идут через агрегат, которому нужны его члены.
