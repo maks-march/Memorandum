@@ -87,6 +87,20 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
             .Include(document => document.Project)
             .FirstOrDefaultAsync(document => document.Id == id, cancellationToken);
 
+    public Task<Document?> GetDetailsAsync(long id, CancellationToken cancellationToken = default) =>
+        // Части агрегата грузятся одним запросом: карточка показывает их все сразу.
+        Set.Include(document => document.SchemaVersion!)
+                .ThenInclude(version => version.Fields)
+            .Include(document => document.Project)
+            .Include(document => document.Organization)
+            .Include(document => document.Participants)
+            .Include(document => document.Versions)
+            .Include(document => document.Checks)
+            .Include(document => document.XmlArtifacts)
+            .Include(document => document.Imports)
+            .AsSplitQuery()
+            .FirstOrDefaultAsync(document => document.Id == id, cancellationToken);
+
     /// <summary>Есть ли в проекте документ с таким заголовком.</summary>
     public Task<bool> HasTitleAsync(
         long projectId,

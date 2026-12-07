@@ -35,6 +35,7 @@ public static class DependencyInjection
         services.AddScoped<IProjectService, ProjectService>();
         services.AddScoped<IProjectCardService, ProjectCardService>();
         services.AddScoped<IDocumentService, DocumentService>();
+        services.AddScoped<IDocumentEditorService, DocumentEditorService>();
         services.AddScoped<ISchemaVersionService, SchemaVersionService>();
 
         services.AddScoped<IValidator<RegisterRequest>, RegisterRequestValidator>();

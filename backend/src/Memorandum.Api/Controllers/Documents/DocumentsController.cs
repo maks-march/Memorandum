@@ -6,6 +6,7 @@ using Memorandum.Api.Contracts;
 using Memorandum.Api.Contracts.Documents;
 using Memorandum.Api.Mapping;
 using Memorandum.Application.Documents;
+using Memorandum.Application.Documents.Models;
 
 namespace Memorandum.Api.Controllers.Documents;
 
@@ -19,7 +20,9 @@ namespace Memorandum.Api.Controllers.Documents;
 [Route("api/v{version:apiVersion}/documents")]
 [Tags("Documents")]
 [Authorize]
-public sealed class DocumentsController(IDocumentService documentService) : ControllerBase
+public sealed class DocumentsController(
+    IDocumentService documentService,
+    IDocumentEditorService editorService) : ControllerBase
 {
     /// <summary>Список документов с фильтрами таблицы «Все документы».</summary>
     /// <remarks>
@@ -46,20 +49,233 @@ public sealed class DocumentsController(IDocumentService documentService) : Cont
             : result.Error.ToProblem(this);
     }
 
-    /// <summary>Карточка документа.</summary>
-    /// <response code="200">Документ.</response>
+    /// <summary>Карточка документа: метаданные, снимок объекта, разделы, прогресс.</summary>
+    /// <response code="200">Документ с частями редактора.</response>
     /// <response code="401">Нет cookie или сессия отозвана.</response>
     /// <response code="404">Документа нет или он принадлежит другой организации.</response>
     [HttpGet("{id:long}")]
-    [ProducesResponseType<DocumentHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<DocumentDetailsHttpResponse>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> Get(long id, CancellationToken cancellationToken)
     {
-        var result = await documentService.GetAsync(id, cancellationToken);
+        var result = await editorService.GetAsync(id, cancellationToken);
 
         return result.IsSuccess
-            ? Ok(DocumentHttpResponse.From(result.Value))
+            ? Ok(DocumentDetailsHttpResponse.From(result.Value))
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Изменить заголовок или ответственного.</summary>
+    /// <remarks>
+    /// Частичная правка: незаданное поле остаётся прежним. Заголовок уникален внутри
+    /// проекта (409 <c>DOCUMENT_TITLE_DUPLICATE</c>), ответственный — участник проекта
+    /// (400 <c>PROJECT_MEMBER_REQUIRED</c>). Архивный документ не правится (409).
+    /// </remarks>
+    /// <response code="200">Документ после изменений.</response>
+    /// <response code="400">Некорректные поля.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет изменять документы.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    /// <response code="409">Архивный документ или занятый заголовок.</response>
+    [HttpPatch("{id:long}")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<DocumentDetailsHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<HttpValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> Update(
+        long id,
+        [FromBody] UpdateDocumentHttpRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await editorService.UpdateAsync(id, request.ToRequest(), cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(DocumentDetailsHttpResponse.From(result.Value))
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Разделы редактора.</summary>
+    /// <response code="200">Разделы с содержимым и признаком заполнения.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    [HttpGet("{id:long}/sections")]
+    [ProducesResponseType<IReadOnlyList<DocumentSectionHttpResponse>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Sections(long id, CancellationToken cancellationToken)
+    {
+        var result = await editorService.GetSectionsAsync(id, cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(result.Value.Select(DocumentSectionHttpResponse.From).ToArray())
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Автосохранение раздела.</summary>
+    /// <remarks>
+    /// Меняется только указанный раздел: остальные остаются как были. Пустое
+    /// содержимое очищает раздел. Правка снимает отметку проверки — документ
+    /// возвращается в <c>draft</c>, если был проверен.
+    /// </remarks>
+    /// <response code="200">Раздел после сохранения.</response>
+    /// <response code="400">Неизвестный раздел или некорректный JSON.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет изменять документы.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    /// <response code="409">Документ в архиве.</response>
+    [HttpPut("{id:long}/sections/{section}")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<DocumentSectionHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<HttpValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> FillSection(
+        long id,
+        string section,
+        [FromBody] FillSectionHttpRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await editorService.FillSectionAsync(id, section, new FillSectionRequest(request.DataJson), cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(DocumentSectionHttpResponse.From(result.Value))
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Прогресс заполнения документа.</summary>
+    /// <response code="200">Проценты и разбивка по разделам.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    [HttpGet("{id:long}/completion")]
+    [ProducesResponseType<DocumentCompletionHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Completion(long id, CancellationToken cancellationToken)
+    {
+        var result = await editorService.GetCompletionAsync(id, cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(DocumentCompletionHttpResponse.From(result.Value))
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Участники документа.</summary>
+    /// <response code="200">Застройщик, проектировщик, ГИП и остальные участники.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    [HttpGet("{id:long}/participants")]
+    [ProducesResponseType<IReadOnlyList<DocumentParticipantHttpResponse>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Participants(long id, CancellationToken cancellationToken)
+    {
+        var result = await editorService.GetParticipantsAsync(id, cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(result.Value.Select(DocumentParticipantHttpResponse.From).ToArray())
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Версии документа: снапшоты содержимого, свежие первыми.</summary>
+    /// <response code="200">Список версий.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    [HttpGet("{id:long}/versions")]
+    [ProducesResponseType<IReadOnlyList<DocumentVersionHttpResponse>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Versions(long id, CancellationToken cancellationToken)
+    {
+        var result = await editorService.GetVersionsAsync(id, cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(result.Value
+                .Select(version => new DocumentVersionHttpResponse(
+                    version.Number,
+                    version.CreatedAt,
+                    version.CreatedBy,
+                    version.Comment,
+                    version.IsAuto,
+                    version.Status))
+                .ToArray())
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Снять ручной снапшот содержимого.</summary>
+    /// <response code="201">Версия создана.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет изменять документы.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    [HttpPost("{id:long}/versions")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<DocumentVersionHttpResponse>(StatusCodes.Status201Created)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> CreateVersion(
+        long id,
+        [FromBody] CreateVersionHttpRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await editorService.CreateVersionAsync(id, new CreateVersionRequest(request.Comment), cancellationToken);
+
+        return result.IsSuccess
+            ? Created($"/api/v1/documents/{id}/versions/{result.Value.Number}", new DocumentVersionHttpResponse(
+                result.Value.Number,
+                result.Value.CreatedAt,
+                result.Value.CreatedBy,
+                result.Value.Comment,
+                result.Value.IsAuto,
+                result.Value.Status))
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Версия целиком: снимок содержимого.</summary>
+    /// <response code="200">Версия и её содержимое.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="404">Документа или версии нет.</response>
+    [HttpGet("{id:long}/versions/{number:int}")]
+    [ProducesResponseType<DocumentVersionDetailsHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Version(long id, int number, CancellationToken cancellationToken)
+    {
+        var result = await editorService.GetVersionAsync(id, number, cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(DocumentVersionDetailsHttpResponse.From(result.Value))
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Восстановить версию.</summary>
+    /// <remarks>
+    /// Перед восстановлением снимается автоснапшот текущего содержимого — правки
+    /// не теряются бесследно.
+    /// </remarks>
+    /// <response code="200">Документ после восстановления.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет изменять документы.</response>
+    /// <response code="404">Документа или версии нет.</response>
+    /// <response code="409">Документ в архиве.</response>
+    [HttpPost("{id:long}/versions/{number:int}/restore")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<DocumentDetailsHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> RestoreVersion(long id, int number, CancellationToken cancellationToken)
+    {
+        var result = await editorService.RestoreVersionAsync(id, number, cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(DocumentDetailsHttpResponse.From(result.Value))
             : result.Error.ToProblem(this);
     }
 

@@ -7,6 +7,15 @@ public sealed record DocumentCompletionHttpResponse(
     int Percent,
     IReadOnlyList<DocumentSectionCompletionHttpResponse> Sections)
 {
+    public static DocumentCompletionHttpResponse From(
+        Memorandum.Application.Documents.Models.DocumentCompletionDto dto) =>
+        new(
+            dto.Percent,
+            dto.Sections
+                .Select(section => new DocumentSectionCompletionHttpResponse(
+                    section.Code, section.Filled, section.Total, section.Required))
+                .ToArray());
+
     /// <summary>Моковый прогресс для карточки документа.</summary>
     public static DocumentCompletionHttpResponse Mock() =>
         new(
