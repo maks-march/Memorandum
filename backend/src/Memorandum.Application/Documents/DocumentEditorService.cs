@@ -247,6 +247,78 @@ public sealed class DocumentEditorService(
             DocumentStatusCodes.ToCode(version.Status)));
     }
 
+    public async Task<Result<IReadOnlyList<DocumentCheckDto>>> GetChecksAsync(
+        long documentId,
+        CancellationToken cancellationToken = default)
+    {
+        // Проверки читаются и по архивному документу: история нужна при разборе
+        // замечаний, а архив как раз и означает «больше не правим».
+        var access = await ResolveAsync(documentId, requireWrite: false, cancellationToken, includeDeleted: true);
+        if (access.IsFailure)
+            return Result<IReadOnlyList<DocumentCheckDto>>.Failure(access.Error);
+
+        var document = access.Value.Document;
+        var schemaCode = document.SchemaVersion?.Code ?? string.Empty;
+
+        var checks = document.Checks
+            .OrderByDescending(check => check.CheckedAt)
+            .Select(check => new DocumentCheckDto(
+                check.Id,
+                check.Ok,
+                schemaCode,
+                check.CheckedAt,
+                check.UpdatedBy,
+                check.Issues
+                    .Select(issue => new DocumentCheckIssueDto(
+                        issue.Field ?? string.Empty,
+                        issue.Section is { } section ? DocumentSections.ToCode(section) : string.Empty,
+                        issue.Code,
+                        issue.Severity.ToString(),
+                        issue.Message,
+                        XmlPath: null))
+                    .ToArray(),
+                check.ErrorCount,
+                check.WarningCount))
+            .ToArray();
+
+        return Result<IReadOnlyList<DocumentCheckDto>>.Success(checks);
+    }
+
+    public Task<Result> DeleteAsync(long documentId, CancellationToken cancellationToken = default) =>
+        ChangeDeletionAsync(documentId, delete: true, cancellationToken);
+
+    public Task<Result> RestoreAsync(long documentId, CancellationToken cancellationToken = default) =>
+        ChangeDeletionAsync(documentId, delete: false, cancellationToken);
+
+    private async Task<Result> ChangeDeletionAsync(
+        long documentId,
+        bool delete,
+        CancellationToken cancellationToken)
+    {
+        // Удалённый документ тоже находится: повторное удаление — не ошибка,
+        // а восстановление обязано работать именно с ним.
+        var access = await ResolveAsync(documentId, requireWrite: true, cancellationToken, includeDeleted: true);
+
+        if (access.IsFailure)
+            return Result.Failure(access.Error);
+
+        var document = access.Value.Document;
+
+        // Повторное нажатие не ошибка: документ уже в нужном состоянии.
+        if (document.IsDeleted == delete)
+            return Result.Success();
+
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+
+        if (delete)
+            document.Delete(now, currentUser.Name);
+        else
+            document.Restore(now, currentUser.Name);
+
+        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+        return saved.IsFailure ? Result.Failure(saved.Error) : Result.Success();
+    }
+
     public async Task<Result<DocumentDetailsDto>> RestoreVersionAsync(
         long documentId,
         int number,
@@ -461,7 +533,8 @@ public sealed class DocumentEditorService(
     private async Task<Result<(Document Document, ActiveMembership Membership)>> ResolveAsync(
         long documentId,
         bool requireWrite,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeDeleted = false)
     {
         if (currentUser.Id is not { } userId)
             return Result<(Document, ActiveMembership)>.Failure(
@@ -480,7 +553,9 @@ public sealed class DocumentEditorService(
         Guard.PositiveId(documentId, "Документ");
         var document = await documents.GetDetailsAsync(documentId, cancellationToken);
 
-        if (document is null || document.OrganizationId != membership.OrganizationId || document.IsDeleted)
+        if (document is null
+            || document.OrganizationId != membership.OrganizationId
+            || (document.IsDeleted && !includeDeleted))
             return Result<(Document, ActiveMembership)>.Failure(Error.NotFound("Документ", documentId));
 
         return Result<(Document, ActiveMembership)>.Success((document, membership));

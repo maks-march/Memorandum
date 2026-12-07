@@ -299,6 +299,75 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
         Assert.Equal(HttpStatusCode.NotFound, sections.StatusCode);
     }
 
+    [Fact]
+    public async Task Delete_hides_document_and_restore_brings_it_back()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var deleted = await session.SendAsync(
+            HttpMethod.Delete,
+            $"/api/v1/documents/{documentId}",
+            content: null);
+
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+
+        // Документа нет в списке и карточка не находится.
+        using var list = await session.GetAsync("/api/v1/documents");
+        var page = await list.Content.ReadFromJsonAsync<PagedHttpResponse<DocumentHttpResponse>>(Json);
+        Assert.DoesNotContain(page!.Items, item => item.Id == documentId);
+
+        using var card = await session.GetAsync($"/api/v1/documents/{documentId}");
+        Assert.Equal(HttpStatusCode.NotFound, card.StatusCode);
+
+        using var restored = await session.PostAsync($"/api/v1/documents/{documentId}/restore", body: null);
+        Assert.Equal(HttpStatusCode.NoContent, restored.StatusCode);
+
+        using var after = await session.GetAsync($"/api/v1/documents/{documentId}");
+        Assert.Equal(HttpStatusCode.OK, after.StatusCode);
+    }
+
+    [Fact]
+    public async Task Delete_is_idempotent()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var first = await session.SendAsync(HttpMethod.Delete, $"/api/v1/documents/{documentId}", content: null);
+        using var second = await session.SendAsync(HttpMethod.Delete, $"/api/v1/documents/{documentId}", content: null);
+
+        Assert.Equal(HttpStatusCode.NoContent, first.StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, second.StatusCode);
+    }
+
+    [Fact]
+    public async Task Checks_history_is_empty_for_new_document()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var response = await session.GetAsync($"/api/v1/documents/{documentId}/checks");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Empty((await response.Content.ReadFromJsonAsync<DocumentCheckHttpResponse[]>(Json))!);
+    }
+
+    [Fact]
+    public async Task Create_document_requires_antiforgery_token()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var card = await session.GetAsync($"/api/v1/documents/{documentId}");
+        var projectId = (await card.Content.ReadFromJsonAsync<DocumentDetailsHttpResponse>(Json))!.Document.ProjectId;
+
+        // Без токена создание не проходит: атрибут добавлен вместе с этим срезом.
+        session.ClearCsrfToken();
+
+        using var response = await session.PostAsync(
+            $"/api/v1/projects/{projectId}/documents",
+            new { title = "Без токена", schemaCode = "01.07" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("ANTIFORGERY_TOKEN_INVALID", await response.Content.ReadAsStringAsync());
+    }
+
     /// <summary>
     /// Вошедшая сессия и созданный ею документ в новом проекте.
     /// </summary>

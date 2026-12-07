@@ -90,6 +90,26 @@ public sealed record DocumentVersionDto(
     bool IsAuto,
     string Status);
 
+/// <summary>Замечание проверки: где и что не так.</summary>
+public sealed record DocumentCheckIssueDto(
+    string FieldId,
+    string Section,
+    string Code,
+    string Severity,
+    string Message,
+    string? XmlPath);
+
+/// <summary>Результат проверки документа: когда, по какой схеме, с какими замечаниями.</summary>
+public sealed record DocumentCheckDto(
+    long Id,
+    bool Ok,
+    string SchemaCode,
+    DateTime CheckedAt,
+    string? CheckedBy,
+    IReadOnlyList<DocumentCheckIssueDto> Errors,
+    int ErrorCount,
+    int WarningCount);
+
 /// <summary>Версия целиком: снимок содержимого нужен редактору для просмотра и диффа.</summary>
 public sealed record DocumentVersionDetailsDto(
     int Number,

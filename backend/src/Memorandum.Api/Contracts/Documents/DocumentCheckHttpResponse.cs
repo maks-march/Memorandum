@@ -17,6 +17,20 @@ public sealed record DocumentCheckHttpResponse(
     IReadOnlyList<DocumentCheckIssueHttpResponse> Errors,
     DocumentCheckCountsHttpResponse Counts)
 {
+    public static DocumentCheckHttpResponse From(
+        Memorandum.Application.Documents.Models.DocumentCheckDto dto) =>
+        new(
+            dto.Id,
+            dto.Ok,
+            dto.SchemaCode,
+            dto.CheckedAt,
+            dto.CheckedBy,
+            dto.Errors
+                .Select(issue => new DocumentCheckIssueHttpResponse(
+                    issue.FieldId, issue.Section, issue.Code, issue.Severity, issue.Message, issue.XmlPath))
+                .ToArray(),
+            new DocumentCheckCountsHttpResponse(dto.ErrorCount, dto.WarningCount));
+
     /// <summary>Моковый результат для <c>/api/v1/mocks/documents/{id}/checks</c>.</summary>
     public static DocumentCheckHttpResponse Mock(long id = 1) =>
         new(

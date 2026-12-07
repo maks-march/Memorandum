@@ -60,6 +60,17 @@ public interface IDocumentEditorService
         CreateVersionRequest request,
         CancellationToken cancellationToken = default);
 
+    /// <summary>История проверок документа: свежие первыми.</summary>
+    Task<Result<IReadOnlyList<DocumentCheckDto>>> GetChecksAsync(
+        long documentId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Мягкое удаление: документ скрывается, версии и XML остаются.</summary>
+    Task<Result> DeleteAsync(long documentId, CancellationToken cancellationToken = default);
+
+    /// <summary>Возврат удалённого документа в список.</summary>
+    Task<Result> RestoreAsync(long documentId, CancellationToken cancellationToken = default);
+
     /// <summary>Восстановление версии; текущее содержимое сохраняется автоснапшотом.</summary>
     Task<Result<DocumentDetailsDto>> RestoreVersionAsync(
         long documentId,

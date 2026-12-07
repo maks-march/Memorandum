@@ -314,4 +314,66 @@ public sealed class DocumentsController(
 
         return result.IsSuccess ? NoContent() : result.Error.ToProblem(this);
     }
+
+    /// <summary>История проверок документа.</summary>
+    /// <remarks>
+    /// Проверки append-only: правка содержимого не удаляет прежние результаты,
+    /// поэтому история показывает, что и когда не проходило.
+    /// </remarks>
+    /// <response code="200">Проверки, свежие первыми.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    [HttpGet("{id:long}/checks")]
+    [ProducesResponseType<IReadOnlyList<DocumentCheckHttpResponse>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Checks(long id, CancellationToken cancellationToken)
+    {
+        var result = await editorService.GetChecksAsync(id, cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(result.Value.Select(DocumentCheckHttpResponse.From).ToArray())
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Удалить документ (мягко).</summary>
+    /// <remarks>
+    /// Документ исчезает из списков, но версии, проверки и артефакты XML остаются
+    /// в базе: удаление обратимо через <c>POST /documents/{id}/restore</c>
+    /// в пределах сессии восстановления. Повторный вызов — 204.
+    /// </remarks>
+    /// <response code="204">Документ удалён.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет удалять документы.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    [HttpDelete("{id:long}")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Delete(long id, CancellationToken cancellationToken)
+    {
+        var result = await editorService.DeleteAsync(id, cancellationToken);
+
+        return result.IsSuccess ? NoContent() : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Восстановить удалённый документ.</summary>
+    /// <response code="204">Документ снова в списке.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет изменять документы.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    [HttpPost("{id:long}/restore")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Restore(long id, CancellationToken cancellationToken)
+    {
+        var result = await editorService.RestoreAsync(id, cancellationToken);
+
+        return result.IsSuccess ? NoContent() : result.Error.ToProblem(this);
+    }
 }

@@ -58,6 +58,7 @@ public sealed class ProjectDocumentsController(IDocumentService documentService)
     /// <response code="403">Роль не позволяет создавать документы.</response>
     /// <response code="404">Проекта нет или он принадлежит другой организации.</response>
     /// <response code="409">Документ с таким заголовком в проекте уже есть.</response>
+    [RequireAntiforgeryToken]
     public async Task<IActionResult> Create(
         long projectId,
         [FromBody] CreateDocumentHttpRequest request,
