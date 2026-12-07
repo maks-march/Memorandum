@@ -35,4 +35,25 @@ public sealed class SchemaVersionsController(ISchemaVersionService schemaService
             ? Ok(result.Value.Select(SchemaVersionHttpResponse.From).ToArray())
             : result.Error.ToProblem(this);
     }
+
+    /// <summary>Каталог полей версии схемы.</summary>
+    /// <remarks>
+    /// Из этого каталога редактор строит разделы формы и считает прогресс заполнения.
+    /// Порядок — по коду раздела и порядку поля в схеме.
+    /// </remarks>
+    /// <response code="200">Поля версии; пустой массив, если комплект ещё не разобран.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="404">Версии схемы нет.</response>
+    [HttpGet("{code}/fields")]
+    [ProducesResponseType<IReadOnlyList<SchemaFieldHttpResponse>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Fields(string code, CancellationToken cancellationToken)
+    {
+        var result = await schemaService.GetFieldsAsync(code, cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(result.Value.Select(SchemaFieldHttpResponse.From).ToArray())
+            : result.Error.ToProblem(this);
+    }
 }

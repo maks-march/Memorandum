@@ -39,4 +39,35 @@ public sealed class SchemaVersionService(
 
         return Result<IReadOnlyList<SchemaVersionDto>>.Success(items);
     }
+
+    public async Task<Result<IReadOnlyList<SchemaFieldDto>>> GetFieldsAsync(
+        string code,
+        CancellationToken cancellationToken = default)
+    {
+        // Каталог не секрет, но и анонимно не отдаётся: список версий тоже виден
+        // только внутри организации.
+        if (currentUser.Id is null)
+            return Result<IReadOnlyList<SchemaFieldDto>>.Failure(
+                Error.Business(ErrorCodes.InvalidCredentials, "Требуется вход."));
+
+        var schema = await schemas.GetByCodeAsync(code, cancellationToken);
+
+        if (schema is null)
+            return Result<IReadOnlyList<SchemaFieldDto>>.Failure(Error.NotFound("Версия схемы", code));
+
+        var fields = schema.Fields
+            .OrderBy(field => field.Section, StringComparer.Ordinal)
+            .ThenBy(field => field.SortOrder)
+            .Select(field => new SchemaFieldDto(
+                field.FieldId,
+                field.Section,
+                field.Label,
+                field.Kind.ToString(),
+                field.Required,
+                field.Dictionary,
+                field.XmlPath))
+            .ToArray();
+
+        return Result<IReadOnlyList<SchemaFieldDto>>.Success(fields);
+    }
 }
