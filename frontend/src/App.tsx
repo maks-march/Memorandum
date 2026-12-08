@@ -11,6 +11,7 @@ import { ProjectsPage } from '@/pages/ProjectsPage/ProjectsPage';
 import { NewProjectPage } from '@/pages/NewProjectPage/NewProjectPage';
 import { DocumentsPage } from '@/pages/DocumentsPage/DocumentsPage';
 import { NewDocumentPage } from '@/pages/NewDocumentPage/NewDocumentPage';
+import { DocumentPage } from '@/pages/DocumentPage/DocumentPage';
 import { ImportDocumentPage } from '@/pages/ImportDocumentPage/ImportDocumentPage';
 import { OrganizationPage } from '@/pages/OrganizationPage/OrganizationPage';
 import { AdminPage } from '@/pages/AdminPage/AdminPage';
@@ -37,6 +38,7 @@ export default function App() {
           <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/projects/new" element={<NewProjectPage />} />
           <Route path="/documents" element={<DocumentsPage />} />
+          <Route path="/documents/:id" element={<DocumentPage />} />
           <Route path="/projects/:projectId/documents" element={<DocumentsPage />} />
           <Route path="/projects/:projectId/documents/new" element={<NewDocumentPage />} />
           <Route path="/projects/:projectId/documents/import" element={<ImportDocumentPage />} />

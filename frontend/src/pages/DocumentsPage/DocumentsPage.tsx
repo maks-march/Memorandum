@@ -1,48 +1,48 @@
 // frontend/src/pages/DocumentsPage/DocumentsPage.tsx
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   archiveDocument,
   getDocuments,
   getSchemaVersions,
   unarchiveDocument,
+  DOCUMENT_STATUS_LABELS,
   type DocumentItem,
-  type DocumentStatus,
+  type DocumentStatusCode,
 } from '@/api';
-import {
-  formatDocumentDate,
-  STATUS_LABELS,
-  STATUS_SORT_ORDER,
-  useProjectTitle,
-} from './documentHelpers';
+import { Button, EmptyState, ErrorAlert, LoadingSkeleton, StatusBadge } from '@/components/ui/Ui';
+import { toFailure, useFailure, type Failure } from '@/lib/errors';
+import { formatDocumentDate, useProjectTitle } from './documentHelpers';
 import styles from './DocumentsPage.module.css';
 
-const STATUS_STYLE_CLASS: Record<DocumentStatus, string> = {
-  Draft: styles.statusDraft,
-  Verified: styles.statusVerified,
-  HasErrors: styles.statusHasErrors,
-  Archived: styles.statusArchived,
-};
+const STATUS_OPTIONS: DocumentStatusCode[] = ['draft', 'verified', 'has_errors', 'archived'];
+
+const SORT_OPTIONS = [
+  { value: '-updatedAt', label: 'По последнему изменению' },
+  { value: 'title', label: 'По названию (А–Я)' },
+  { value: 'status', label: 'По статусу' },
+] as const;
 
 type LocationState = {
   projectName?: string;
 } | null;
 
 /**
- * Экран списка пояснительных записок (строго по макетам Figma):
- * - Без projectId: «Все документы» (/documents)
- * - С projectId: «Документы проекта» (/projects/:projectId/documents)
- *   с хлебными крошками и кнопками «Импорт XML» / «Создать записку»
+ * Экран списка пояснительных записок:
+ * - без projectId — «Все документы» (/documents);
+ * - с projectId — «Документы проекта» (/projects/:projectId/documents)
+ *   с хлебными крошками и кнопками «Импорт XML» / «Создать записку».
+ *
+ * Фильтры, сортировка и страница считаются на сервере: клиент только
+ * отправляет коды домена и рисует ответ.
  */
 export const DocumentsPage: React.FC = () => {
   const { projectId: projectIdParam } = useParams<{ projectId?: string }>();
   const location = useLocation();
   const navigate = useNavigate();
 
-  const numericProjectId =
-    projectIdParam !== undefined ? Number(projectIdParam) : undefined;
-  const isProjectView =
-    numericProjectId !== undefined && !Number.isNaN(numericProjectId);
+  const numericProjectId = projectIdParam !== undefined ? Number(projectIdParam) : undefined;
+  const isProjectView = numericProjectId !== undefined && !Number.isNaN(numericProjectId);
 
   const locationState = location.state as LocationState;
   const projectTitle = useProjectTitle(
@@ -51,21 +51,18 @@ export const DocumentsPage: React.FC = () => {
   );
 
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
-  const [fromMockFallback, setFromMockFallback] = useState(false);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [schemaOptionsFromApi, setSchemaOptionsFromApi] = useState<string[]>([]);
+  const [schemaOptions, setSchemaOptions] = useState<string[]>([]);
+  const [actionError, setActionError] = useState<Failure | null>(null);
+  const [busyDocId, setBusyDocId] = useState<number | null>(null);
+  const { failure, fail, clear } = useFailure();
 
-  // Фильтры и сортировка
   const [searchQuery, setSearchQuery] = useState('');
-  const [organizationFilter, setOrganizationFilter] = useState('all');
-  const [authorFilter, setAuthorFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | DocumentStatusCode>('all');
   const [schemaFilter, setSchemaFilter] = useState('all');
-  const [sortBy, setSortBy] = useState('-updatedAt');
+  const [sortBy, setSortBy] = useState<(typeof SORT_OPTIONS)[number]['value']>('-updatedAt');
 
-  // Открытое контекстное меню строки (`...`)
   const [openMenuDocId, setOpenMenuDocId] = useState<number | null>(null);
   const menuAnchorRef = useRef<HTMLTableCellElement | null>(null);
 
@@ -73,20 +70,54 @@ export const DocumentsPage: React.FC = () => {
   const sortSelectId = useId();
   const titleId = useId();
 
-  // Сброс фильтров при переключении между «Все документы» и «Документы проекта»
-  useEffect(() => {
-    setOrganizationFilter('all');
-    setAuthorFilter('all');
-    setOpenMenuDocId(null);
-    setActionError(null);
-  }, [numericProjectId]);
+  // Загрузка списка: поиск с задержкой, чтобы не бить по серверу на каждую букву.
+  const loadDocuments = useCallback(
+    async (signal?: { cancelled: boolean }) => {
+      const result = await getDocuments({
+        projectId: isProjectView ? numericProjectId : undefined,
+        q: searchQuery,
+        status: statusFilter === 'all' ? undefined : statusFilter,
+        schemaCode: schemaFilter === 'all' ? undefined : schemaFilter,
+        sort: sortBy,
+      });
 
-  // Загружаем версии схем для выпадающего списка фильтра «Схема XML»
+      if (signal?.cancelled) return;
+
+      if (!result.ok) {
+        setDocuments([]);
+        setTotal(0);
+        fail(result);
+      } else {
+        clear();
+        setDocuments(result.data.items);
+        setTotal(result.data.total);
+      }
+
+      setLoading(false);
+    },
+    [isProjectView, numericProjectId, searchQuery, statusFilter, schemaFilter, sortBy, fail, clear]
+  );
+
+  useEffect(() => {
+    const signal = { cancelled: false };
+    setLoading(true);
+
+    const timeoutId = setTimeout(() => {
+      void loadDocuments(signal);
+    }, 150);
+
+    return () => {
+      signal.cancelled = true;
+      clearTimeout(timeoutId);
+    };
+  }, [loadDocuments]);
+
+  // Коды схем для фильтра: активные версии с сервера.
   useEffect(() => {
     let isMounted = true;
-    getSchemaVersions().then((res) => {
-      if (isMounted && res.ok) {
-        setSchemaOptionsFromApi(res.data.map((s) => s.code));
+    getSchemaVersions().then((result) => {
+      if (isMounted && result.ok) {
+        setSchemaOptions(result.data.map((schema) => schema.code));
       }
     });
     return () => {
@@ -94,49 +125,18 @@ export const DocumentsPage: React.FC = () => {
     };
   }, []);
 
-  // Запрос документов с сервера при изменении проекта, поиска, статуса, схемы или сортировки
-  useEffect(() => {
-    let isMounted = true;
-    const timeoutId = setTimeout(() => {
-      getDocuments({
-        projectId: isProjectView ? numericProjectId : undefined,
-        q: searchQuery,
-        status: statusFilter,
-        schemaCode: schemaFilter,
-        sort: sortBy,
-      }).then(({ items, fromMockFallback: usedFallback, error }) => {
-        if (isMounted) {
-          setDocuments(items);
-          setFromMockFallback(usedFallback);
-          setErrorMessage(error || null);
-          setLoading(false);
-        }
-      });
-    }, 120);
-
-    return () => {
-      isMounted = false;
-      clearTimeout(timeoutId);
-    };
-  }, [isProjectView, numericProjectId, searchQuery, statusFilter, schemaFilter, sortBy]);
-
-  // Закрытие меню строки по клику вне меню и по клавише Escape
+  // Закрытие меню строки по клику вне меню и по Escape.
   useEffect(() => {
     if (openMenuDocId === null) return;
 
     const handleOutsideClick = (event: MouseEvent) => {
-      if (
-        menuAnchorRef.current &&
-        !menuAnchorRef.current.contains(event.target as Node)
-      ) {
+      if (menuAnchorRef.current && !menuAnchorRef.current.contains(event.target as Node)) {
         setOpenMenuDocId(null);
       }
     };
 
     const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setOpenMenuDocId(null);
-      }
+      if (event.key === 'Escape') setOpenMenuDocId(null);
     };
 
     document.addEventListener('mousedown', handleOutsideClick);
@@ -147,121 +147,34 @@ export const DocumentsPage: React.FC = () => {
     };
   }, [openMenuDocId]);
 
-  // Динамические опции для селектов из реально полученных документов
-  const organizationOptions = useMemo(() => {
-    const unique = new Set<string>();
-    documents.forEach((doc) => {
-      if (doc.organizationName) unique.add(doc.organizationName);
-    });
-    return Array.from(unique).sort((a, b) => a.localeCompare(b, 'ru'));
-  }, [documents]);
-
-  const authorOptions = useMemo(() => {
-    const unique = new Set<string>();
-    documents.forEach((doc) => {
-      if (doc.author) unique.add(doc.author);
-    });
-    return Array.from(unique).sort((a, b) => a.localeCompare(b, 'ru'));
-  }, [documents]);
-
-  const schemaOptions = useMemo(() => {
-    const unique = new Set<string>(schemaOptionsFromApi);
-    documents.forEach((doc) => {
-      if (doc.schemaCode) unique.add(doc.schemaCode);
-    });
-    return Array.from(unique).sort((a, b) => b.localeCompare(a, 'ru'));
-  }, [documents, schemaOptionsFromApi]);
-
-  // Фильтрация по полям, не имеющим отдельного query-фильтра (Организация / Автор),
-  // а также клиентское применение фильтров/сортировки если ответ пришел от dev-заглушки
-  const visibleDocuments = useMemo(() => {
-    const queryLower = searchQuery.trim().toLowerCase();
-
-    const filtered = documents.filter((doc) => {
-      if (organizationFilter !== 'all' && doc.organizationName !== organizationFilter) {
-        return false;
-      }
-      if (authorFilter !== 'all' && doc.author !== authorFilter) {
-        return false;
-      }
-
-      if (fromMockFallback) {
-        if (isProjectView && doc.projectId !== numericProjectId) {
-          // Если dev-заглушка вернула общий список без учета id проекта — оставляем элементы этого проекта если они есть
-          const hasMatchingProjectDocs = documents.some(
-            (item) => item.projectId === numericProjectId
-          );
-          if (hasMatchingProjectDocs) return false;
-        }
-        if (statusFilter !== 'all' && doc.status !== statusFilter) return false;
-        if (schemaFilter !== 'all' && doc.schemaCode !== schemaFilter) return false;
-        if (queryLower) {
-          const matchesSearch =
-            doc.title.toLowerCase().includes(queryLower) ||
-            doc.projectName.toLowerCase().includes(queryLower) ||
-            doc.organizationName.toLowerCase().includes(queryLower) ||
-            (doc.author || '').toLowerCase().includes(queryLower);
-          if (!matchesSearch) return false;
-        }
-      }
-
-      return true;
-    });
-
-    if (!fromMockFallback && sortBy === '-updatedAt') {
-      return filtered;
-    }
-
-    return [...filtered].sort((a, b) => {
-      if (sortBy === 'title') {
-        return a.title.localeCompare(b.title, 'ru');
-      }
-      if (sortBy === 'status') {
-        return STATUS_SORT_ORDER[a.status] - STATUS_SORT_ORDER[b.status];
-      }
-      return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
-    });
-  }, [
-    documents,
-    fromMockFallback,
-    isProjectView,
-    numericProjectId,
-    organizationFilter,
-    authorFilter,
-    statusFilter,
-    schemaFilter,
-    searchQuery,
-    sortBy,
-  ]);
-
   const handleToggleArchive = async (doc: DocumentItem) => {
     setOpenMenuDocId(null);
     setActionError(null);
+    setBusyDocId(doc.id);
 
-    const res =
-      doc.status === 'Archived'
+    const result =
+      doc.status === 'archived'
         ? await unarchiveDocument(doc.id)
         : await archiveDocument(doc.id);
 
-    if (!res.ok) {
-      setActionError(res.error);
+    setBusyDocId(null);
+
+    if (!result.ok) {
+      setActionError(toFailure(result));
       return;
     }
 
-    const nextStatus: DocumentStatus = doc.status === 'Archived' ? 'Draft' : 'Archived';
-    setDocuments((prev) =>
-      prev.map((item) =>
-        item.id === doc.id ? { ...item, status: nextStatus } : item
-      )
-    );
+    // Восстановление возвращает прежний статус — локально его не угадать.
+    await loadDocuments();
   };
 
   const pageTitle = isProjectView ? 'Документы проекта' : 'Все документы';
-  const columnCount = isProjectView ? 6 : 7;
 
   useEffect(() => {
     document.title = `${pageTitle} | Memorandum`;
   }, [pageTitle]);
+
+  const sortOptions = useMemo(() => SORT_OPTIONS, []);
 
   return (
     <div className={styles.container}>
@@ -276,9 +189,16 @@ export const DocumentsPage: React.FC = () => {
       )}
 
       <div className={styles.headerRow}>
-        <h1 id={titleId} className={styles.title}>
-          {pageTitle}
-        </h1>
+        <div>
+          <h1 id={titleId} className={styles.title}>
+            {pageTitle}
+          </h1>
+          {!loading && !failure && (
+            <p className={styles.subtitleCount}>
+              {total === 0 ? 'Нет документов' : `Всего документов: ${total}`}
+            </p>
+          )}
+        </div>
 
         {isProjectView && (
           <div className={styles.headerActions}>
@@ -300,7 +220,6 @@ export const DocumentsPage: React.FC = () => {
         )}
       </div>
 
-      {/* Панель поиска и фильтров */}
       <search className={styles.toolbar} aria-label="Поиск и фильтрация документов">
         <div className={styles.searchWrapper}>
           <label htmlFor={searchInputId} className={styles.visuallyHidden}>
@@ -332,55 +251,22 @@ export const DocumentsPage: React.FC = () => {
           />
         </div>
 
-        {!isProjectView && (
-          <select
-            className={styles.select}
-            style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none' }}
-            value={organizationFilter}
-            onChange={(e) => setOrganizationFilter(e.target.value)}
-            aria-label="Организация"
-          >
-            <option value="all">Организация</option>
-            {organizationOptions.map((org) => (
-              <option key={org} value={org}>
-                {org}
-              </option>
-            ))}
-          </select>
-        )}
-
         <select
           className={styles.select}
-          style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none' }}
-          value={authorFilter}
-          onChange={(e) => setAuthorFilter(e.target.value)}
-          aria-label="Автор"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value as 'all' | DocumentStatusCode)}
+          aria-label="Статус"
         >
-          <option value="all">Автор</option>
-          {authorOptions.map((author) => (
-            <option key={author} value={author}>
-              {author}
+          <option value="all">Статус</option>
+          {STATUS_OPTIONS.map((status) => (
+            <option key={status} value={status}>
+              {DOCUMENT_STATUS_LABELS[status]}
             </option>
           ))}
         </select>
 
         <select
           className={styles.select}
-          style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none' }}
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          aria-label="Статус"
-        >
-          <option value="all">Статус</option>
-          <option value="Draft">Черновик</option>
-          <option value="Verified">Проверен</option>
-          <option value="HasErrors">С ошибками</option>
-          <option value="Archived">Архивирован</option>
-        </select>
-
-        <select
-          className={styles.select}
-          style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none' }}
           value={schemaFilter}
           onChange={(e) => setSchemaFilter(e.target.value)}
           aria-label="Схема XML"
@@ -394,7 +280,6 @@ export const DocumentsPage: React.FC = () => {
         </select>
       </search>
 
-      {/* Вторая строка: сортировка справа */}
       <div className={styles.sortRow}>
         <label htmlFor={sortSelectId} className={styles.sortLabel}>
           Сортировка:
@@ -402,82 +287,87 @@ export const DocumentsPage: React.FC = () => {
         <select
           id={sortSelectId}
           className={`${styles.select} ${styles.sortSelect}`}
-          style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none' }}
           value={sortBy}
-          onChange={(e) => setSortBy(e.target.value)}
+          onChange={(e) => setSortBy(e.target.value as (typeof SORT_OPTIONS)[number]['value'])}
         >
-          <option value="-updatedAt">По последнему изменению</option>
-          <option value="title">По названию (А–Я)</option>
-          <option value="status">По статусу</option>
+          {sortOptions.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
         </select>
       </div>
 
-      {actionError && (
-        <div role="alert" className={styles.actionError}>
-          {actionError}
-        </div>
+      {failure && (
+        <ErrorAlert
+          message={failure.message}
+          actionLabel={failure.action === 'login' ? 'Войти' : 'Повторить'}
+          onAction={() => (failure.action === 'login' ? navigate('/login') : void loadDocuments())}
+        />
       )}
 
-      {/* Таблица документов */}
-      <div
-        className={styles.tableWrapper}
-        tabIndex={0}
-        role="region"
-        aria-labelledby={titleId}
-      >
-        <table className={styles.table}>
-          <thead>
-            <tr className={styles.tableHeadRow}>
-              {!isProjectView && (
-                <th scope="col" className={styles.th}>
-                  Проект
-                </th>
-              )}
-              <th scope="col" className={styles.th}>
-                Документ
-              </th>
-              {!isProjectView && (
-                <th scope="col" className={styles.th}>
-                  Организация
-                </th>
-              )}
-              <th scope="col" className={styles.th}>
-                Автор
-              </th>
-              {isProjectView && (
-                <th scope="col" className={styles.th}>
-                  Изменён
-                </th>
-              )}
-              <th scope="col" className={styles.th}>
-                Статус
-              </th>
-              <th scope="col" className={styles.th}>
-                Схема
-              </th>
-              <th scope="col" className={styles.thActions}>
-                <span className={styles.visuallyHidden}>Действия</span>
-              </th>
-            </tr>
-          </thead>
+      {actionError && (
+        <ErrorAlert
+          message={actionError.message}
+          title="Не удалось изменить документ"
+          actionLabel="Закрыть"
+          onAction={() => setActionError(null)}
+        />
+      )}
 
-          <tbody>
-            {loading ? (
-              <tr>
-                <td colSpan={columnCount} className={styles.emptyState}>
-                  <div className={styles.emptyStateInner}>Загрузка документов...</div>
-                </td>
+      {loading ? (
+        <LoadingSkeleton blocks={3} />
+      ) : documents.length === 0 && !failure ? (
+        <EmptyState
+          title="Документов нет"
+          hint={
+            searchQuery.trim() || statusFilter !== 'all' || schemaFilter !== 'all'
+              ? 'Под выбранные фильтры ничего не подходит — измените условия поиска.'
+              : isProjectView
+                ? 'Создайте записку или импортируйте XML в проект.'
+                : 'Документы появятся, когда вы создадите первую пояснительную записку.'
+          }
+        />
+      ) : (
+        <div className={styles.tableWrapper} tabIndex={0} role="region" aria-labelledby={titleId}>
+          <table className={styles.table}>
+            <thead>
+              <tr className={styles.tableHeadRow}>
+                {!isProjectView && (
+                  <th scope="col" className={styles.th}>
+                    Проект
+                  </th>
+                )}
+                <th scope="col" className={styles.th}>
+                  Документ
+                </th>
+                {!isProjectView && (
+                  <th scope="col" className={styles.th}>
+                    Организация
+                  </th>
+                )}
+                <th scope="col" className={styles.th}>
+                  Автор
+                </th>
+                {isProjectView && (
+                  <th scope="col" className={styles.th}>
+                    Изменён
+                  </th>
+                )}
+                <th scope="col" className={styles.th}>
+                  Статус
+                </th>
+                <th scope="col" className={styles.th}>
+                  Схема
+                </th>
+                <th scope="col" className={styles.thActions}>
+                  <span className={styles.visuallyHidden}>Действия</span>
+                </th>
               </tr>
-            ) : visibleDocuments.length === 0 ? (
-              <tr>
-                <td colSpan={columnCount} className={styles.emptyState}>
-                  <div className={styles.emptyStateInner}>
-                    {errorMessage || 'Документы не найдены.'}
-                  </div>
-                </td>
-              </tr>
-            ) : (
-              visibleDocuments.map((doc) => {
+            </thead>
+
+            <tbody>
+              {documents.map((doc) => {
                 const isMenuOpen = openMenuDocId === doc.id;
 
                 return (
@@ -495,13 +385,12 @@ export const DocumentsPage: React.FC = () => {
                     )}
 
                     <td className={styles.td}>
-                      <span
-                        className={
-                          isProjectView ? styles.primaryCellText : styles.docTitleText
-                        }
+                      <Link
+                        to={`/documents/${doc.id}`}
+                        className={isProjectView ? styles.primaryCellText : styles.docTitleText}
                       >
                         {doc.title}
-                      </span>
+                      </Link>
                     </td>
 
                     {!isProjectView && (
@@ -511,50 +400,34 @@ export const DocumentsPage: React.FC = () => {
                     )}
 
                     <td className={styles.td}>
-                      <span className={styles.mutedText}>
-                        {doc.author || 'Не указан'}
-                      </span>
+                      <span className={styles.mutedText}>{doc.author || 'Не указан'}</span>
                     </td>
 
                     {isProjectView && (
                       <td className={styles.td}>
-                        <span className={styles.dateText}>
-                          {formatDocumentDate(doc.updatedAt)}
-                        </span>
+                        <span className={styles.dateText}>{formatDocumentDate(doc.updatedAt)}</span>
                       </td>
                     )}
 
                     <td className={styles.td}>
-                      <span className={STATUS_STYLE_CLASS[doc.status]}>
-                        {STATUS_LABELS[doc.status]}
-                      </span>
+                      <StatusBadge status={doc.status} />
                     </td>
 
                     <td className={styles.td}>
                       <span className={styles.schemaText}>{doc.schemaCode}</span>
                     </td>
 
-                    <td
-                      className={styles.tdActions}
-                      ref={isMenuOpen ? menuAnchorRef : undefined}
-                    >
+                    <td className={styles.tdActions} ref={isMenuOpen ? menuAnchorRef : undefined}>
                       <button
                         type="button"
                         className={styles.moreButton}
                         aria-label={`Действия для документа ${doc.title}`}
                         aria-expanded={isMenuOpen}
                         aria-haspopup="menu"
-                        onClick={() =>
-                          setOpenMenuDocId(isMenuOpen ? null : doc.id)
-                        }
+                        disabled={busyDocId === doc.id}
+                        onClick={() => setOpenMenuDocId(isMenuOpen ? null : doc.id)}
                       >
-                        <svg
-                          width="16"
-                          height="4"
-                          viewBox="0 0 16 4"
-                          fill="currentColor"
-                          aria-hidden="true"
-                        >
+                        <svg width="16" height="4" viewBox="0 0 16 4" fill="currentColor" aria-hidden="true">
                           <circle cx="2" cy="2" r="1.5" />
                           <circle cx="8" cy="2" r="1.5" />
                           <circle cx="14" cy="2" r="1.5" />
@@ -563,6 +436,18 @@ export const DocumentsPage: React.FC = () => {
 
                       {isMenuOpen && (
                         <div className={styles.rowMenu} role="menu">
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className={styles.rowMenuItem}
+                            onClick={() => {
+                              setOpenMenuDocId(null);
+                              navigate(`/documents/${doc.id}`);
+                            }}
+                          >
+                            Открыть карточку
+                          </button>
+
                           {!isProjectView && (
                             <button
                               type="button"
@@ -579,35 +464,32 @@ export const DocumentsPage: React.FC = () => {
                             </button>
                           )}
 
-                          {doc.status === 'Verified' && (
-                            <a
-                              role="menuitem"
-                              href={`/api/v1/documents/${doc.id}/xml/download`}
-                              className={styles.rowMenuItem}
-                              onClick={() => setOpenMenuDocId(null)}
-                            >
-                              Скачать XML
-                            </a>
-                          )}
-
                           <button
                             type="button"
                             role="menuitem"
                             className={styles.rowMenuItem}
-                            onClick={() => handleToggleArchive(doc)}
+                            onClick={() => void handleToggleArchive(doc)}
                           >
-                            {doc.status === 'Archived' ? 'Восстановить' : 'Архивировать'}
+                            {doc.status === 'archived' ? 'Вернуть из архива' : 'В архив'}
                           </button>
                         </div>
                       )}
                     </td>
                   </tr>
                 );
-              })
-            )}
-          </tbody>
-        </table>
-      </div>
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {!loading && documents.length > 0 && (
+        <p className={styles.footerHint}>
+          <Button variant="secondary" onClick={() => void loadDocuments()} disabled={busyDocId !== null}>
+            Обновить список
+          </Button>
+        </p>
+      )}
     </div>
   );
 };

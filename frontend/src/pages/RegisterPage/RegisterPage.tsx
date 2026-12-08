@@ -17,6 +17,7 @@ export const RegisterPage: React.FC = () => {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [orgName, setOrgName] = useState('');
   const [inviteCode, setInviteCode] = useState('');
+  const [fullName, setFullName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -43,8 +44,21 @@ export const RegisterPage: React.FC = () => {
       return;
     }
 
-    // Временное значение ФИО из email до уточнения контракта с бекендом
-    const fallbackFullName = trimmedEmail.split('@')[0] || 'Пользователь';
+    // ФИО обязательно на сервере: пустое поле подставило бы логин из email,
+    // и в списках проектов вместо фамилии оказался бы адрес.
+    const trimmedFullName = fullName.trim();
+    if (!trimmedFullName) {
+      setError('Укажите ФИО');
+      return;
+    }
+    if (trimmedFullName.length < 3) {
+      setError('ФИО слишком короткое');
+      return;
+    }
+    if (trimmedFullName.length > 200) {
+      setError('ФИО не должно быть длиннее 200 символов');
+      return;
+    }
 
     if (mode === 'create-org') {
       const trimmedOrg = orgName.trim();
@@ -57,7 +71,7 @@ export const RegisterPage: React.FC = () => {
       const result = await registerWithOrg({
         email: trimmedEmail,
         password,
-        fullName: fallbackFullName,
+        fullName: trimmedFullName,
         orgName: trimmedOrg,
       });
       setIsSubmitting(false);
@@ -78,7 +92,7 @@ export const RegisterPage: React.FC = () => {
         code: trimmedCode,
         email: trimmedEmail,
         password,
-        fullName: fallbackFullName,
+        fullName: trimmedFullName,
       });
       setIsSubmitting(false);
 
@@ -115,6 +129,22 @@ export const RegisterPage: React.FC = () => {
       <h1 className={styles.title}>Создать учётную запись</h1>
 
       <form className={styles.form} onSubmit={handleSubmit} noValidate>
+        <div className={styles.field}>
+          <label className={styles.label} htmlFor="reg-full-name">
+            ФИО
+          </label>
+          <input
+            id="reg-full-name"
+            type="text"
+            autoComplete="name"
+            className={styles.input}
+            placeholder="Иванов Иван Иванович"
+            value={fullName}
+            onChange={(e) => setFullName(e.target.value)}
+            disabled={isSubmitting}
+          />
+        </div>
+
         <div className={styles.field}>
           <label className={styles.label} htmlFor="reg-email">
             Электронная почта

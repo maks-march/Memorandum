@@ -180,9 +180,14 @@
 }
 
 .projectLink {
+  font: inherit;
   font-weight: 600;
   color: var(--color-text-primary);
-  text-decoration: none;
+  background: none;
+  border: none;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
 }
 
 .projectLink:hover {
@@ -251,4 +256,43 @@
     width: 100%;
     flex: 1 1 100%;
   }
+}
+
+/* Пометки рядом с названием проекта: архив и число документов. */
+.projectMeta {
+  margin-left: 4px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--color-text-secondary, #6e6e73);
+  white-space: nowrap;
+}
+
+/* Действия строки: архив, удаление, документы */
+.counterButton {
+  font: inherit;
+  font-weight: 600;
+  color: var(--color-primary);
+  background: var(--color-primary-light);
+  border: none;
+  border-radius: 999px;
+  min-width: 34px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.counterButton:hover {
+  background: #D8E9FC;
+}
+
+.rowActions {
+  display: flex;
+  gap: 4px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.tdActions {
+  padding: 12px 0 12px 12px;
+  text-align: right;
+  white-space: nowrap;
 }

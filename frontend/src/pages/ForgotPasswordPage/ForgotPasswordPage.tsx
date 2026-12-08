@@ -1,10 +1,13 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { requestPasswordReset } from '@/api';
+import { requestPasswordChangeCode } from '@/api';
 import styles from './ForgotPasswordPage.module.css';
 
 /**
  * Экран «Восстановление пароля - код на почту» (строго по фрейму Figma node-id=5-655).
+ *
+ * API отправляет на почту шестизначный код (POST /auth/change-password), а не
+ * ссылку: код вводится на следующем экране вместе с новым паролем.
  */
 export const ForgotPasswordPage: React.FC = () => {
   const [email, setEmail] = useState('');
@@ -23,7 +26,7 @@ export const ForgotPasswordPage: React.FC = () => {
     }
 
     setIsSubmitting(true);
-    const result = await requestPasswordReset(trimmedEmail);
+    const result = await requestPasswordChangeCode(trimmedEmail);
     setIsSubmitting(false);
 
     if (!result.ok) {
@@ -66,7 +69,7 @@ export const ForgotPasswordPage: React.FC = () => {
 
         {sent && (
           <p className={styles.successText} role="status">
-            Если аккаунт с таким адресом существует, ссылка отправлена на почту.
+            Если аккаунт с таким адресом существует, код отправлен на почту.
           </p>
         )}
 
@@ -75,8 +78,16 @@ export const ForgotPasswordPage: React.FC = () => {
           className={styles.submitButton}
           disabled={isSubmitting}
         >
-          {isSubmitting ? 'Отправка...' : 'Отправить ссылку'}
+          {isSubmitting ? 'Отправка...' : 'Отправить код'}
         </button>
+
+        {sent && (
+          <div className={styles.footerLinkWrap}>
+            <Link to={`/reset-password?email=${encodeURIComponent(email.trim())}`} className={styles.footerLink}>
+              Ввести код и задать новый пароль
+            </Link>
+          </div>
+        )}
 
         <div className={styles.footerLinkWrap}>
           <Link to="/login" className={styles.footerLink}>

@@ -4,17 +4,22 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import {
   createProject,
   getCurrentUser,
+  OBJECT_KIND_LABELS,
+  WORK_TYPE_LABELS,
+  type ObjectKindCode,
   type UserProfile,
+  type WorkTypeCode,
 } from '@/api';
+import { toFailure } from '@/lib/errors';
 import styles from './NewProjectPage.module.css';
 
 /**
  * Страница «Новый проект» (строго по макету Figma «Проекты - создание»):
- * - Форма создания объекта капитального строительства
  * - Поля: Наименование проекта*, Организация*, Ответственный пользователь*,
- *   Наименование объекта*, Адрес*, Вид работ*, Дата создания*
+ *   Наименование объекта*, Адрес*, Вид работ*, Тип объекта*
  * - Кнопки: «Отмена» и «Создать проект»
- * - Сохранение в ASP.NET Core API (/api/v1/projects)
+ * - Сохранение в API (POST /api/v1/projects). Поле «Дата создания» из макета
+ *   убрано: дату ставит сервер, клиент её не передаёт.
  */
 export const NewProjectPage: React.FC = () => {
   const navigate = useNavigate();
@@ -25,13 +30,8 @@ export const NewProjectPage: React.FC = () => {
   const [responsibleId, setResponsibleId] = useState<number | null>(null);
   const [objectName, setObjectName] = useState('');
   const [addressText, setAddressText] = useState('');
-  const [workType, setWorkType] = useState('Строительство');
-
-  // Форматированная дата создания (сегодня)
-  const todayFormatted = (() => {
-    const d = new Date();
-    return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`;
-  })();
+  const [workType, setWorkType] = useState<WorkTypeCode>('Construction');
+  const [objectKind, setObjectKind] = useState<ObjectKindCode>('NonIndustrial');
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -73,20 +73,19 @@ export const NewProjectPage: React.FC = () => {
       objectName: objectName.trim(),
       addressText: addressText.trim(),
       workType,
+      objectKind,
       responsibleUserId: responsibleId ?? currentUser?.id ?? null,
-      responsibleName: currentUser?.fullName,
-      organizationName: currentUser?.organizationName || undefined,
-      createdAt: todayFormatted,
     });
 
     setLoading(false);
 
     if (result.ok) {
-      // Успешно создан на сервере — переходим к списку проектов
       navigate('/projects');
-    } else {
-      setError(result.error || 'Не удалось сохранить проект');
+      return;
     }
+
+    const failure = toFailure(result);
+    setError(failure.message);
   };
 
   return (
@@ -186,33 +185,41 @@ export const NewProjectPage: React.FC = () => {
               <label className={styles.label} htmlFor="workType">
                 Вид работ<span className={styles.asterisk}>*</span>
               </label>
+              {/* Значения — коды домена: иные виды работ в перечислении сервера нет. */}
               <select
                 id="workType"
                 className={styles.select}
                 style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none' }}
                 value={workType}
-                onChange={(e) => setWorkType(e.target.value)}
+                onChange={(e) => setWorkType(e.target.value as WorkTypeCode)}
               >
-                <option value="Строительство">Строительство</option>
-                <option value="Реконструкция">Реконструкция</option>
-                <option value="Капитальный ремонт">Капитальный ремонт</option>
-                <option value="Снос">Снос</option>
-                <option value="Иные виды работ">Иные виды работ</option>
+                {(Object.keys(WORK_TYPE_LABELS) as WorkTypeCode[]).map((code) => (
+                  <option key={code} value={code}>
+                    {WORK_TYPE_LABELS[code]}
+                  </option>
+                ))}
               </select>
             </div>
 
             <div className={styles.field}>
-              <label className={styles.label} htmlFor="createdAt">
-                Дата создания<span className={styles.asterisk}>*</span>
+              <label className={styles.label} htmlFor="objectKind">
+                Тип объекта<span className={styles.asterisk}>*</span>
               </label>
-              <input
-                id="createdAt"
-                type="text"
-                className={`${styles.input} ${styles.inputDisabled}`}
-                value={todayFormatted}
-                disabled
-                readOnly
-              />
+              {/* Тип объекта приходит в карточке проекта и нужен при создании:
+                  по нему интерфейс группирует проекты и подписи ТЭП. */}
+              <select
+                id="objectKind"
+                className={styles.select}
+                style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none' }}
+                value={objectKind}
+                onChange={(e) => setObjectKind(e.target.value as ObjectKindCode)}
+              >
+                {(Object.keys(OBJECT_KIND_LABELS) as ObjectKindCode[]).map((code) => (
+                  <option key={code} value={code}>
+                    {OBJECT_KIND_LABELS[code]}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 

@@ -1,16 +1,23 @@
 import React, { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { confirmPasswordReset } from '@/api';
+import { confirmPasswordChange } from '@/api';
 import styles from './ResetPasswordPage.module.css';
 
 /**
  * Экран «Восстановление пароля - новый пароль» (строго по фрейму Figma node-id=6-813).
+ *
+ * Второй шаг смены пароля: код из письма, идентификатор пользователя и новый
+ * пароль. Идентификатор приходит из письма (ссылка вида ?userId=…&code=…),
+ * код можно ввести вручную; без идентификатора шаг не выполнить.
  */
 export const ResetPasswordPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [code, setCode] = useState(searchParams.get('code') ?? '');
+  const userIdParam = searchParams.get('userId') ?? '';
+  const userId = Number(userIdParam);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -27,9 +34,17 @@ export const ResetPasswordPage: React.FC = () => {
       return;
     }
 
-    const token = searchParams.get('token') ?? '';
+    if (!Number.isInteger(userId) || userId <= 0) {
+      setError('Ссылка недействительна: в ней нет идентификатора пользователя. Запросите код заново.');
+      return;
+    }
+    if (!code.trim()) {
+      setError('Введите код из письма');
+      return;
+    }
+
     setIsSubmitting(true);
-    const result = await confirmPasswordReset(token, newPassword);
+    const result = await confirmPasswordChange(userId, code.trim(), newPassword);
     setIsSubmitting(false);
 
     if (!result.ok) {
@@ -44,7 +59,28 @@ export const ResetPasswordPage: React.FC = () => {
     <section className={styles.wrapper}>
       <h1 className={styles.title}>Восстановление доступа</h1>
 
+      <p className={styles.subtitle}>
+        Введите код из письма и новый пароль.
+      </p>
+
       <form className={styles.form} onSubmit={handleSubmit} noValidate>
+        <div className={styles.field}>
+          <label className={styles.label} htmlFor="reset-code">
+            Код из письма
+          </label>
+          <input
+            id="reset-code"
+            type="text"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            className={styles.input}
+            placeholder="123456"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            disabled={isSubmitting}
+          />
+        </div>
+
         <div className={styles.field}>
           <label className={styles.label} htmlFor="reset-password">
             Новый пароль

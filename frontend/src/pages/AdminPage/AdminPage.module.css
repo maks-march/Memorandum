@@ -47,3 +47,85 @@
     padding: 20px 16px;
   }
 }
+
+/* Блок приглашения: выбор роли, кнопка и выданный код. */
+.row {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.select {
+  flex: 1 1 280px;
+  min-height: 44px;
+  padding: 0 14px;
+  font-size: 14px;
+  color: var(--color-text-primary);
+  background-color: #FFFFFF;
+  border: 1px solid #E5E5EA;
+  border-radius: 10px;
+}
+
+.button {
+  min-height: 44px;
+  padding: 0 20px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #FFFFFF;
+  background-color: #0071E3;
+  border: none;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.hint {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--color-text-secondary);
+}
+
+.error {
+  margin: 0;
+  font-size: 13px;
+  color: #D70015;
+}
+
+.inviteBox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 18px;
+  background-color: #F5F5F7;
+  border-radius: 10px;
+}
+
+.inviteRow {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--color-text-primary);
+}
+
+.linkButton {
+  padding: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: #0071E3;
+  background: none;
+  border: none;
+  cursor: pointer;
+}

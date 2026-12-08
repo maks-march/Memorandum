@@ -2,7 +2,7 @@
 
 .container {
   width: 100%;
-  max-width: 860px;
+  max-width: 1000px;
 }
 
 .title {
@@ -42,8 +42,58 @@
   color: var(--color-text-primary);
 }
 
-@media (max-width: 640px) {
+.formGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 24px;
+}
+
+.memberTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.memberTable th {
+  text-align: left;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  padding: 0 12px 10px 0;
+  border-bottom: 1px solid #E5E5EA;
+}
+
+.memberTable td {
+  padding: 10px 12px 10px 0;
+  border-bottom: 1px solid #F0F0F3;
+  vertical-align: middle;
+}
+
+.memberTable tr:last-child td {
+  border-bottom: none;
+}
+
+.memberName {
+  font-weight: 500;
+  color: var(--color-text-primary);
+}
+
+.memberMuted {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+@media (max-width: 760px) {
+  .formGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .card {
     padding: 20px 16px;
+  }
+
+  .memberTable {
+    display: block;
+    overflow-x: auto;
   }
 }

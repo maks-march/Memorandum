@@ -1,27 +1,13 @@
 import { useEffect, useState } from 'react';
-import { getProjectById, type DocumentStatus } from '@/api';
-
-export const STATUS_LABELS: Record<DocumentStatus, string> = {
-  Draft: 'Черновик',
-  Verified: 'Проверен',
-  HasErrors: 'С ошибками',
-  Archived: 'Архивирован',
-};
-
-export const STATUS_SORT_ORDER: Record<DocumentStatus, number> = {
-  HasErrors: 0,
-  Draft: 1,
-  Verified: 2,
-  Archived: 3,
-};
+import { getProjectById } from '@/api';
 
 /**
- * Форматирование даты изменения документа по макету Figma:
+ * Форматирование даты изменения по макету Figma:
  * сегодня -> «Сегодня, HH:MM», в остальные дни -> «DD.MM.YYYY».
  */
 export function formatDocumentDate(isoDate: string): string {
   const date = new Date(isoDate);
-  if (isNaN(date.getTime())) return '—';
+  if (Number.isNaN(date.getTime())) return '—';
 
   const now = new Date();
   const isSameDay =
@@ -40,13 +26,27 @@ export function formatDocumentDate(isoDate: string): string {
   return `${day}.${month}.${date.getFullYear()}`;
 }
 
+/** Полная дата и время: для карточки, версий и истории проверок. */
+export function formatDateTime(isoDate: string): string {
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) return '—';
+
+  return date.toLocaleString('ru-RU', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 /**
- * Загрузка названия проекта для хлебных крошек («Проекты / Название»)
- * с использованием уже переданного имени или GET /api/v1/projects/{id}.
+ * Название проекта для хлебных крошек («Проекты / Название»):
+ * берётся переданное имя, иначе GET /api/v1/projects/{id}.
  */
 export function useProjectTitle(projectId: number | undefined, initialName?: string): string {
   const [projectTitle, setProjectTitle] = useState<string>(
-    initialName || (projectId ? `Проект #${projectId}` : '')
+    initialName || (projectId ? `Проект №${projectId}` : '')
   );
 
   useEffect(() => {

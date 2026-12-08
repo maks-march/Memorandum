@@ -486,3 +486,11 @@
     min-width: 160px;
   }
 }
+
+/* Счётчик документов под заголовком экрана: сколько записей вернул сервер. */
+.subtitleCount {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--color-text-secondary, #6e6e73);
+}
