@@ -751,16 +751,24 @@ export async function getOrganizationMembers(): Promise<ApiResult<OrganizationMe
   return getJson<OrganizationMember[]>('/api/v1/organizations/current/members');
 }
 
-/** Исключение сотрудника из организации: DELETE /organizations/current/members/{userId}. */
-export async function removeOrganizationMember(userId: number): Promise<ApiResult<void>> {
-  return sendMutation<void>(`/api/v1/organizations/current/members/${userId}`, {
-    method: 'DELETE',
-  });
+/**
+ * Исключение сотрудника из организации.
+ *
+ * В API такого маршрута нет: `DELETE .../members/{userId}` объявлен только
+ * у проектов. Пока бэкенд не добавит удаление участника организации,
+ * исключение сводится к блокировке: PATCH с `isActive = false` закрывает вход,
+ * но оставляет документы и подписи за сотрудником. Когда появится DELETE,
+ * функция переключится на него без правок экрана.
+ */
+export async function removeOrganizationMember(
+  userId: number
+): Promise<ApiResult<OrganizationMember>> {
+  return updateOrganizationMember(userId, { isActive: false });
 }
 
 export async function updateOrganizationMember(
   userId: number,
-  patch: { role?: OrganizationRole; position?: string | null }
+  patch: { role?: OrganizationRole; position?: string | null; isActive?: boolean }
 ): Promise<ApiResult<OrganizationMember>> {
   return sendMutation<OrganizationMember>(`/api/v1/organizations/current/members/${userId}`, {
     method: 'PATCH',
@@ -1067,12 +1075,47 @@ export async function deleteDocument(documentId: number): Promise<ApiResult<void
 // СХЕМЫ И ИМПОРТ
 // -------------------------------------------------------------
 
+/**
+ * Код вида документа. Схем в сервисе много — по одной на вид документа
+ * (пояснительная записка, заключение экспертизы, задание и т. д.), и версии
+ * одного вида нумеруются независимо: «01.07» для ПЗ и «01.07» для заключения —
+ * разные комплекты.
+ */
+export type DocumentKindCode = string;
+
+/** Пока сервер не отдаёт вид документа, все версии относятся к пояснительной записке. */
+export const DEFAULT_DOCUMENT_KIND: DocumentKindCode = 'explanatory-note';
+
+export const DOCUMENT_KIND_LABELS: Record<string, string> = {
+  'explanatory-note': 'Пояснительная записка',
+  conclusion: 'Заключение экспертизы',
+  assignment: 'Задание на проектирование',
+};
+
+/** Подпись вида документа: известный код — по-русски, незнакомый — как есть. */
+export function documentKindLabel(kind: string | null | undefined): string {
+  if (!kind) return DOCUMENT_KIND_LABELS[DEFAULT_DOCUMENT_KIND];
+  return DOCUMENT_KIND_LABELS[kind] ?? kind;
+}
+
 export type SchemaVersionItem = {
   code: string;
   title: string;
   effectiveFrom: string;
   isDefault: boolean;
+  /**
+   * Вид документа, к которому относится комплект. Поле появится вместе
+   * с разделением схем; до этого отсутствует, и версия считается версией ПЗ.
+   */
+  kind?: DocumentKindCode | null;
+  /** Последняя дата действия редакции; после неё версия не предлагается. */
+  effectiveTo?: string | null;
 };
+
+/** Вид версии с подстановкой умолчания: до появления `kind` схема одна — ПЗ. */
+export function schemaKindOf(version: SchemaVersionItem): DocumentKindCode {
+  return version.kind ?? DEFAULT_DOCUMENT_KIND;
+}
 
 export type SchemaFieldItem = {
   fieldId: string;
@@ -1106,8 +1149,20 @@ export type ImportDocumentError = {
 };
 
 /** Активные версии XML-схем (GET /schema-versions): массив, а не страница. */
-export async function getSchemaVersions(): Promise<ApiResult<SchemaVersionItem[]>> {
-  return getJson<SchemaVersionItem[]>('/api/v1/schema-versions');
+/**
+ * Активные версии схем. Вид документа — параметром: сервер отфильтрует,
+ * а пока поля нет, клиент отфильтрует сам (см. filterByKind).
+ */
+export async function getSchemaVersions(
+  kind?: DocumentKindCode
+): Promise<ApiResult<SchemaVersionItem[]>> {
+  const query = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+  const result = await getJson<SchemaVersionItem[]>(`/api/v1/schema-versions${query}`);
+
+  if (!result.ok || !kind) return result;
+
+  // Сервер старой версии параметр игнорирует — фильтруем у себя.
+  return { ok: true, data: result.data.filter((version) => schemaKindOf(version) === kind) };
 }
 
 /** Каталог полей схемы для отбора полей редактора. */
@@ -1282,26 +1337,51 @@ export async function validateDocument(
   return result.ok ? { ok: true, data: normalizeValidation(result.data ?? {}) } : result;
 }
 
+/**
+ * Артефакт XML. В ответе сохранения содержимого нет: файл скачивается
+ * отдельным запросом (`/xml/download` или `/xml/{sha256}`), поэтому
+ * в объекте только описание выгрузки.
+ */
 export type XmlArtifact = {
+  id?: number;
+  checkId?: number;
   sha256: string;
   sizeBytes: number;
   generatedAt: string;
   schemaCode: string;
   fileName: string;
-  content: string;
+  /** Версия правил сериализации: по ней видно, чем собран файл. */
+  serializerVersion?: number;
+  /** Номер правки содержимого, по которой собран файл. */
+  dataVersion?: number;
+  /** Адрес именно этой выгрузки: /documents/{id}/xml/{sha256}. */
+  location?: string;
+  /** Содержимое приходит только у просмотра (`GET /xml`), не у сохранения. */
+  content?: string;
 };
 
-type XmlArtifactDto = Partial<XmlArtifact> & { id?: number };
+type XmlArtifactDto = Partial<XmlArtifact> & {
+  id?: number;
+  checkId?: number;
+  serializerVersion?: number;
+  dataVersion?: number;
+  location?: string;
+};
 
 function normalizeXmlArtifact(dto: XmlArtifactDto): XmlArtifact {
   const schemaCode = dto.schemaCode ?? '';
   return {
+    id: dto.id,
+    checkId: dto.checkId,
     sha256: dto.sha256 ?? '',
-    sizeBytes: dto.sizeBytes ?? new Blob([dto.content ?? '']).size,
+    sizeBytes: dto.sizeBytes ?? 0,
     generatedAt: dto.generatedAt ?? new Date().toISOString(),
     schemaCode,
     fileName: dto.fileName ?? `${schemaCode || 'document'}.xml`,
-    content: dto.content ?? '',
+    serializerVersion: dto.serializerVersion,
+    dataVersion: dto.dataVersion,
+    location: dto.location,
+    content: dto.content,
   };
 }
 
@@ -1328,38 +1408,89 @@ export async function getXmlArtifact(documentId: number): Promise<ApiResult<XmlA
  */
 export async function downloadXml(
   documentId: number,
-  fallbackFileName: string
+  fallbackFileName: string,
+  sha256?: string
 ): Promise<ApiResult<{ fileName: string; sizeBytes: number }>> {
-  const artifact = await getXmlArtifact(documentId);
+  // 1. Конкретная выгрузка по хешу: файл неизменяем, имя приходит в заголовке.
+  if (sha256) {
+    const byHash = await fetchXmlFile(
+      `/api/v1/documents/${documentId}/xml/${encodeURIComponent(sha256)}`,
+      fallbackFileName
+    );
 
-  if (artifact.ok && artifact.data.content) {
-    saveFile(artifact.data.fileName || fallbackFileName, artifact.data.content);
-    return {
-      ok: true,
-      data: { fileName: artifact.data.fileName, sizeBytes: artifact.data.sizeBytes },
-    };
+    if (byHash.ok) return byHash;
   }
 
+  // 2. Последняя выгрузка по последней успешной проверке.
+  const latest = await fetchXmlFile(
+    `/api/v1/documents/${documentId}/xml/download`,
+    fallbackFileName
+  );
+
+  if (latest.ok) return latest;
+
+  // 3. Файл не сохранён: показываем текущий XML без сохранения в историю.
   try {
-    const res = await fetch(`/api/v1/documents/${documentId}/xml/download`, {
+    const res = await fetch(`/api/v1/documents/${documentId}/xml`, {
+      method: 'GET',
+      credentials: 'include',
+      headers: { Accept: 'text/xml' },
+      signal: AbortSignal.timeout(VALIDATION_TIMEOUT_MS),
+    });
+
+    if (!res.ok) return await parseErrorResult(res);
+
+    const content = await res.text();
+    saveFile(fallbackFileName, content);
+    return { ok: true, data: { fileName: fallbackFileName, sizeBytes: content.length } };
+  } catch (e) {
+    return networkError(e);
+  }
+}
+
+/**
+ * Скачивание файла XML: сервер отдаёт его с Content-Disposition и ETag.
+ * Имя берём из заголовка — оно приходит из комплекта схемы.
+ */
+async function fetchXmlFile(
+  path: string,
+  fallbackFileName: string
+): Promise<ApiResult<{ fileName: string; sizeBytes: number }>> {
+  try {
+    const res = await fetch(path, {
       method: 'GET',
       credentials: 'include',
       headers: { Accept: 'application/xml' },
       signal: AbortSignal.timeout(VALIDATION_TIMEOUT_MS),
     });
 
-    if (!res.ok) {
-      return await parseErrorResult(res);
-    }
+    if (!res.ok) return await parseErrorResult(res);
 
     const content = await res.text();
-    saveFile(fallbackFileName, content);
-    return { ok: true, data: { fileName: fallbackFileName, sizeBytes: content.length } };
-  } catch {
-    return artifact.ok
-      ? artifact
-      : { ok: false, error: 'Выгрузка XML недоступна: сервер не вернул файл' };
+    const fileName = fileNameFromDisposition(res.headers.get('content-disposition')) ?? fallbackFileName;
+
+    saveFile(fileName, content);
+    return { ok: true, data: { fileName, sizeBytes: content.length } };
+  } catch (e) {
+    return networkError(e);
   }
+}
+
+/** Имя файла из Content-Disposition: filename* (RFC 5987) или filename. */
+function fileNameFromDisposition(header: string | null): string | null {
+  if (!header) return null;
+
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (encoded?.[1]) {
+    try {
+      return decodeURIComponent(encoded[1]);
+    } catch {
+      return encoded[1];
+    }
+  }
+
+  const plain = /filename="?([^";]+)"?/i.exec(header);
+  return plain?.[1] ?? null;
 }
 
 /** Сохранение файла на диск браузером. */
@@ -1525,51 +1656,117 @@ export type SectionAnchor = { section: string; fieldId?: string | null };
 // ФАЙЛЫ, ПРИКРЕПЛЯЕМЫЕ К ПОЛЯМ (документы-основания, приложения)
 // -------------------------------------------------------------
 
+/**
+ * Вложение документа: файл-справка к разделу или к полю формы.
+ * Бэкенд отдаёт его по /documents/{id}/attachments; содержимое файла
+ * живёт на томе и скачивается отдельным запросом.
+ */
 export type FieldFile = {
   id: number;
   fileName: string;
   sizeBytes: number;
   contentType: string | null;
-  uploadedAt: string;
+  /** Хеш содержимого: он же ETag скачивания. */
+  sha256?: string;
+  section: string;
+  fieldId: string | null;
+  rowIndex: number | null;
   uploadedBy: string | null;
+  uploadedAt: string;
 };
 
-/** Файлы, прикреплённые к полю раздела (например, «Документы-основания проектирования»). */
-export async function getFieldFiles(
-  documentId: number,
-  section: string,
-  fieldId: string
-): Promise<ApiResult<FieldFile[]>> {
-  return getJson<FieldFile[]>(
-    `/api/v1/documents/${documentId}/files?section=${encodeURIComponent(section)}&fieldId=${encodeURIComponent(fieldId)}`
-  );
+/** Пределы сервера: 20 МБ на файл и 10 вложений на документ. */
+export const ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024;
+export const ATTACHMENT_MAX_COUNT = 10;
+
+type FieldFileDto = Partial<FieldFile> & { sizeBytes?: number };
+
+function normalizeAttachment(dto: FieldFileDto): FieldFile {
+  return {
+    id: dto.id ?? 0,
+    fileName: dto.fileName ?? 'файл',
+    sizeBytes: dto.sizeBytes ?? 0,
+    contentType: dto.contentType ?? null,
+    sha256: dto.sha256,
+    section: dto.section ?? '',
+    fieldId: dto.fieldId ?? null,
+    rowIndex: dto.rowIndex ?? null,
+    uploadedBy: dto.uploadedBy ?? null,
+    uploadedAt: dto.uploadedAt ?? new Date().toISOString(),
+  };
 }
 
-export async function uploadFieldFile(
+/** Список вложений документа; можно сузить до раздела или конкретного поля. */
+export async function getAttachments(
   documentId: number,
-  section: string,
-  fieldId: string,
-  file: File
+  filter?: { section?: string; fieldId?: string }
+): Promise<ApiResult<FieldFile[]>> {
+  const query = new URLSearchParams();
+  if (filter?.section) query.set('section', filter.section);
+  if (filter?.fieldId) query.set('fieldId', filter.fieldId);
+
+  const qs = query.toString();
+  const result = await getJson<FieldFileDto[]>(
+    `/api/v1/documents/${documentId}/attachments${qs ? `?${qs}` : ''}`
+  );
+
+  return result.ok ? { ok: true, data: result.data.map(normalizeAttachment) } : result;
+}
+
+/**
+ * Загрузка вложения: multipart с файлом и местом в документе.
+ * Повторная загрузка того же файла возвращает прежнее вложение (200).
+ */
+export async function uploadAttachment(
+  documentId: number,
+  input: { file: File; section: string; fieldId?: string | null; rowIndex?: number | null }
 ): Promise<ApiResult<FieldFile>> {
   const form = new FormData();
-  form.append('file', file);
-  form.append('section', section);
-  form.append('fieldId', fieldId);
+  form.append('file', input.file);
+  form.append('section', input.section);
+  if (input.fieldId) form.append('fieldId', input.fieldId);
+  if (input.rowIndex !== undefined && input.rowIndex !== null) {
+    form.append('rowIndex', String(input.rowIndex));
+  }
 
-  return sendMutation<FieldFile>(`/api/v1/documents/${documentId}/files`, {
-    method: 'POST',
-    body: form,
-    timeoutMs: UPLOAD_TIMEOUT_MS,
-  });
+  const result = await sendMutation<FieldFileDto>(
+    `/api/v1/documents/${documentId}/attachments`,
+    { body: form, timeoutMs: UPLOAD_TIMEOUT_MS }
+  );
+
+  return result.ok ? { ok: true, data: normalizeAttachment(result.data ?? {}) } : result;
 }
 
-export async function deleteFieldFile(documentId: number, fileId: number): Promise<ApiResult<void>> {
-  return sendMutation<void>(`/api/v1/documents/${documentId}/files/${fileId}`, {
+export async function deleteAttachment(
+  documentId: number,
+  attachmentId: number
+): Promise<ApiResult<void>> {
+  return sendMutation<void>(`/api/v1/documents/${documentId}/attachments/${attachmentId}`, {
     method: 'DELETE',
   });
 }
 
+/** Скачивание вложения: сервер отдаёт исходное имя и хеш в ETag. */
+export async function downloadAttachment(
+  documentId: number,
+  attachmentId: number
+): Promise<ApiResult<Blob>> {
+  try {
+    const res = await fetch(
+      `/api/v1/documents/${documentId}/attachments/${attachmentId}`,
+      { credentials: 'include', signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) }
+    );
+
+    if (!res.ok) return await parseErrorResult(res);
+
+    return { ok: true, data: await res.blob() };
+  } catch (e) {
+    return networkError(e);
+  }
+}
+
 // -------------------------------------------------------------
+// СПРАВОЧНИКИ ДЛЯ ПОЛЕЙ-ССЫЛОК// -------------------------------------------------------------
 // СПРАВОЧНИКИ ДЛЯ ПОЛЕЙ-ССЫЛОК
 // -------------------------------------------------------------
 
@@ -1606,6 +1803,8 @@ export function clearDictionaryCache(): void {
 // показывают ошибку сервера, без подстановок.
 
 export type SchemaVersionAdminItem = SchemaVersionItem & {
+  /** Вид документа: в админке по нему группируются версии. */
+  kind?: DocumentKindCode | null;
   publishedAt: string | null;
   /** ФИО загрузившего: колонка «Загрузил» в макете 14. */
   uploadedByName?: string | null;
@@ -1618,8 +1817,80 @@ export type SchemaVersionAdminItem = SchemaVersionItem & {
   documentsCount?: number;
 };
 
-export async function getSchemaVersionsAdmin(): Promise<ApiResult<SchemaVersionAdminItem[]>> {
-  return getJson<SchemaVersionAdminItem[]>('/api/v1/schema-versions');
+/**
+ * Версии для админки. Отдельного `GET /admin/schema-versions` в API нет:
+ * список берётся из публичного `/schema-versions` (он же отдаёт поля,
+ * которых хватает таблице), а состояние комплекта — из `/admin/.../catalog`.
+ *
+ * Скрытые (isPublic = false) и снятые версии публичный список не показывает —
+ * они появятся на экране, когда сервер отдаст админский перечень.
+ */
+export async function getSchemaVersionsAdmin(
+  kind?: DocumentKindCode
+): Promise<ApiResult<SchemaVersionAdminItem[]>> {
+  const result = await getSchemaVersions(kind);
+  if (!result.ok) return result;
+
+  const items = result.data.map((version) => ({
+    ...version,
+    publishedAt: version.effectiveFrom,
+    isActive: true,
+    isPublic: true,
+  }));
+
+  // Состояние сборки забираем параллельно: без него таблица не отличит
+  // собранный комплект от сломанного.
+  const catalogs = await Promise.all(
+    items.map((item) => getSchemaCatalog(item.code))
+  );
+
+  return {
+    ok: true,
+    data: items.map((item, index) => {
+      const catalog = catalogs[index];
+      return {
+        ...item,
+        isRunnable: catalog.ok,
+        compileMessage: catalog.ok ? null : catalog.error,
+      };
+    }),
+  };
+}
+
+/** Каталог комплекта: что объявляет схема и что из этого ушло в словари. */
+export type SchemaCatalog = {
+  complexTypes: string[];
+  simpleTypes: string[];
+  keys: number;
+  elements: string[];
+  dictionaries: { code: string; name: string; values: number }[];
+};
+
+type SchemaCatalogDto = Partial<{
+  complexTypes: string[];
+  simpleTypes: string[];
+  keys: number;
+  elements: string[];
+  dictionaries: { code: string; name: string; values: number }[];
+}>;
+
+export async function getSchemaCatalog(code: string): Promise<ApiResult<SchemaCatalog>> {
+  const result = await getJson<SchemaCatalogDto>(
+    `/api/v1/admin/schema-versions/${encodeURIComponent(code)}/catalog`
+  );
+
+  if (!result.ok) return result;
+
+  return {
+    ok: true,
+    data: {
+      complexTypes: result.data.complexTypes ?? [],
+      simpleTypes: result.data.simpleTypes ?? [],
+      keys: result.data.keys ?? 0,
+      elements: result.data.elements ?? [],
+      dictionaries: result.data.dictionaries ?? [],
+    },
+  };
 }
 
 export type SchemaUploadInput = {
@@ -1631,6 +1902,11 @@ export type SchemaUploadInput = {
   registryCode?: string;
   isDefault?: boolean;
   isPublic?: boolean;
+  /**
+   * Вид документа. Сейчас не отправляется: сервер принимает комплект без него.
+   * Когда появится `kind` в контракте загрузки, поле пойдёт тем же multipart-ом.
+   */
+  kind?: DocumentKindCode;
 };
 
 /**
@@ -1647,6 +1923,9 @@ export async function uploadSchemaVersion(
   form.append('effectiveFrom', input.effectiveFrom);
   if (input.publishedAt) form.append('publishedAt', input.publishedAt);
   if (input.registryCode) form.append('registryCode', input.registryCode);
+  // await contract: сервер пока не читает это поле; отправка безвредна и
+  // заработает сразу, как только вид документа появится в форме загрузки.
+  if (input.kind) form.append('kind', input.kind);
   form.append('isActive', 'true');
   form.append('isDefault', String(input.isDefault ?? false));
   form.append('isPublic', String(input.isPublic ?? true));
@@ -1751,21 +2030,27 @@ export async function getAdminDocuments(params?: {
 }
 
 /** Изменение схемы версии: доступность и даты (макет 14, «Изменить»). */
+/**
+ * Правка сведений версии. Сервер принимает **multipart** и только эти три поля:
+ * комплект и каталог так не меняются — они приходят архивом.
+ */
 export type SchemaVersionPatch = {
-  title?: string;
-  publishedAt?: string | null;
-  effectiveFrom?: string;
-  isActive?: boolean;
+  registryCode?: string | null;
+  effectiveTo?: string | null;
   isPublic?: boolean;
-  isDefault?: boolean;
 };
 
 export async function updateSchemaVersion(
   code: string,
   patch: SchemaVersionPatch
 ): Promise<ApiResult<SchemaVersionAdminItem>> {
+  const form = new FormData();
+  if (patch.registryCode !== undefined) form.append('registryCode', patch.registryCode ?? '');
+  if (patch.effectiveTo !== undefined) form.append('effectiveTo', patch.effectiveTo ?? '');
+  if (patch.isPublic !== undefined) form.append('isPublic', String(patch.isPublic));
+
   return sendMutation<SchemaVersionAdminItem>(
     `/api/v1/admin/schema-versions/${encodeURIComponent(code)}`,
-    { method: 'PATCH', jsonBody: patch }
+    { method: 'PATCH', body: form }
   );
 }

@@ -39,8 +39,12 @@ type SaveState = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 
 const AUTOSAVE_DELAY_MS = 2000;
 
-/** Русские заголовки, если манифест не отдал названий разделов. */
-const SECTION_TITLES: Record<string, string> = {
+/**
+ * Заголовки разделов, если манифест не отдал своих. Это подсказка для схемы
+ * пояснительной записки: у другого вида документа разделы приходят только
+ * из манифеста, и гадать по коду нельзя.
+ */
+const SECTION_TITLE_HINTS: Record<string, string> = {
   [ROOT_SECTION]: 'Корневой элемент — пояснительная записка',
   object: 'Общие сведения об объекте',
   participants: 'Сведения об участниках подготовки проектной документации',
@@ -54,8 +58,8 @@ const SECTION_TITLES: Record<string, string> = {
   extra: 'Дополнительные сведения и разделы',
 };
 
-/** Порядок из макета: корень, объект, участники, основания, ТЭП, состав, нормы. */
-const SECTION_ORDER = Object.keys(SECTION_TITLES);
+/** Порядок по умолчанию — только для схемы ПЗ, когда манифест не задал `order`. */
+const SECTION_ORDER_HINTS = Object.keys(SECTION_TITLE_HINTS);
 
 type EditorTabProps = {
   details: DocumentDetails;
@@ -207,23 +211,36 @@ export const EditorTab: React.FC<EditorTabProps> = ({
     return result;
   }, [manifest]);
 
+  /**
+   * Порядок разделов: манифест (`sections[].order`) → подсказки ПЗ → порядок
+   * прихода. Схема другого вида документа задаёт порядок сама.
+   */
   const sectionCodes = useMemo(() => {
-    const fromManifest = Object.keys(fieldsBySection);
-    const fromDocument = details.sections.map((section) => section.code);
-    const known = SECTION_ORDER.filter((code) => fromManifest.includes(code) || code === ROOT_SECTION);
-    const unknown = [...fromManifest, ...fromDocument].filter(
-      (code) => !SECTION_ORDER.includes(code)
+    const fromManifest = manifest?.sections ?? [];
+    const all = new Set<string>([
+      ...Object.keys(fieldsBySection),
+      ...fromManifest.map((section) => section.code),
+      ...details.sections.map((section) => section.code),
+    ]);
+
+    const declaredOrder = new Map(
+      fromManifest.map((section, index) => [section.code, section.order ?? index + 1])
     );
 
-    return Array.from(new Set([...known, ...unknown, ...fromDocument]));
-  }, [fieldsBySection, details.sections]);
+    return [...all].sort((left, right) => {
+      const leftOrder = declaredOrder.get(left) ?? hintOrder(left);
+      const rightOrder = declaredOrder.get(right) ?? hintOrder(right);
+      if (leftOrder !== rightOrder) return leftOrder - rightOrder;
+      return left.localeCompare(right, 'ru');
+    });
+  }, [manifest, fieldsBySection, details.sections]);
 
   const sectionTitle = useCallback(
     (code: string): string => {
       const fromManifest = manifest?.sections?.find((section: FormSection) => section.code === code);
       return (
         fromManifest?.title ??
-        SECTION_TITLES[code] ??
+        SECTION_TITLE_HINTS[code] ??
         details.sections.find((section) => section.code === code)?.title ??
         code
       );
@@ -363,6 +380,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
                               )}
                             >
                               <FieldControl
+                                documentId={documentId}
                                 field={field}
                                 section={code}
                                 data={data}
@@ -406,7 +424,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
               code === 'basis' && required.length > filled
                 ? 'Исходно-разрешительная документация'
                 : undefined;
-            const order = SECTION_ORDER.indexOf(code) + 1;
+            const order = manifest?.sections?.find((section) => section.code === code)?.order ?? 0;
 
             return (
               <li key={code}>
@@ -442,6 +460,12 @@ export const EditorTab: React.FC<EditorTabProps> = ({
     </div>
   );
 };
+
+/** Позиция подсказки: разделы ПЗ идут как в макете, остальные — после них. */
+function hintOrder(code: string): number {
+  const index = SECTION_ORDER_HINTS.indexOf(code);
+  return index >= 0 ? index + 1 : SECTION_ORDER_HINTS.length + 100;
+}
 
 function requiredSection(manifest: FormManifest | null, code: string): boolean {
   return manifest?.sections?.find((section) => section.code === code)?.required === true;

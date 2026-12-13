@@ -89,7 +89,13 @@ export const XmlTab: React.FC<XmlTabProps> = ({ details, canWrite, onGenerated }
     setDownloading(true);
     setFailure(null);
 
-    const response = await downloadXml(documentId, `${details.document.title}.xml`);
+    // Имя берём из артефакта: сервер подписывает файл по коду версии, а не по
+    // названию документа. Хеш — чтобы скачался именно проверенный файл.
+    const response = await downloadXml(
+      documentId,
+      artifact?.fileName || `${details.document.title}.xml`,
+      artifact?.sha256
+    );
 
     if (!response.ok) setFailure(toFailure(response));
     else setNotice(`Файл ${response.data.fileName} сохранён`);

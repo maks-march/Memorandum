@@ -13,6 +13,8 @@ import {
   deleteSchemaVersion,
   getSchemaVersionsAdmin,
   updateSchemaVersion,
+  documentKindLabel,
+  schemaKindOf,
   type SchemaVersionAdminItem,
 } from '@/api';
 import {
@@ -36,10 +38,9 @@ type SchemasTabProps = {
 };
 
 type EditForm = {
-  publishedAt: string;
-  effectiveFrom: string;
+  registryCode: string;
+  effectiveTo: string;
   isPublic: boolean;
-  isActive: boolean;
 };
 
 /** Даты приходят ISO-строкой: input[type=date] понимает только yyyy-MM-dd. */
@@ -86,10 +87,9 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
   const startEdit = (version: SchemaVersionAdminItem) => {
     setEditing(version);
     setForm({
-      publishedAt: toDateInput(version.publishedAt),
-      effectiveFrom: toDateInput(version.effectiveFrom),
+      registryCode: version.registryCode ?? '',
+      effectiveTo: toDateInput(version.effectiveTo),
       isPublic: version.isPublic !== false,
-      isActive: version.isActive !== false,
     });
   };
 
@@ -97,11 +97,11 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
     if (!editing || !form) return;
 
     setSaving(true);
+    // Сервер меняет только эти три поля; комплект приходит лишь архивом.
     const result = await updateSchemaVersion(editing.code, {
-      publishedAt: form.publishedAt || null,
-      effectiveFrom: form.effectiveFrom,
+      registryCode: form.registryCode.trim() || null,
+      effectiveTo: form.effectiveTo || null,
       isPublic: form.isPublic,
-      isActive: form.isActive,
     });
     setSaving(false);
 
@@ -136,6 +136,16 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
 
   if (loading) return <LoadingSkeleton blocks={2} />;
 
+  // Схем много — по одной на вид документа. Пока сервер не отдаёт `kind`,
+  // все версии попадают в группу «Пояснительная записка».
+  const groups = new Map<string, SchemaVersionAdminItem[]>();
+  for (const version of versions) {
+    const kind = schemaKindOf(version);
+    const list = groups.get(kind);
+    if (list) list.push(version);
+    else groups.set(kind, [version]);
+  }
+
   return (
     <>
       {failure && (
@@ -165,61 +175,74 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
           hint="Без действующей версии схемы нельзя создать документ: форма строится по её каталогу полей."
         />
       ) : (
-        <div className={styles.tableCard}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>Версия</th>
-                <th title="Дата публикации в реестре">Опубликована</th>
-                <th title="Дата начала действия">Начало действия</th>
-                <th>Доступность</th>
-                <th>Загрузил</th>
-                <th aria-label="Действие" />
-              </tr>
-            </thead>
-            <tbody>
-              {versions.map((version) => {
-                const archived = version.isActive === false;
+        [...groups.entries()].map(([kind, list]) => (
+          <section key={kind} className={styles.kindGroup}>
+            <div className={styles.kindHeader}>
+              <h3 className={styles.kindTitle}>{documentKindLabel(kind)}</h3>
+              <span className={styles.kindCount}>
+                версий: {list.length}
+              </span>
+            </div>
 
-                return (
-                  <tr key={version.code} className={clsx(archived && styles.rowMuted)}>
-                    <td className={styles.nameCell}>{version.code}</td>
-                    <td>{version.publishedAt ? formatDate(version.publishedAt) : '—'}</td>
-                    <td>{formatDate(version.effectiveFrom)}</td>
-                    <td>
-                      {archived ? (
-                        <span className={styles.statusBlocked}>Архивирован</span>
-                      ) : version.isPublic === false ? (
-                        <span>Приватно</span>
-                      ) : (
-                        <span>Для пользователей</span>
-                      )}
-                    </td>
-                    <td>{version.uploadedByName ?? '—'}</td>
-                    <td className={styles.actionsCell}>
-                      <button
-                        type="button"
-                        className={styles.pillAction}
-                        disabled={!canManage || busyCode === version.code}
-                        onClick={() => startEdit(version)}
-                      >
-                        Изменить
-                      </button>
-                      <button
-                        type="button"
-                        className={clsx(styles.pillAction, styles.pillDanger)}
-                        disabled={!canManage || busyCode === version.code}
-                        onClick={() => setPendingDelete(version)}
-                      >
-                        Удалить
-                      </button>
-                    </td>
+            <div className={styles.tableCard}>
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th>Версия</th>
+                    <th title="Дата публикации в реестре">Опубликована</th>
+                    <th title="Дата начала действия">Начало действия</th>
+                    <th title="Последняя дата действия редакции">Действует до</th>
+                    <th>Доступность</th>
+                    <th title="Код версии в реестре Минстроя">Реестр</th>
+                    <th aria-label="Действие" />
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                </thead>
+                <tbody>
+                  {list.map((version) => {
+                    const inactive = version.isActive === false;
+
+                    return (
+                      <tr key={`${kind}-${version.code}`} className={clsx(inactive && styles.rowMuted)}>
+                        <td className={styles.nameCell}>{version.code}</td>
+                        <td>{version.publishedAt ? formatDate(version.publishedAt) : '—'}</td>
+                        <td>{formatDate(version.effectiveFrom)}</td>
+                        <td>{version.effectiveTo ? formatDate(version.effectiveTo) : '—'}</td>
+                        <td>
+                          {inactive ? (
+                            <span className={styles.statusBlocked}>Снята</span>
+                          ) : version.isPublic === false ? (
+                            <span>Приватно</span>
+                          ) : (
+                            <span>Для пользователей</span>
+                          )}
+                        </td>
+                        <td>{version.registryCode ?? '—'}</td>
+                        <td className={styles.actionsCell}>
+                          <button
+                            type="button"
+                            className={styles.pillAction}
+                            disabled={!canManage || busyCode === version.code}
+                            onClick={() => startEdit(version)}
+                          >
+                            Изменить
+                          </button>
+                          <button
+                            type="button"
+                            className={clsx(styles.pillAction, styles.pillDanger)}
+                            disabled={!canManage || busyCode === version.code}
+                            onClick={() => setPendingDelete(version)}
+                          >
+                            Удалить
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        ))
       )}
 
       {!canManage && (
@@ -244,30 +267,40 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
           </div>
 
           <div className={styles.editGrid}>
-            <Field label="Дата публикации">
+            <Field
+              label="Код в реестре Минстроя"
+              hint="Пустое значение снимает код: версия может быть служебной"
+            >
               {(id) => (
                 <input
                   id={id}
-                  type="date"
                   className={ui.input}
-                  value={form.publishedAt}
-                  onChange={(event) => setForm({ ...form, publishedAt: event.target.value })}
+                  value={form.registryCode}
+                  onChange={(event) => setForm({ ...form, registryCode: event.target.value })}
                 />
               )}
             </Field>
 
-            <Field label="Дата начала действия" required>
+            <Field
+              label="Действует до"
+              hint="Последняя дата действия редакции; раньше начала — ошибка"
+            >
               {(id) => (
                 <input
                   id={id}
                   type="date"
                   className={ui.input}
-                  value={form.effectiveFrom}
-                  onChange={(event) => setForm({ ...form, effectiveFrom: event.target.value })}
+                  value={form.effectiveTo}
+                  onChange={(event) => setForm({ ...form, effectiveTo: event.target.value })}
                 />
               )}
             </Field>
           </div>
+
+          <p className={ui.fieldHint}>
+            Название, дата начала действия и доступность меняются только новой загрузкой
+            комплекта: правкой эти поля не трогаются.
+          </p>
 
           <div className={styles.switchRow}>
             <span className={styles.switchLabel}>Доступность:</span>
@@ -289,14 +322,7 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
             </div>
           </div>
 
-          <label className={ui.checkboxRow}>
-            <input
-              type="checkbox"
-              checked={!form.isActive}
-              onChange={(event) => setForm({ ...form, isActive: !event.target.checked })}
-            />
-            <span>Снять с действия (архивировать версию)</span>
-          </label>
+
         </div>
       )}
 

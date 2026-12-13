@@ -5,6 +5,8 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   archiveDocument,
   deleteDocument,
+  documentKindLabel,
+  schemaKindOf,
   getDocuments,
   getSchemaVersions,
   unarchiveDocument,
@@ -60,7 +62,10 @@ export const DocumentsPage: React.FC = () => {
 
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [schemaOptions, setSchemaOptions] = useState<string[]>([]);
+  // Схем много: фильтр хранит и версию, и вид документа.
+  const [schemaOptions, setSchemaOptions] = useState<
+    { code: string; kind: string; title: string }[]
+  >([]);
   const [actionError, setActionError] = useState<Failure | null>(null);
   const [busyDocId, setBusyDocId] = useState<number | null>(null);
   const [pendingDelete, setPendingDelete] = useState<DocumentItem | null>(null);
@@ -157,7 +162,13 @@ export const DocumentsPage: React.FC = () => {
     let isMounted = true;
     getSchemaVersions().then((result) => {
       if (isMounted && result.ok) {
-        setSchemaOptions(result.data.map((schema) => schema.code));
+        setSchemaOptions(
+          result.data.map((schema) => ({
+            code: schema.code,
+            kind: schemaKindOf(schema),
+            title: schema.title,
+          }))
+        );
       }
     });
     return () => {
@@ -340,9 +351,10 @@ export const DocumentsPage: React.FC = () => {
           aria-label="Схема XML"
         >
           <option value="all">Схема XML</option>
-          {schemaOptions.map((code) => (
-            <option key={code} value={code}>
-              {code}
+          {schemaOptions.map((option) => (
+            <option key={`${option.kind}-${option.code}`} value={option.code}>
+              {/* Версия и вид рядом: «01.07» у разных документов — разные комплекты */}
+              {option.code} · {documentKindLabel(option.kind)}
             </option>
           ))}
         </select>

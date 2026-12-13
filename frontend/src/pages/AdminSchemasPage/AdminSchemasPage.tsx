@@ -9,7 +9,12 @@
 
 import React, { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { uploadSchemaVersion, type SchemaUploadInput } from '@/api';
+import {
+  DEFAULT_DOCUMENT_KIND,
+  DOCUMENT_KIND_LABELS,
+  uploadSchemaVersion,
+  type SchemaUploadInput,
+} from '@/api';
 import { Button, ErrorAlert, Field, InfoAlert, SuccessAlert } from '@/components/ui/Ui';
 import ui from '@/components/ui/ui.module.css';
 import { formatBytes } from '@/lib/format';
@@ -18,17 +23,26 @@ import styles from './AdminSchemasPage.module.css';
 
 type UploadForm = {
   code: string;
+  kind: string;
+  title: string;
   publishedAt: string;
   effectiveFrom: string;
+  registryCode: string;
   isPublic: boolean;
 };
 
 const EMPTY_FORM: UploadForm = {
   code: '',
+  kind: DEFAULT_DOCUMENT_KIND,
+  title: '',
   publishedAt: '',
   effectiveFrom: '',
+  registryCode: '',
   isPublic: true,
 };
+
+/** Виды документов, для которых в сервисе бывают схемы. */
+const KIND_OPTIONS = Object.entries(DOCUMENT_KIND_LABELS);
 
 export const AdminSchemasPage: React.FC = () => {
   const navigate = useNavigate();
@@ -73,6 +87,7 @@ export const AdminSchemasPage: React.FC = () => {
     setFailure(null);
 
     if (!form.code.trim()) return setFormError('Укажите номер версии, например 1.07');
+    if (!form.title.trim()) return setFormError('Укажите название редакции: оно видно в списке');
     if (!form.effectiveFrom) return setFormError('Укажите дату начала действия');
     if (!file) return setFormError('Выберите файл схемы');
 
@@ -83,10 +98,14 @@ export const AdminSchemasPage: React.FC = () => {
     const input: SchemaUploadInput = {
       file,
       code: form.code,
-      title: `Пояснительная записка, версия ${form.code}`,
+      title: form.title,
       effectiveFrom: form.effectiveFrom,
       publishedAt: form.publishedAt || undefined,
+      registryCode: form.registryCode || undefined,
       isPublic: form.isPublic,
+      // Поле уходит на сервер, когда он начнёт принимать вид документа;
+      // до этого комплект считается схемой пояснительной записки.
+      kind: form.kind,
     };
 
     setUploading(true);
@@ -105,7 +124,7 @@ export const AdminSchemasPage: React.FC = () => {
     return (
       <div className={styles.container}>
         <SuccessAlert
-          message={`Версия ${saved} сохранена`}
+          message={`Версия ${saved} (${DOCUMENT_KIND_LABELS[form.kind] ?? form.kind}) сохранена`}
           hint="XSD компилируется при первом сохранении: если схема не собралась, в списке будет отметка «не собрана»."
         />
         <div className={ui.buttonRow}>
@@ -150,31 +169,54 @@ export const AdminSchemasPage: React.FC = () => {
       )}
 
       <form className={styles.card} onSubmit={(event) => void submit(event)}>
-        <Field label="Номер версии" required hint="Как в реестре Минстроя: 1.06, 1.07">
+        <div className={styles.grid2}>
+          <Field
+            label="Вид документа"
+            required
+            hint="Схем много: версия принадлежит одному виду документа"
+          >
+            {(id) => (
+              <select
+                id={id}
+                className={styles.input}
+                value={form.kind}
+                onChange={(event) => setField('kind', event.target.value)}
+              >
+                {KIND_OPTIONS.map(([code, label]) => (
+                  <option key={code} value={code}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+
+          <Field label="Номер версии" required hint="Как в реестре Минстроя: 1.06, 1.07">
+            {(id) => (
+              <input
+                id={id}
+                className={styles.input}
+                placeholder="1.08"
+                value={form.code}
+                onChange={(event) => setField('code', event.target.value)}
+              />
+            )}
+          </Field>
+        </div>
+
+        <Field label="Название редакции" required hint="Подпись в списке версий и в форме создания">
           {(id) => (
             <input
               id={id}
               className={styles.input}
-              placeholder="1.08"
-              value={form.code}
-              onChange={(event) => setField('code', event.target.value)}
+              placeholder="Пояснительная записка, редакция 1.08"
+              value={form.title}
+              onChange={(event) => setField('title', event.target.value)}
             />
           )}
         </Field>
 
         <div className={styles.grid2}>
-          <Field label="Дата публикации">
-            {(id) => (
-              <input
-                id={id}
-                type="date"
-                className={styles.input}
-                value={form.publishedAt}
-                onChange={(event) => setField('publishedAt', event.target.value)}
-              />
-            )}
-          </Field>
-
           <Field label="Дата начала действия" required>
             {(id) => (
               <input
@@ -183,6 +225,18 @@ export const AdminSchemasPage: React.FC = () => {
                 className={styles.input}
                 value={form.effectiveFrom}
                 onChange={(event) => setField('effectiveFrom', event.target.value)}
+              />
+            )}
+          </Field>
+
+          <Field label="Код в реестре Минстроя" hint="Необязательно: П9.5 для ПЗ">
+            {(id) => (
+              <input
+                id={id}
+                className={styles.input}
+                placeholder="П9.5"
+                value={form.registryCode}
+                onChange={(event) => setField('registryCode', event.target.value)}
               />
             )}
           </Field>

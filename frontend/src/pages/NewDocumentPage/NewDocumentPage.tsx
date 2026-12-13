@@ -4,6 +4,8 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   createDocument,
   getSchemaVersions,
+  documentKindLabel,
+  schemaKindOf,
   type SchemaVersionItem,
 } from '@/api';
 import { useProjectTitle } from '@/pages/DocumentsPage/documentHelpers';
@@ -34,6 +36,8 @@ export const NewDocumentPage: React.FC = () => {
 
   const [title, setTitle] = useState('Пояснительная записка');
   const [schemas, setSchemas] = useState<SchemaVersionItem[]>([]);
+  // Вид документа по умолчанию — пояснительная записка: из неё и создаётся документ.
+  const [kind, setKind] = useState<string>('explanatory-note');
   const [schemasLoading, setSchemasLoading] = useState(true);
   const [schemaCode, setSchemaCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -54,8 +58,10 @@ export const NewDocumentPage: React.FC = () => {
       setSchemasLoading(false);
 
       if (res.ok) {
+        // Версия принадлежит виду документа: чужую схему в форму не подставляем.
+        const own = res.data.filter((schema) => schemaKindOf(schema) === kind);
         setSchemas(res.data);
-        const defaultSchema = res.data.find((s) => s.isDefault) ?? res.data[0];
+        const defaultSchema = own.find((s) => s.isDefault) ?? own[0];
         if (defaultSchema) {
           setSchemaCode(defaultSchema.code);
         }
@@ -67,7 +73,12 @@ export const NewDocumentPage: React.FC = () => {
     return () => {
       isMounted = false;
     };
-  }, []);
+    // kind в зависимостях: смена вида документа пересобирает список версий.
+  }, [kind]);
+
+  // Версии, относящиеся к выбранному виду документа.
+  const kindSchemas = schemas.filter((schema) => schemaKindOf(schema) === kind);
+  const kinds = Array.from(new Set(schemas.map((schema) => schemaKindOf(schema))));
 
   const projectDocsUrl =
     !Number.isNaN(numericProjectId) && numericProjectId > 0
@@ -156,16 +167,53 @@ export const NewDocumentPage: React.FC = () => {
             />
           </div>
 
+          {/* Вид документа: схем много, и версии нумеруются независимо */}
+          <fieldset className={styles.fieldset}>
+            <legend className={styles.legend}>Вид документа</legend>
+
+            {kinds.length <= 1 ? (
+              <div className={styles.schemaLoading}>
+                {documentKindLabel(kinds[0] ?? kind)}
+              </div>
+            ) : (
+              <div className={styles.radioList}>
+                {kinds.map((code) => (
+                  <label
+                    key={code}
+                    htmlFor={`kind-${code}`}
+                    className={kind === code ? styles.radioCardActive : styles.radioCard}
+                  >
+                    <input
+                      id={`kind-${code}`}
+                      type="radio"
+                      name="documentKind"
+                      value={code}
+                      checked={kind === code}
+                      onChange={() => {
+                        setKind(code);
+                        setSchemaCode('');
+                      }}
+                      className={styles.radioInput}
+                    />
+                    <span className={styles.radioText}>{documentKindLabel(code)}</span>
+                  </label>
+                ))}
+              </div>
+            )}
+          </fieldset>
+
           <fieldset className={styles.fieldset}>
             <legend className={styles.legend}>Версия XML-схемы</legend>
 
             {schemasLoading ? (
               <div className={styles.schemaLoading}>Загрузка доступных версий схем...</div>
-            ) : schemas.length === 0 ? (
-              <div className={styles.schemaLoading}>Нет доступных версий XML-схем</div>
+            ) : kindSchemas.length === 0 ? (
+              <div className={styles.schemaLoading}>
+                Для этого вида документа нет действующих версий схемы
+              </div>
             ) : (
               <div className={styles.radioList}>
-                {schemas.map((schema) => {
+                {kindSchemas.map((schema) => {
                   const isSelected = schemaCode === schema.code;
                   const radioId = `schema-option-${schema.code}`;
                   const labelText = schema.isDefault
@@ -208,7 +256,7 @@ export const NewDocumentPage: React.FC = () => {
               className={styles.submitButton}
               disabled={submitting}
             >
-              {submitting ? 'Создание...' : 'Создать записку'}
+              {submitting ? 'Создание...' : 'Создать документ'}
             </button>
           </div>
         </form>

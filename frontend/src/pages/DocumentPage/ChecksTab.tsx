@@ -14,7 +14,9 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   CHECK_CODE_LABELS,
+  CHECK_CONTOUR_LABELS,
   downloadXml,
+  type CheckContour,
   type ValidationIssue,
   type ValidationResult,
 } from '@/api';
@@ -24,7 +26,8 @@ import { formatDateTime } from '../DocumentsPage/documentHelpers';
 import type { Failure } from '@/lib/errors';
 import styles from './DocumentPage.module.css';
 
-const SECTION_TITLES: Record<string, string> = {
+/** Подсказки для схемы ПЗ: у другого вида документа разделы приходят из манифеста. */
+const SECTION_TITLE_HINTS: Record<string, string> = {
   root: 'Корневой элемент',
   object: 'Общие сведения об объекте',
   participants: 'Сведения об участниках подготовки проектной документации',
@@ -41,8 +44,9 @@ const SECTION_TITLES: Record<string, string> = {
 /** Подпись раздела: русское название из манифеста или код как есть. */
 function sectionTitle(key: string, result: ValidationResult | null): string {
   return (
-    SECTION_TITLES[key] ??
     result?.sections?.find((section) => section.code === key)?.title ??
+    SECTION_TITLE_HINTS[key] ??
+    CHECK_CONTOUR_LABELS[key as CheckContour] ??
     key
   );
 }

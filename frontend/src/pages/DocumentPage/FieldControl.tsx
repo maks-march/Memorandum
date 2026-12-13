@@ -12,6 +12,8 @@ import {
   type FormField,
   type FormFieldColumn,
 } from '@/api';
+import { AttachmentField } from './AttachmentField';
+import { isFileField } from './fieldFormat';
 import { Button, Field } from '@/components/ui/Ui';
 import ui from '@/components/ui/ui.module.css';
 import {
@@ -27,6 +29,8 @@ import {
 import styles from './DocumentPage.module.css';
 
 type FieldControlProps = {
+  /** Документ нужен полям-файлам: вложение живёт отдельно от JSON. */
+  documentId: number;
   field: FormField;
   section: string;
   data: SectionData;
@@ -38,6 +42,7 @@ type FieldControlProps = {
 };
 
 export const FieldControl: React.FC<FieldControlProps> = ({
+  documentId,
   field,
   section,
   data,
@@ -46,6 +51,22 @@ export const FieldControl: React.FC<FieldControlProps> = ({
   error,
   onChange,
 }) => {
+  // Поле-файл: значения в JSON нет, есть вложения документа. Проверяется
+  // сервером через `format = "file"` и код замечания `attached_file_missing`.
+  if (isFileField(field)) {
+    return (
+      <AttachmentField
+        documentId={documentId}
+        section={section}
+        fieldId={field.fieldId}
+        label={field.label}
+        required={field.required}
+        readOnly={readOnly}
+        error={error}
+      />
+    );
+  }
+
   const raw = getFieldValue(data, section, field.fieldId);
   const hint = [field.hint, ruleHint(field.rules)].filter(Boolean).join(' ') || undefined;
   const update = (value: unknown) => onChange(setFieldValue(data, section, field.fieldId, value));
