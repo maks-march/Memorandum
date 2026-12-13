@@ -80,6 +80,8 @@ internal static class ResultMapping
             or ErrorCodes.ManifestInvalid or ErrorCodes.SchemaNoXsd
             or ErrorCodes.SchemaMultipleRoots or ErrorCodes.SchemaXslInvalid
             or ErrorCodes.ZipUnsafePath
+            // Файл не разбирается: XML с DOCTYPE, чужая редакция, не тот формат.
+            or ErrorCodes.InvalidXml or ErrorCodes.ImportParseFailed or ErrorCodes.ImportUnknownVersion
             => StatusCodes.Status422UnprocessableEntity,
         _ => StatusCodes.Status400BadRequest,
     };

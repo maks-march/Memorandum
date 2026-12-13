@@ -1,3 +1,4 @@
+using Memorandum.Application.Common;
 using System.Xml;
 using Memorandum.Domain.Documents;
 using Memorandum.Domain.Schemas;
@@ -179,11 +180,7 @@ public static class SchemaDictionaries
                 document = new XmlDocument { XmlResolver = null };
 
                 using var stream = new MemoryStream(entry.Content);
-                using var reader = XmlReader.Create(stream, new XmlReaderSettings
-                {
-                    DtdProcessing = DtdProcessing.Prohibit,
-                    XmlResolver = null,
-                });
+                using var reader = XmlReader.Create(stream, SafeXml.ReaderSettings());
 
                 document.Load(reader);
             }

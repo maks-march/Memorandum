@@ -73,6 +73,8 @@ public static class ErrorCodes
 
     // импорт
     public const string ImportUnknownVersion = "IMPORT_UNKNOWN_VERSION";
+    /// <summary>Файл не разбирается как XML: DOCTYPE, внешние сущности, битая разметка.</summary>
+    public const string InvalidXml = "INVALID_XML";
     public const string ImportParseFailed = "IMPORT_PARSE_FAILED";
     public const string ImportPartial = "IMPORT_PARTIAL";
 

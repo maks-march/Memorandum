@@ -1,3 +1,4 @@
+using Memorandum.Application.Common;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Unicode;
@@ -75,11 +76,8 @@ public static class DocumentPreviewRenderer
         }
     }
 
-    private static XmlReaderSettings ReaderSettings() => new()
-    {
-        DtdProcessing = DtdProcessing.Prohibit,
-        XmlResolver = null,
-    };
+    /// <summary>Разбор чужих XSL и XML: DOCTYPE и внешние ссылки запрещены.</summary>
+    private static XmlReaderSettings ReaderSettings() => SafeXml.ReaderSettings();
 
     /// <summary>Серверный шаблон: печатная форма без внешних ресурсов.</summary>
     private static string Template(DocumentPreviewDto preview)

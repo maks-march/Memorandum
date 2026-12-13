@@ -1,3 +1,4 @@
+using Memorandum.Application.Common;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
@@ -41,6 +42,9 @@ public sealed record SchemaPackageArchive(
 {
     public bool IsValid => CompileError is null;
 
+    /// <summary>Код отказа: <c>ZIP_UNSAFE_PATH</c>, <c>FILE_TOO_LARGE</c>, <c>MANIFEST_*</c> или компиляция.</summary>
+    public string ErrorCode { get; init; } = ErrorCodes.SchemaCompileFailed;
+
     /// <summary>Хеш комплекта: по нему видно, что повторная загрузка ничего не меняет.</summary>
     public string PackageHash => SchemaPackage.PackageHash(Entries);
 
@@ -63,6 +67,9 @@ public static class SchemaPackage
     public const string ManifestName = "manifest.json";
     public const int MaxArchiveBytes = 20 * 1024 * 1024;
     public const int MaxFiles = 200;
+
+    /// <summary>Предел одного файла после распаковки: защита от «zip-бомбы».</summary>
+    public const long MaxFileBytes = 16L * 1024 * 1024;
     public const int MaxArchiveMb = MaxArchiveBytes / (1024 * 1024);
 
     private static readonly JsonSerializerOptions ManifestJson = new()
@@ -205,6 +212,11 @@ public static class SchemaPackage
             var isManifest = path.Equals(ManifestName, StringComparison.OrdinalIgnoreCase);
             var kind = isManifest ? SchemaFileKind.Other : KindOf(path);
 
+            // Вложенный архив: комплект — это XSD, XSL и манифест, а не упаковка архивов.
+            if (!isManifest && path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                throw new SchemaPackageException(
+                    $"{ErrorCodes.ZipUnsafePath}: вложенный архив «{path}» в комплекте не допускается.");
+
             // Всё, что не схема и не представление, в комплект не попадает: приложения
             // и справочники хранятся отдельно от каталога полей.
             if (kind is null)
@@ -215,6 +227,12 @@ public static class SchemaPackage
             source.CopyTo(content);
 
             var bytes = content.ToArray();
+
+            // Сжатый архив разворачивается в память: без предела запись в 100 КБ
+            // развернулась бы в гигабайты, а комплекту схемы это не нужно.
+            if (bytes.Length > MaxFileBytes)
+                throw new SchemaPackageException(
+                    $"{ErrorCodes.FileTooLarge}: файл «{path}» больше {MaxFileBytes / (1024 * 1024)} МБ.");
 
             if (isManifest)
                 manifest = Encoding.UTF8.GetString(bytes);
@@ -431,22 +449,15 @@ public static class SchemaPackage
 
         try
         {
-            var set = new XmlSchemaSet
-            {
-                // Ссылки на внешние ресурсы запрещены: комплект самодостаточен.
-                XmlResolver = null,
-            };
+            // Ссылки на внешние ресурсы запрещены: комплект самодостаточен.
+            var set = SafeXml.SchemaSet();
 
             set.ValidationEventHandler += (_, args) => errors.Add($"{args.Severity}: {args.Message}");
 
             foreach (var entry in entries.Where(entry => entry.Kind == SchemaFileKind.Xsd))
             {
                 using var stream = new MemoryStream(entry.Content);
-                using var reader = XmlReader.Create(stream, new XmlReaderSettings
-                {
-                    DtdProcessing = DtdProcessing.Prohibit,
-                    XmlResolver = null,
-                });
+                using var reader = XmlReader.Create(stream, SafeXml.ReaderSettings());
 
                 set.Add(null, reader);
             }
@@ -486,8 +497,30 @@ public static class SchemaPackage
     }
 
     /// <summary>Путь внутри архива: прямой слеш и без «./» в начале.</summary>
-    private static string NormalizePath(string path) =>
-        path.Replace('\\', '/').TrimStart('/').TrimStart('.', '/');
+    /// <summary>
+    /// Путь файла внутри комплекта: только относительный путь без выхода за каталог.
+    /// </summary>
+    /// <remarks>
+    /// Архив приходит от пользователя: абсолютный путь, <c>..</c> и диск Windows —
+    /// попытка записать файл вне комплекта. Такой архив не принимается целиком
+    /// (<c>ZIP_UNSAFE_PATH</c>), а не пропускается частично: иначе состав комплекта
+    /// зависит от того, какие записи удалось прочитать.
+    /// </remarks>
+    private static string NormalizePath(string path)
+    {
+        var normalized = path.Replace('\\', '/').Trim();
+
+        var unsafePath =
+            normalized.Length == 0
+            || normalized.StartsWith('/')
+            || normalized.Contains(':')
+            || normalized.Split('/').Any(part => part == "..");
+
+        return unsafePath
+            ? throw new SchemaPackageException(
+                $"{ErrorCodes.ZipUnsafePath}: путь «{path}» выходит за каталог комплекта.")
+            : normalized.TrimStart('.', '/');
+    }
 
     /// <summary>Путь из <c>schemaLocation</c> относительно каталога объявляющего файла.</summary>
     private static string ResolvePath(string directory, string location)
@@ -530,7 +563,15 @@ public static class SchemaPackage
     };
 
     private static SchemaPackageArchive Failed(string message) =>
-        new([], [], null, null, Truncate(message));
+        new([], [], null, null, Truncate(message)) { ErrorCode = CodeOf(message) };
+
+    /// <summary>Код из текста отказа: он приходит с префиксом, иначе это ошибка компиляции.</summary>
+    private static string CodeOf(string message) =>
+        message.StartsWith(ErrorCodes.ZipUnsafePath, StringComparison.Ordinal) ? ErrorCodes.ZipUnsafePath
+        : message.StartsWith(ErrorCodes.FileTooLarge, StringComparison.Ordinal) ? ErrorCodes.FileTooLarge
+        : message.StartsWith(ErrorCodes.ManifestNotFound, StringComparison.Ordinal) ? ErrorCodes.ManifestNotFound
+        : message.StartsWith(ErrorCodes.ManifestInvalid, StringComparison.Ordinal) ? ErrorCodes.ManifestInvalid
+        : ErrorCodes.SchemaCompileFailed;
 
     private static string Truncate(string message) =>
         message.Length <= SchemaVersion.CompileMessageMaxLength

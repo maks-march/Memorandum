@@ -1,3 +1,4 @@
+using Memorandum.Application.Common;
 using System.Collections.Concurrent;
 using System.Xml;
 using System.Xml.Linq;
@@ -59,7 +60,7 @@ public sealed class CompiledSchema
         if (xsd.Length == 0)
             return null;
 
-        var set = new XmlSchemaSet { XmlResolver = null };
+        var set = SafeXml.SchemaSet();
         var errors = new List<string>();
 
         set.ValidationEventHandler += (_, args) => errors.Add(args.Message);
@@ -69,11 +70,7 @@ public sealed class CompiledSchema
             foreach (var file in xsd)
             {
                 using var stream = new MemoryStream(file.Content);
-                using var reader = XmlReader.Create(stream, new XmlReaderSettings
-                {
-                    DtdProcessing = DtdProcessing.Prohibit,
-                    XmlResolver = null,
-                });
+                using var reader = XmlReader.Create(stream, SafeXml.ReaderSettings());
 
                 set.Add(null, reader);
             }

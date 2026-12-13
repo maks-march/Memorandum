@@ -49,7 +49,7 @@ public sealed class SchemaPackageService(
 
         if (!archive.IsValid)
             return Result<SchemaPackageDto>.Failure(
-                Error.Business(ErrorCodes.SchemaCompileFailed, archive.CompileError!));
+                Error.Business(archive.ErrorCode, archive.CompileError!));
 
         // Тот же архив повторно: комплект не меняется, значит и ответ — «без изменений».
         if (existing is not null && string.Equals(existing.Sha256, archive.PackageHash, StringComparison.Ordinal))
