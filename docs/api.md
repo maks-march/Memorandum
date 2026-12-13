@@ -92,16 +92,76 @@ nginx с одного origin.
 
 | Метод | Путь | Роли | Описание |
 |---|---|---|---|
+| GET | `/dictionaries` | ☑ | каталог словарей: `[{code, name, source, itemsCount}]`; `source` — `service`, `domain` или `xsd` |
+| GET | `/dictionaries/{code}?schemaCode=` | ☑ | значения словаря `[{code, name, parentCode, sortOrder}]`; `ETag` — хеш состава, `If-None-Match` → **304**, 404 — словаря нет |
 | GET | `/dictionaries/regions` | ☑ | субъекты РФ `[{code,name}]` |
 | GET | `/dictionaries/oktmo?q=&region=` | ☑ | автокомплит ОКТМО (limit 20) |
 | GET | `/dictionaries/units` | ☑ | единицы измерения |
 | GET | `/dictionaries/tep-catalog?objectKind=` | ☑ | типовые ТЭП для подсказки |
 | GET | `/schema-versions` | ☑ | активные версии: `[{code:'01.07', title, effectiveFrom, isDefault}]` |
-| GET | `/schema-versions/{code}/form-manifest` | ☑ | **manifest полей**: `[{fieldId, section, label, kind, required, dictionary, format, hint, group}]`; `ETag` |
+| GET | `/schema-versions/{code}/form-manifest` | ☑ | **manifest полей**: `{schemaCode, schemaTitle, version, manifestSha256, sections:[{code, title, order, fields[]}], fields:[{fieldId, section, label, kind, required, dictionary, format, hint, group, xmlPath, sortOrder}]}`; `ETag: "<manifestSha256>"`, `If-None-Match` → **304**, 404 — версии нет |
 | GET | `/schema-versions/{code}` | SA | детали версии + список файлов комплекта |
-| POST | `/admin/schema-versions` | SA | `multipart: zip + {code, title, publishedAt, effectiveFrom, isActive}` → распаковка, sha256, компиляция `XmlSchemaSet` с `XmlResolver=null`; 422 если схема не компилируется |
+| POST | `/admin/schema-versions` | SA + CSRF | `multipart: zip + {code, title, effectiveFrom, isActive, isDefault}` → распаковка, sha256, компиляция `XmlSchemaSet` с `XmlResolver=null`, каталог полей из `manifest.json`; 201 новая версия, 200 — комплект нескомпилированной версии заполнен/заменён; 409 `SCHEMA_IN_USE` для опубликованной; 422 `SCHEMA_MISMATCH` (`schemaCode` ≠ `code`), `MANIFEST_NOT_FOUND`, `MANIFEST_INVALID`, ошибка компиляции. Ответ несёт `warnings[]` — что из манифеста не сохранено |
 | PATCH | `/admin/schema-versions/{code}` | SA | `isActive`, `isDefault`, даты |
 | DELETE | `/admin/schema-versions/{code}` | SA | запрещено, если есть документы |
+
+**Словари.** Каталог `GET /dictionaries` собирает три источника: `service` — общие
+справочники сервиса (`regions`, `oktmo`, `units`, `tep-catalog`), `domain` — перечисления
+домена (`work-types`, `object-kinds`), `xsd` — значения, которые приносит комплект схемы
+(`land-categories`, `transport-infrastructure`, `document-types`, `participant-roles`,
+`nrs-positions`, `financing-sources`, `normative-documents`).
+
+```json
+[{ "code": "regions", "name": "Субъекты РФ", "source": "service", "itemsCount": 89 },
+ { "code": "work-types", "name": "Виды работ", "source": "domain", "itemsCount": 4 },
+ { "code": "land-categories", "name": "Категории земель", "source": "xsd", "itemsCount": 7 }]
+```
+
+Значения `xsd`-словарей наполняются компиляцией комплекта из `xs:enumeration` (подпись —
+из `xs:documentation`/`xs:appinfo`) и вручную не правятся: код словаря берётся из поля
+манифеста (`dictionary`), иначе из раздела. Они привязаны к версии схемы — у 01.06 и
+01.07 значения расходятся, поэтому `GET /dictionaries/{code}?schemaCode=01.07` возвращает
+список именно этой редакции; без `schemaCode` — редакции по умолчанию. Перезагрузка
+комплекта меняет состав значений и, значит, `ETag`.
+
+**Комплект схемы.** Архив `zip` содержит XSD, XSL и `manifest.json` в корне (ровно один);
+корневой XSD — файл, на который не ссылаются другие XSD (`xs:import`/`xs:include`), остальные
+файлы должны быть доступны по `schemaLocation` внутри архива. Набор компилируется без сети:
+`XmlResolver = null`, внешние ссылки — ошибка.
+
+```json
+{
+  "schemaCode": "01.07",
+  "version": 3,
+  "generatedAt": "2026-03-11T00:00:00Z",
+  "fields": [
+    { "fieldId": "tep.area", "section": "tep", "label": "Площадь", "kind": "Number",
+      "required": true, "sortOrder": 1, "format": "digits", "group": "Показатели",
+      "hint": "кв. м", "dictionary": null, "xmlPath": "/Документ/ТЭП/Площадь",
+      "min": 1, "max": 1000000, "maxLength": null,
+      "rules": [{ "when": "object.objectKind == 'Linear'", "required": true,
+                  "message": "Для линейных объектов площадь обязательна" }] }
+  ]
+}
+```
+
+Массив полей без обёртки принимается как сокращённая форма (старые комплекты).
+`schemaCode` обязан совпадать с `code` загрузки, иначе 422 `SCHEMA_MISMATCH`; `fieldId`
+уникален внутри манифеста, иначе `MANIFEST_INVALID` со списком дублей; `kind` — из
+`String`, `Text`, `Number`, `Date`, `Boolean`, `Reference`, `Table`; `format` длиннее 50
+символов не сохраняется и попадает в `warnings[]`.
+`section` — код раздела документа (`object`, `participants`, `specialists`, `basis`, `tep`,
+`composition`, `normatives`, `surveys`, `climate`, `extra`), подписи и порядок разделов
+считает сервер; `sortOrder` не задан — порядок в файле.
+`rules[].when` — условие вида `object.objectKind == 'Linear'` (`==`, `!=`, строка, число):
+при выполненном условии поле обязательно. `min`/`max`/`maxLength` — границы значения,
+их проверяет контур `fields`; правило без условия при приёме не сохраняется (warning).
+Комплект неизменяем после публикации: повторная загрузка допустима, пока версия не
+скомпилирована и по ней нет документов, дальше — новая версия схемы.
+Ответ: `{code, title, effectiveFrom, publishedAt, isActive, isDefault, sha256, entryPoint,
+targetNamespace, compileMessage, compiledAt, files[], fieldCount, warnings[]}`. `sha256`
+комплекта и `manifestSha256` каталога хранятся отдельно: первый — отпечаток архива,
+второй — `ETag` манифеста.
 
 ## 4. Проекты
 
@@ -120,7 +180,7 @@ nginx с одного origin.
 |---|---|---|---|
 | GET | `/documents?q=&projectId=&status=&schemaCode=&authorId=&archived=&sort=&page=` | ☑ | единый список + фильтры ТЗ §5.16 |
 | POST | `/projects/{projectId}/documents` | OA, ED | `{title, schemaCode}` → 201, `data={}`, статус `draft` |
-| GET | `/documents/{id}` | ☑ | `{id, title, status, schemaCode, data, completion, updatedAt}` + `ETag` |
+| GET | `/documents/{id}` | ☑ | `{id, title, status, schemaCode, data, completion, updatedAt, dataVersion, verifiedDataVersion}` + `ETag`; `canDownloadXml` — `verified` и `verifiedDataVersion == dataVersion` |
 | PATCH | `/documents/{id}` | OA, ED | заголовок, ответственный (метаданные) |
 | DELETE | `/documents/{id}` | OA | soft-delete/архив |
 | **PATCH** | **`/documents/{id}/sections/{section}`** | OA, ED | **автосохранение**: `{payload}` для одной секции (`object`, `participants`, `specialists`, `basis`, `tep`, `composition`, `normatives`, `surveys`, `climate`, `extra`). `If-Match` → 412/409 |
@@ -131,13 +191,49 @@ nginx с одного origin.
 
 | Метод | Путь | Роли | Описание |
 |---|---|---|---|
-| POST | `/documents/{id}/validate` | OA, ED | доменные правила + генерация + **XSD-валидация**. Ответ: `{ok, checkedAt, errors:[{fieldId, section, code, severity, message, xmlPath}], counts:{errors,warnings}}`. Меняет статус: `verified` / `has_errors`; пишет `checks` |
+| POST | `/documents/{id}/validate` | OA, ED + CSRF | три контура: `fields` (обязательность, формат, тип, диапазон, длина), `rules` (условия, связи, словари, суммы, взаимоисключения), `xsd` (собранный XML против XSD комплекта). Тело необязательно: `{contours:["fields","rules","xsd"], section:null, force:false}`; без тела — все контуры. Ответ **200**: `{ok, checkedAt, schemaCode, status, dataVersion, contours[], errors:[{contour, code, severity, section, fieldId, xmlPath, message}], counts:{errors,warnings}}`. Порядок замечаний: `fields`, `rules`, `xsd`. Меняет статус: `verified` / `has_errors`; пишет `checks`. Правка содержимого возвращает `draft`. Архив — 409 `DOCUMENT_ARCHIVED` |
+| POST | `/documents/{id}/sections/{section}/validate` | OA, ED + CSRF | проверка одного раздела: контуры `fields`+`rules`, XSD не запускается, тело как у полной проверки. Ответ тот же; документ целиком не подтверждается — выгрузка XML остаётся закрытой |
 | GET | `/documents/{id}/checks?limit=10` | ☑ | история проверок |
-| POST | `/documents/{id}/xml` | OA, ED | сгенерировать и сохранить артефакт (без смены статуса) → `{sha256, sizeBytes, schemaCode, valid}` |
-| **GET** | **`/documents/{id}/xml/download`** | ☑ | `application/xml`, `Content-Disposition`; **409 `not_verified`**, если последняя проверка неуспешна |
-| GET | `/documents/{id}/xml` | ☑ | просмотр XML (text/xml, read-only, для вкладки «XML») |
-| GET | `/documents/{id}/preview` | ☑ | JSON-модель для предпросмотра `{header, object, participants, tep[], composition[], ...}` |
-| GET | `/documents/{id}/preview.html` | ☑ | HTML-рендер (XSL из комплекта, если есть; иначе серверный шаблон) |
+| POST | `/documents/{id}/xml` | OA, ED + CSRF | сохранить артефакт по XML проверки → 200 `{id, checkId, fileName, sha256, sizeBytes, generatedAt}`; повтор с тем же содержимым возвращает прежний артефакт; 409 `DOCUMENT_NOT_VERIFIED`, если документ не `verified` |
+| **GET** | **`/documents/{id}/xml`** | ☑ | `application/xml`, `Content-Disposition: attachment`; отдаётся последний сохранённый артефакт, 409 `DOCUMENT_NOT_VERIFIED`, если XML ещё не собирали |
+| GET | `/documents/{id}/preview` | ☑ | JSON-модель предпросмотра: `{header, participants[], sections:[{code, title, filled, fields:[{fieldId, label, value, group, xmlPath}]}]}`; подписи — из каталога полей, пустые поля приходят с пустым `value`; отдаётся и для непроверенного документа |
+| GET | `/documents/{id}/preview.html` | ☑ | `text/html; charset=utf-8`: XSL из комплекта по XML проверки, иначе серверный шаблон по каталогу полей; внешние ресурсы не подключаются, значения экранируются |
+
+**Контуры проверки.** Замечание всегда несёт `contour` — по нему фронт выбирает иконку,
+сортировку и кнопку «Перейти»: `fields`, `rules`, `xsd`.
+
+| Контур | `code` | Когда |
+|---|---|---|
+| `fields` | `required_missing` | пустое обязательное поле (`required: true`) |
+| `fields` | `format_invalid` | значение не соответствует `format` каталога (`digits`, `inn`, `snils`, `date`) |
+| `fields` | `kind_invalid` | значение не соответствует типу поля (`Number`, `Date`, `Boolean`) |
+| `fields` | `value_out_of_range` | число вне `min`/`max` манифеста |
+| `fields` | `max_length` | строка длиннее `maxLength` манифеста |
+| `rules` | `conditional_required` | не заполнено поле, обязательное по условию (`rules[].when` манифеста, ИНН для ЮЛ, адрес трассы для линейного объекта) |
+| `rules` | `cross_field` | значения связанных полей не согласованы |
+| `rules` | `dictionary_value` | значения нет в справочнике версии схемы |
+| `rules` | `mutually_exclusive` | заполнены взаимоисключающие поля |
+| `rules` | `sum_mismatch` | сумма строк таблицы не совпадает с итогом |
+| `xsd` | `xsd_incomplete` / `xsd_unexpected` | отсутствует обязательный элемент или пришёл лишний |
+| `xsd` | `xsd_pattern` / `xsd_enum` / `xsd_type` | значение не проходит ограничение, перечисление или тип |
+| `xsd` | `xsd_order` | нарушен порядок элементов `xs:sequence` |
+| `xsd` | `xsd_timeout` | схема не уложилась в 10 с |
+
+Служебные: `PARTIAL_CHECK` (`Warning`) — у раздела или у схемы нет каталога полей;
+`SCHEMA_UNAVAILABLE` — комплект не загружен или не компилируется.
+
+Ошибка переводит документ в `has_errors` и запрещает выгрузку XML; предупреждения
+выгрузку не блокируют. Если контур `fields` вернул ошибки, `xsd` не запускается:
+собирать заведомо неполный XML нечего. XML собирается только когда ошибок нет: пути
+берутся из `xmlPath` (`/Документ/ТЭП/Площадь`), корень и пространство имён — из
+корневого XSD, **порядок элементов — из `xs:sequence`** скомпилированной схемы, числа
+и флаги приводятся к виду, который принимает схема. Набор XSD компилируется один раз
+на версию комплекта и кэшируется в процессе: проверка не пересобирает 587 КБ схемы.
+Собранный XML сохраняется в проверке: артефакт собирается из него, а не из текущего
+содержимого документа. Незнакомый `format` из каталога не проверяется — правило
+появляется вместе со схемой. Типы `String`, `Text`, `Reference`, `Table` по типу
+не проверяются. `xmlPath` заполняется у замечаний `fields` (из манифеста) и `xsd`
+(адрес узла в собранном XML); `fieldId` в замечаниях `xsd` пуст.
 
 ## 7. Импорт
 
@@ -195,6 +291,6 @@ nginx с одного origin.
 | 404 | нет ресурса **или чужой org** |
 | 409 | конфликт состояния: XML не проверен, документ не в статусе, нужен force |
 | 412 | `If-Match` устарел |
-| 413/415/422 | слишком большой файл / неизвестная версия схемы / схема не компилируется |
+| 413/415/422 | слишком большой файл / неизвестная версия схемы / схема, комплект или манифест не принимаются (`SCHEMA_MISMATCH`, `MANIFEST_NOT_FOUND`, `MANIFEST_INVALID`) |
 | 429 | rate limit (login, импорт) |
 | 500 | ошибка → `app_errors` + `traceId` |
