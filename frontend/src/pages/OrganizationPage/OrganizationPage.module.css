@@ -97,3 +97,113 @@
     overflow-x: auto;
   }
 }
+
+/* --- макет 2/3: шапка, таблица сотрудников, блок приглашения --- */
+.breadcrumb {
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.roleSelect {
+  width: 100%;
+  max-width: 260px;
+  height: 40px;
+  padding: 0 34px 0 14px;
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--color-text-primary);
+  background-color: #FFFFFF;
+  border: 1px solid #D2D2D7;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.memberActions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.meBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: #ECECEE;
+  font-size: 13px;
+  color: var(--color-text-primary);
+}
+
+.removeButton {
+  padding: 8px 18px;
+  border: none;
+  border-radius: 999px;
+  background: #FFECEC;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: #D0021B;
+  cursor: pointer;
+}
+
+.removeButton:hover:not(:disabled) {
+  background: #FFDCDC;
+}
+
+.removeButton:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.inviteCard {
+  align-self: flex-start;
+  width: 100%;
+  max-width: 460px;
+  padding: 24px;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background: var(--color-bg-primary);
+}
+
+.inviteTitle {
+  margin: 0 0 18px;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.inviteRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+
+.inviteLabel {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.inviteCode {
+  padding: 6px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  font-family: 'JetBrains Mono', 'Consolas', monospace;
+  font-size: 16px;
+  letter-spacing: 0.04em;
+}
+
+.inviteHint {
+  margin: 0 0 18px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
+.inviteActions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}

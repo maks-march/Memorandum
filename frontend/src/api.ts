@@ -91,6 +91,8 @@ export type UserRef = {
 
 const TIMEOUT_MS = 8000;
 const UPLOAD_TIMEOUT_MS = 30000;
+/** Проверка по XSD и сборка XML: 425 элементов схемы, таймаут выше обычного. */
+const VALIDATION_TIMEOUT_MS = 60000;
 
 let cachedCsrfToken: string | null = null;
 let csrfRefreshPromise: Promise<string | null> | null = null;
@@ -749,6 +751,13 @@ export async function getOrganizationMembers(): Promise<ApiResult<OrganizationMe
   return getJson<OrganizationMember[]>('/api/v1/organizations/current/members');
 }
 
+/** Исключение сотрудника из организации: DELETE /organizations/current/members/{userId}. */
+export async function removeOrganizationMember(userId: number): Promise<ApiResult<void>> {
+  return sendMutation<void>(`/api/v1/organizations/current/members/${userId}`, {
+    method: 'DELETE',
+  });
+}
+
 export async function updateOrganizationMember(
   userId: number,
   patch: { role?: OrganizationRole; position?: string | null }
@@ -771,6 +780,8 @@ export type DocumentItem = {
   title: string;
   organizationName: string;
   author: string | null;
+  /** Идентификатор автора: нужен фильтру «Автор» из макета. */
+  authorId?: number;
   status: DocumentStatusCode;
   schemaCode: string;
   updatedAt: string;
@@ -1165,4 +1176,596 @@ export async function importDocumentXml(
       originalFileId: res.data?.originalFileId ?? null,
     },
   };
+}
+
+// -------------------------------------------------------------
+// ПРОВЕРКА ДОКУМЕНТА, XML, ПРЕДПРОСМОТР
+// -------------------------------------------------------------
+//
+// Источники: POST /documents/{id}/validate и POST/GET /documents/{id}/xml —
+// ветка continue; форма ответа проверки расширена дополнением к api.md (§14.1):
+// контур (fields/rules/xsd) и xmlPath, чтобы ошибку можно было адресовать полю.
+
+/** Контур проверки: поля, правила домена, схема XSD. */
+export type CheckContour = 'fields' | 'rules' | 'xsd';
+
+export const CHECK_CONTOUR_LABELS: Record<CheckContour, string> = {
+  fields: 'Поля',
+  rules: 'Правила',
+  xsd: 'Схема XSD',
+};
+
+/** Человеческая формулировка по коду замечания (коды — из api-addendum §14.1). */
+export const CHECK_CODE_LABELS: Record<string, string> = {
+  required_missing: 'Не заполнено обязательное поле',
+  format_invalid: 'Некорректный формат значения',
+  kind_invalid: 'Значение не соответствует типу поля',
+  conditional_required: 'Поле обязательно при текущих условиях',
+  cross_field: 'Поля не согласованы между собой',
+  dictionary_value: 'Значение отсутствует в справочнике',
+  xsd_incomplete: 'Отсутствует обязательный элемент',
+  xsd_unexpected: 'Лишний элемент',
+  xsd_pattern: 'Значение не соответствует шаблону схемы',
+  xsd_enum: 'Значение вне перечисления',
+  xsd_order: 'Нарушен порядок элементов',
+  xsd_type: 'Неверный тип значения',
+  xml_generation_failed: 'XML не собирается по каталогу полей',
+  partial_check: 'Проверка неполная',
+};
+
+/** Замечание проверки. section и fieldId приходят для полей, xmlPath — для XSD. */
+export type ValidationIssue = {
+  severity: 'error' | 'warning' | string;
+  code: string;
+  message: string;
+  section?: string | null;
+  fieldId?: string | null;
+  field?: string | null;
+  contour?: CheckContour | null;
+  xmlPath?: string | null;
+};
+
+export type ValidationResult = {
+  ok: boolean;
+  checkedAt: string;
+  schemaCode?: string | null;
+  /** Заголовки разделов из манифеста: таблица замечаний подписывает раздел по коду. */
+  sections?: { code: string; title: string }[];
+  status?: DocumentStatusCode;
+  errorCount: number;
+  warningCount: number;
+  issues: ValidationIssue[];
+  dataVersion?: number;
+  summary?: Partial<Record<CheckContour, number>>;
+};
+
+/** Ответ проверки терпит оба написания: issues[] (continue) и errors[] (api.md). */
+type ValidationDto = Partial<ValidationResult> & { errors?: ValidationIssue[] };
+
+function normalizeValidation(dto: ValidationDto): ValidationResult {
+  const issues = Array.isArray(dto.issues)
+    ? dto.issues
+    : Array.isArray(dto.errors)
+      ? dto.errors
+      : [];
+
+  return {
+    ok: Boolean(dto.ok),
+    checkedAt: dto.checkedAt ?? new Date().toISOString(),
+    schemaCode: dto.schemaCode ?? null,
+    status: dto.status,
+    errorCount:
+      dto.errorCount ?? issues.filter((issue) => issue.severity === 'error').length,
+    warningCount:
+      dto.warningCount ?? issues.filter((issue) => issue.severity !== 'error').length,
+    issues,
+    dataVersion: dto.dataVersion,
+    summary: dto.summary,
+  };
+}
+
+/**
+ * Проверка документа: POST /documents/{id}/validate.
+ * Ошибки валидации — нормальный результат проверки (200 с массивом замечаний),
+ * поэтому неуспех запроса и неуспех проверки различаются: ok=false у ApiResult
+ * означает сбой запроса, ok=false внутри data — найденные ошибки.
+ */
+export async function validateDocument(
+  documentId: number
+): Promise<ApiResult<ValidationResult>> {
+  const result = await sendMutation<ValidationDto>(`/api/v1/documents/${documentId}/validate`, {
+    method: 'POST',
+    // Проверка 425 элементов схемы не укладывается в обычный таймаут запроса.
+    timeoutMs: VALIDATION_TIMEOUT_MS,
+  });
+
+  return result.ok ? { ok: true, data: normalizeValidation(result.data ?? {}) } : result;
+}
+
+export type XmlArtifact = {
+  sha256: string;
+  sizeBytes: number;
+  generatedAt: string;
+  schemaCode: string;
+  fileName: string;
+  content: string;
+};
+
+type XmlArtifactDto = Partial<XmlArtifact> & { id?: number };
+
+function normalizeXmlArtifact(dto: XmlArtifactDto): XmlArtifact {
+  const schemaCode = dto.schemaCode ?? '';
+  return {
+    sha256: dto.sha256 ?? '',
+    sizeBytes: dto.sizeBytes ?? new Blob([dto.content ?? '']).size,
+    generatedAt: dto.generatedAt ?? new Date().toISOString(),
+    schemaCode,
+    fileName: dto.fileName ?? `${schemaCode || 'document'}.xml`,
+    content: dto.content ?? '',
+  };
+}
+
+/** Сохранить артефакт: только для документа, прошедшего проверку (иначе 409). */
+export async function saveXmlArtifact(documentId: number): Promise<ApiResult<XmlArtifact>> {
+  const result = await sendMutation<XmlArtifactDto>(`/api/v1/documents/${documentId}/xml`, {
+    method: 'POST',
+    timeoutMs: VALIDATION_TIMEOUT_MS,
+  });
+
+  return result.ok ? { ok: true, data: normalizeXmlArtifact(result.data ?? {}) } : result;
+}
+
+/** Последний сохранённый артефакт (просмотр и скачивание). */
+export async function getXmlArtifact(documentId: number): Promise<ApiResult<XmlArtifact>> {
+  const result = await getJson<XmlArtifactDto>(`/api/v1/documents/${documentId}/xml`);
+
+  return result.ok ? { ok: true, data: normalizeXmlArtifact(result.data ?? {}) } : result;
+}
+
+/**
+ * Скачивание XML победнее: файл отдают как application/xml, а не JSON.
+ * Сначала пробуем готовый артефакт, затем — поток выгрузки /xml/download.
+ */
+export async function downloadXml(
+  documentId: number,
+  fallbackFileName: string
+): Promise<ApiResult<{ fileName: string; sizeBytes: number }>> {
+  const artifact = await getXmlArtifact(documentId);
+
+  if (artifact.ok && artifact.data.content) {
+    saveFile(artifact.data.fileName || fallbackFileName, artifact.data.content);
+    return {
+      ok: true,
+      data: { fileName: artifact.data.fileName, sizeBytes: artifact.data.sizeBytes },
+    };
+  }
+
+  try {
+    const res = await fetch(`/api/v1/documents/${documentId}/xml/download`, {
+      method: 'GET',
+      credentials: 'include',
+      headers: { Accept: 'application/xml' },
+      signal: AbortSignal.timeout(VALIDATION_TIMEOUT_MS),
+    });
+
+    if (!res.ok) {
+      return await parseErrorResult(res);
+    }
+
+    const content = await res.text();
+    saveFile(fallbackFileName, content);
+    return { ok: true, data: { fileName: fallbackFileName, sizeBytes: content.length } };
+  } catch {
+    return artifact.ok
+      ? artifact
+      : { ok: false, error: 'Выгрузка XML недоступна: сервер не вернул файл' };
+  }
+}
+
+/** Сохранение файла на диск браузером. */
+function saveFile(fileName: string, content: string): void {
+  const blob = new Blob([content], { type: 'application/xml;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+/** HTML-предпросмотр по официальному XSL из комплекта версии схемы. */
+export async function getDocumentPreviewHtml(documentId: number): Promise<ApiResult<string>> {
+  try {
+    const res = await fetch(`/api/v1/documents/${documentId}/preview.html`, {
+      method: 'GET',
+      credentials: 'include',
+      headers: { Accept: 'text/html' },
+      signal: AbortSignal.timeout(VALIDATION_TIMEOUT_MS),
+    });
+
+    if (!res.ok) return await parseErrorResult(res);
+
+    return { ok: true, data: await res.text() };
+  } catch (e) {
+    return networkError(e);
+  }
+}
+
+// -------------------------------------------------------------
+// МАНИФЕСТ ПОЛЕЙ СХЕМЫ
+// -------------------------------------------------------------
+//
+// Форма редактора строится по GET /schema-versions/{code}/form-manifest.
+// Поля каталога (GET .../fields) — та же информация без группировки по разделам;
+// манифест предпочтительнее, потому что отдаёт шапку версии и ETag.
+
+/** Вид виджета поля: от него зависит элемент формы (api-addendum §13.1). */
+export type FieldKindCode =
+  | 'String'
+  | 'Text'
+  | 'Number'
+  | 'Date'
+  | 'Boolean'
+  | 'Reference'
+  | 'Table';
+
+export type FieldRule = {
+  /** Простое условие вида `object.objectKind == 'Linear'` (только `==`). */
+  when: string;
+  required?: boolean;
+  message: string;
+};
+
+
+/** Колонка табличного поля: повторяемый блок (документ, специалист, показатель). */
+export type FormFieldColumn = {
+  key: string;
+  label: string;
+  kind?: FieldKindCode | string;
+  required?: boolean;
+  dictionary?: string | null;
+  hint?: string | null;
+};
+
+export type FormField = {
+  fieldId: string;
+  /** Код по XSD: атрибут или элемент, из которого берётся значение. */
+  code?: string | null;
+  /** Множественное значение: справочник с несколькими вариантами, список строк. */
+  multiple?: boolean;
+  section: string;
+  label: string;
+  kind: FieldKindCode | string;
+  required: boolean;
+  dictionary: string | null;
+  format: string | null;
+  hint: string | null;
+  group: string | null;
+  xmlPath: string | null;
+  sortOrder: number;
+  /** Правила приходят вместе со схемой (api-addendum §13.1); пока могут отсутствовать. */
+  rules?: FieldRule[];
+  /** Состав строки для kind = Table: порядок и подписи колонок задаёт схема. */
+  columns?: FormFieldColumn[];
+  /** Подпись повторяемого блока в макете: «Документ», «Специалист». */
+  itemLabel?: string | null;
+};
+
+/**
+ * Раздел манифеста: заголовок и состав. В макете разделы пронумерованы
+ * (1…7) и показываются справа оглавлением, поэтому порядок и обязательность
+ * приходят с сервера, а не угадываются по коду.
+ */
+export type FormSection = {
+  code: string;
+  title: string;
+  required?: boolean;
+  order?: number;
+  /** Короткая расшифровка под заголовком в оглавлении. */
+  hint?: string | null;
+};
+
+export type FormManifest = {
+  schemaCode: string;
+  version?: string;
+  sections?: FormSection[];
+  fields: FormField[];
+};
+
+/** Манифест формы: при отсутствии эндпоинта собирается из каталога полей. */
+export async function getFormManifest(schemaCode: string): Promise<ApiResult<FormManifest>> {
+  const manifest = await getJson<FormManifest>(
+    `/api/v1/schema-versions/${encodeURIComponent(schemaCode)}/form-manifest`
+  );
+
+  if (manifest.ok) return manifest;
+
+  // 404: манифеста ещё нет — пробуем каталог полей и достраиваем плоский список.
+  const fields = await getSchemaFields(schemaCode);
+  if (!fields.ok) return fields;
+
+  return {
+    ok: true,
+    data: {
+      schemaCode,
+      fields: fields.data.map((field) => ({
+        fieldId: field.fieldId,
+        section: field.section,
+        label: field.label,
+        kind: field.kind,
+        required: field.required,
+        dictionary: field.dictionary,
+        format: null,
+        hint: null,
+        group: null,
+        xmlPath: field.xmlPath,
+        sortOrder: 0,
+      })),
+    },
+  };
+}
+
+// -------------------------------------------------------------
+// СПРАВОЧНИКИ, ФАЙЛЫ ПОЛЕЙ И ПРОЧЕЕ ДЛЯ РЕДАКТОРА
+// -------------------------------------------------------------
+
+/**
+ * Корневой элемент документа — то, чего нет в карточке, но требует макет
+ * («Корневой элемент — пояснительная записка»: шифр и год составления).
+ * Живёт в разделе `root`, поэтому пишется тем же PUT, что и остальные разделы.
+ */
+export const ROOT_SECTION = 'root';
+
+/** Идентификатор раздела в адресе вкладки: /documents/12?tab=sections&section=basis */
+export type SectionAnchor = { section: string; fieldId?: string | null };
+
+// -------------------------------------------------------------
+// ФАЙЛЫ, ПРИКРЕПЛЯЕМЫЕ К ПОЛЯМ (документы-основания, приложения)
+// -------------------------------------------------------------
+
+export type FieldFile = {
+  id: number;
+  fileName: string;
+  sizeBytes: number;
+  contentType: string | null;
+  uploadedAt: string;
+  uploadedBy: string | null;
+};
+
+/** Файлы, прикреплённые к полю раздела (например, «Документы-основания проектирования»). */
+export async function getFieldFiles(
+  documentId: number,
+  section: string,
+  fieldId: string
+): Promise<ApiResult<FieldFile[]>> {
+  return getJson<FieldFile[]>(
+    `/api/v1/documents/${documentId}/files?section=${encodeURIComponent(section)}&fieldId=${encodeURIComponent(fieldId)}`
+  );
+}
+
+export async function uploadFieldFile(
+  documentId: number,
+  section: string,
+  fieldId: string,
+  file: File
+): Promise<ApiResult<FieldFile>> {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('section', section);
+  form.append('fieldId', fieldId);
+
+  return sendMutation<FieldFile>(`/api/v1/documents/${documentId}/files`, {
+    method: 'POST',
+    body: form,
+    timeoutMs: UPLOAD_TIMEOUT_MS,
+  });
+}
+
+export async function deleteFieldFile(documentId: number, fileId: number): Promise<ApiResult<void>> {
+  return sendMutation<void>(`/api/v1/documents/${documentId}/files/${fileId}`, {
+    method: 'DELETE',
+  });
+}
+
+// -------------------------------------------------------------
+// СПРАВОЧНИКИ ДЛЯ ПОЛЕЙ-ССЫЛОК
+// -------------------------------------------------------------
+
+const dictionaryCache = new Map<string, Promise<DictionaryItem[]>>();
+
+/**
+ * Значения справочника: GET /dictionaries/{code} (api-addendum §13.3).
+ * Пока эндпоинта нет — 404 не считается ошибкой: поле остаётся обычным вводом.
+ * Ответ кэшируется на сессию: справочники читаются из манифеста многократно.
+ */
+export function getDictionary(code: string, schemaCode?: string): Promise<DictionaryItem[]> {
+  const key = `${code}::${schemaCode ?? ''}`;
+  const cached = dictionaryCache.get(key);
+  if (cached) return cached;
+
+  const request = getJson<DictionaryItem[]>(
+    `/api/v1/dictionaries/${encodeURIComponent(code)}${schemaCode ? `?schemaCode=${encodeURIComponent(schemaCode)}` : ''}`
+  ).then((result) => (result.ok ? result.data : []));
+
+  dictionaryCache.set(key, request);
+  return request;
+}
+
+/** Сброс кэша справочников: после загрузки новой версии схемы. */
+export function clearDictionaryCache(): void {
+  dictionaryCache.clear();
+}
+
+// -------------------------------------------------------------
+// АДМИНИСТРИРОВАНИЕ: СХЕМЫ И ПОЛЬЗОВАТЕЛИ
+// -------------------------------------------------------------
+//
+// Эндпоинты из api-addendum §18. Пока не реализованы — экраны честно
+// показывают ошибку сервера, без подстановок.
+
+export type SchemaVersionAdminItem = SchemaVersionItem & {
+  publishedAt: string | null;
+  /** ФИО загрузившего: колонка «Загрузил» в макете 14. */
+  uploadedByName?: string | null;
+  effectiveTo?: string | null;
+  registryCode?: string | null;
+  isActive?: boolean;
+  isPublic?: boolean;
+  isRunnable?: boolean;
+  compileMessage?: string | null;
+  documentsCount?: number;
+};
+
+export async function getSchemaVersionsAdmin(): Promise<ApiResult<SchemaVersionAdminItem[]>> {
+  return getJson<SchemaVersionAdminItem[]>('/api/v1/schema-versions');
+}
+
+export type SchemaUploadInput = {
+  file: File;
+  code: string;
+  title: string;
+  effectiveFrom: string;
+  publishedAt?: string;
+  registryCode?: string;
+  isDefault?: boolean;
+  isPublic?: boolean;
+};
+
+/**
+ * Загрузка комплекта схемы: POST /admin/schema-versions (ветка continue).
+ * Тело — multipart: zip с XSD и manifest.json плюс метаданные версии.
+ */
+export async function uploadSchemaVersion(
+  input: SchemaUploadInput
+): Promise<ApiResult<SchemaVersionAdminItem>> {
+  const form = new FormData();
+  form.append('zip', input.file);
+  form.append('code', input.code.trim());
+  form.append('title', input.title.trim());
+  form.append('effectiveFrom', input.effectiveFrom);
+  if (input.publishedAt) form.append('publishedAt', input.publishedAt);
+  if (input.registryCode) form.append('registryCode', input.registryCode);
+  form.append('isActive', 'true');
+  form.append('isDefault', String(input.isDefault ?? false));
+  form.append('isPublic', String(input.isPublic ?? true));
+
+  return sendMutation<SchemaVersionAdminItem>('/api/v1/admin/schema-versions', {
+    method: 'POST',
+    body: form,
+    timeoutMs: UPLOAD_TIMEOUT_MS,
+  });
+}
+
+/** Пересборка комплекта: POST /admin/schema-versions/{code}/compile. */
+export async function compileSchemaVersion(
+  code: string
+): Promise<ApiResult<{ ok: boolean; compileMessage: string | null; compiledAt: string }>> {
+  return sendMutation(`/api/v1/admin/schema-versions/${encodeURIComponent(code)}/compile`, {
+    method: 'POST',
+    timeoutMs: UPLOAD_TIMEOUT_MS,
+  });
+}
+
+/** Удаление версии: 409, если по ней есть документы. */
+export async function deleteSchemaVersion(code: string): Promise<ApiResult<void>> {
+  return sendMutation<void>(`/api/v1/admin/schema-versions/${encodeURIComponent(code)}`, {
+    method: 'DELETE',
+  });
+}
+
+export type AdminUserItem = {
+  id: number;
+  fullName: string;
+  email: string;
+  organizationId: number | null;
+  organizationName: string | null;
+  role: string | null;
+  isActive: boolean;
+};
+
+export async function getAdminUsers(params?: {
+  q?: string;
+  orgId?: number;
+  isActive?: boolean;
+}): Promise<ApiResult<AdminUserItem[]>> {
+  const query = new URLSearchParams();
+  if (params?.q?.trim()) query.set('q', params.q.trim());
+  if (params?.orgId !== undefined) query.set('orgId', String(params.orgId));
+  if (params?.isActive !== undefined) query.set('isActive', String(params.isActive));
+
+  const qs = query.toString();
+  return getJson<AdminUserItem[]>(`/api/v1/admin/users${qs ? `?${qs}` : ''}`);
+}
+
+/** Блокировка и разблокировка: PATCH /admin/users/{id} { isActive }. */
+export async function setUserActive(
+  userId: number,
+  isActive: boolean
+): Promise<ApiResult<AdminUserItem>> {
+  return sendMutation<AdminUserItem>(`/api/v1/admin/users/${userId}`, {
+    method: 'PATCH',
+    jsonBody: { isActive },
+  });
+}
+
+export type AdminOrganizationItem = {
+  id: number;
+  name: string;
+  adminName: string | null;
+  membersCount: number;
+  projectsCount: number;
+  documentsCount: number;
+  isActive: boolean;
+};
+
+export async function getAdminOrganizations(): Promise<ApiResult<AdminOrganizationItem[]>> {
+  return getJson<AdminOrganizationItem[]>('/api/v1/admin/organizations');
+}
+
+/**
+ * Все документы для админки (макет 16): те же строки, что в списке документов,
+ * но без ограничения организацией и с фильтром по организации.
+ * Эндпоинт — §18 api-addendum; пока не реализован, экран показывает ошибку сервера.
+ */
+export async function getAdminDocuments(params?: {
+  q?: string;
+  orgId?: number;
+  authorId?: number;
+  status?: DocumentStatusCode;
+  schemaCode?: string;
+  sort?: string;
+}): Promise<ApiResult<Paged<DocumentItem>>> {
+  const query = new URLSearchParams();
+
+  if (params?.q?.trim()) query.set('q', params.q.trim());
+  if (params?.orgId !== undefined) query.set('orgId', String(params.orgId));
+  if (params?.authorId !== undefined) query.set('authorId', String(params.authorId));
+  if (params?.status) query.set('status', params.status);
+  if (params?.schemaCode) query.set('schemaCode', params.schemaCode);
+  if (params?.sort) query.set('sort', params.sort);
+
+  const qs = query.toString();
+  return getJson<Paged<DocumentItem>>(`/api/v1/admin/documents${qs ? `?${qs}` : ''}`);
+}
+
+/** Изменение схемы версии: доступность и даты (макет 14, «Изменить»). */
+export type SchemaVersionPatch = {
+  title?: string;
+  publishedAt?: string | null;
+  effectiveFrom?: string;
+  isActive?: boolean;
+  isPublic?: boolean;
+  isDefault?: boolean;
+};
+
+export async function updateSchemaVersion(
+  code: string,
+  patch: SchemaVersionPatch
+): Promise<ApiResult<SchemaVersionAdminItem>> {
+  return sendMutation<SchemaVersionAdminItem>(
+    `/api/v1/admin/schema-versions/${encodeURIComponent(code)}`,
+    { method: 'PATCH', jsonBody: patch }
+  );
 }

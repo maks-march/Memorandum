@@ -11,6 +11,21 @@ import styles from './DashboardLayout.module.css';
  * - Профиль пользователя в подвале
  * - Адаптивная поддержка всех экранов (десктоп, планшет, мобильные)
  */
+/** Подпись роли в подвале сайдбара: «Администратор» / «Редактор» / «Наблюдатель». */
+function roleLabel(user: UserProfile): string {
+  if (user.isServiceAdmin) return 'Администратор';
+  switch (user.role) {
+    case 'OrgAdmin':
+      return 'Администратор';
+    case 'Viewer':
+      return 'Наблюдатель';
+    case 'Editor':
+      return 'Редактор';
+    default:
+      return 'Пользователь';
+  }
+}
+
 export const DashboardLayout: React.FC = () => {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
@@ -20,6 +35,8 @@ export const DashboardLayout: React.FC = () => {
   const isDocumentsRoute =
     pathname.startsWith('/documents') || /^\/projects\/[^/]+\/documents/.test(pathname);
   const isProjectsRoute = pathname.startsWith('/projects') && !isDocumentsRoute;
+  // «Администрирование» остаётся активным и в подразделах /admin/schemas, /admin/users.
+  const isAdminRoute = pathname.startsWith('/admin');
 
   useEffect(() => {
     let isMounted = true;
@@ -251,8 +268,8 @@ export const DashboardLayout: React.FC = () => {
 
           <NavLink
             to="/admin"
-            className={({ isActive }) =>
-              `${styles.navItem} ${isActive ? styles.navItemActive : ''}`
+            className={() =>
+              `${styles.navItem} ${isAdminRoute ? styles.navItemActive : ''}`
             }
             onClick={() => setIsMobileNavOpen(false)}
           >
@@ -260,9 +277,11 @@ export const DashboardLayout: React.FC = () => {
           </NavLink>
         </nav>
 
-        {/* Подвал сайдбара: ФИО пользователя и кнопка «Выйти» в одну строку */}
+        {/* Подвал сайдбара: «И. Петров - Администратор», как в макете */}
         <div className={styles.sidebarFooter}>
-          <span className={styles.userName}>{user ? user.fullName : 'Пользователь'}</span>
+          <span className={styles.userName} title={user?.email ?? undefined}>
+            {user ? `${user.fullName} - ${roleLabel(user)}` : 'Пользователь'}
+          </span>
           <button type="button" onClick={handleLogout} className={styles.logoutButton}>
             Выйти
           </button>

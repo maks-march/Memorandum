@@ -9,6 +9,8 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   getCurrentUser,
   getOrganization,
+  removeOrganizationMember,
+  requestInviteCode,
   getOrganizationMembers,
   ORGANIZATION_ROLE_LABELS,
   updateOrganization,
@@ -21,6 +23,7 @@ import {
 } from '@/api';
 import {
   Button,
+  ConfirmDialog,
   EmptyState,
   ErrorAlert,
   Field,
@@ -69,6 +72,10 @@ export const OrganizationPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<Date | null>(null);
   const [busyUserId, setBusyUserId] = useState<number | null>(null);
+  const [pendingRemove, setPendingRemove] = useState<OrganizationMember | null>(null);
+  const [inviteCode, setInviteCode] = useState<string | null>(null);
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteCopied, setInviteCopied] = useState(false);
 
   const isOrgAdmin = user?.role === 'OrgAdmin' || user?.isServiceAdmin === true;
 
@@ -166,6 +173,52 @@ export const OrganizationPage: React.FC = () => {
     );
   };
 
+  /** Исключение сотрудника: подтверждение → DELETE → перечитывание списка. */
+  const handleRemoveMember = async () => {
+    if (!pendingRemove) return;
+
+    setMemberFailure(null);
+    setBusyUserId(pendingRemove.userId);
+    const result = await removeOrganizationMember(pendingRemove.userId);
+    setBusyUserId(null);
+    setPendingRemove(null);
+
+    if (!result.ok) {
+      setMemberFailure(toFailure(result));
+      return;
+    }
+
+    setMembers((prev) => prev.filter((item) => item.userId !== pendingRemove.userId));
+  };
+
+  /** Код приглашения организации: показывается один раз, хранится только хеш. */
+  const handleGenerateInvite = async () => {
+    setInviteBusy(true);
+    setMemberFailure(null);
+    setInviteCopied(false);
+
+    const result = await requestInviteCode('Editor');
+    setInviteBusy(false);
+
+    if (!result.ok) {
+      setMemberFailure(toFailure(result));
+      return;
+    }
+
+    setInviteCode(result.data.code);
+  };
+
+  const handleCopyInvite = async () => {
+    if (!inviteCode) return;
+
+    try {
+      await navigator.clipboard.writeText(inviteCode);
+      setInviteCopied(true);
+    } catch {
+      setMemberFailure({ message: 'Браузер не дал доступ к буферу обмена', action: 'none' });
+    }
+  };
+
   if (loading) {
     return (
       <div className={styles.container}>
@@ -190,7 +243,8 @@ export const OrganizationPage: React.FC = () => {
 
   return (
     <div className={styles.container}>
-      <h1 className={styles.title}>Организация</h1>
+      <p className={styles.breadcrumb}>Организация — {organization.name}</p>
+      <h1 className={styles.title}>Сотрудники</h1>
 
       {savedAt && <SuccessAlert message={`Реквизиты сохранены в ${formatSavedAt(savedAt)}`} />}
       {failure && <ErrorAlert message={failure.message} />}
@@ -352,79 +406,124 @@ export const OrganizationPage: React.FC = () => {
             <thead>
               <tr>
                 <th scope="col">Сотрудник</th>
-                <th scope="col">Email</th>
+                <th scope="col">Почта</th>
                 <th scope="col">Роль</th>
-                <th scope="col">Должность</th>
-                <th scope="col">Статус</th>
+                <th scope="col">
+                  <span className={ui.visuallyHidden}>Действие</span>
+                </th>
               </tr>
             </thead>
             <tbody>
-              {members.map((member) => (
-                <tr key={member.userId}>
-                  <td>
-                    <span className={styles.memberName}>{member.fullName}</span>
-                  </td>
-                  <td>
-                    <span className={styles.memberMuted}>{member.email}</span>
-                  </td>
-                  <td>
-                    {readOnly ? (
-                      <span className={styles.memberMuted}>
-                        {ORGANIZATION_ROLE_LABELS[member.role as OrganizationRole] ?? member.role}
-                      </span>
-                    ) : (
-                      <select
-                        className={ui.select}
-                        value={member.role}
-                        disabled={busyUserId === member.userId}
-                        aria-label={`Роль сотрудника ${member.fullName}`}
-                        onChange={(event) =>
-                          void handleMemberPatch(member, {
-                            role: event.target.value as OrganizationRole,
-                          })
-                        }
-                      >
-                        {ASSIGNABLE_ROLES.map((role) => (
-                          <option key={role} value={role}>
-                            {ORGANIZATION_ROLE_LABELS[role]}
-                          </option>
-                        ))}
-                        {!ASSIGNABLE_ROLES.includes(member.role as OrganizationRole) && (
-                          <option value={member.role}>{member.role}</option>
-                        )}
-                      </select>
-                    )}
-                  </td>
-                  <td>
-                    {readOnly ? (
-                      <span className={styles.memberMuted}>{member.position || '—'}</span>
-                    ) : (
-                      <input
-                        className={ui.input}
-                        type="text"
-                        defaultValue={member.position ?? ''}
-                        disabled={busyUserId === member.userId}
-                        aria-label={`Должность сотрудника ${member.fullName}`}
-                        onBlur={(event) => {
-                          const next = event.target.value.trim();
-                          if (next !== (member.position ?? '')) {
-                            void handleMemberPatch(member, { position: next || null });
+              {members.map((member) => {
+                const isMe = member.userId === user?.id;
+                const busy = busyUserId === member.userId;
+
+                return (
+                  <tr key={member.userId}>
+                    <td>
+                      <span className={styles.memberName}>{member.fullName}</span>
+                    </td>
+                    <td>
+                      <span className={styles.memberMuted}>{member.email}</span>
+                    </td>
+                    <td>
+                      {readOnly ? (
+                        <span className={styles.memberMuted}>
+                          {ORGANIZATION_ROLE_LABELS[member.role as OrganizationRole] ?? member.role}
+                        </span>
+                      ) : (
+                        <select
+                          className={styles.roleSelect}
+                          value={member.role}
+                          disabled={busy || isMe}
+                          aria-label={`Роль сотрудника ${member.fullName}`}
+                          onChange={(event) =>
+                            void handleMemberPatch(member, {
+                              role: event.target.value as OrganizationRole,
+                            })
                           }
-                        }}
-                      />
-                    )}
-                  </td>
-                  <td>
-                    <span className={styles.memberMuted}>
-                      {member.isActive ? 'активен' : 'отключён'}
-                    </span>
-                  </td>
-                </tr>
-              ))}
+                        >
+                          {ASSIGNABLE_ROLES.map((role) => (
+                            <option key={role} value={role}>
+                              {ORGANIZATION_ROLE_LABELS[role]}
+                            </option>
+                          ))}
+                          {!ASSIGNABLE_ROLES.includes(member.role as OrganizationRole) && (
+                            <option value={member.role}>{member.role}</option>
+                          )}
+                        </select>
+                      )}
+                    </td>
+                    <td className={styles.memberActions}>
+                      {isMe ? (
+                        <span className={styles.meBadge}>Это Вы</span>
+                      ) : readOnly ? (
+                        <span className={styles.memberMuted}>
+                          {member.isActive ? '' : 'отключён'}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className={styles.removeButton}
+                          disabled={busy}
+                          onClick={() => setPendingRemove(member)}
+                        >
+                          Исключить
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
       </div>
+
+      {/* Приглашение сотрудника: код организации из макета 2 */}
+      <div className={styles.inviteCard}>
+        <h2 className={styles.inviteTitle}>Приглашение сотрудника</h2>
+
+        {inviteCode ? (
+          <div className={styles.inviteRow}>
+            <span className={styles.inviteLabel}>Код Вашей организации:</span>
+            <code className={styles.inviteCode}>{inviteCode}</code>
+          </div>
+        ) : (
+          <p className={styles.inviteHint}>
+            Код действует до первого использования: сотрудник вводит его при регистрации и
+            попадает в вашу организацию.
+          </p>
+        )}
+
+        <div className={styles.inviteActions}>
+          <Button
+            variant="secondary"
+            onClick={() => void handleGenerateInvite()}
+            disabled={inviteBusy || readOnly}
+          >
+            {inviteBusy ? 'Создаём…' : inviteCode ? 'Сгенерировать новый код' : 'Сгенерировать код'}
+          </Button>
+          <Button variant="primary" onClick={() => void handleCopyInvite()} disabled={!inviteCode}>
+            {inviteCopied ? 'Скопировано' : 'Скопировать'}
+          </Button>
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={pendingRemove !== null}
+        title="Исключить сотрудника?"
+        text={
+          pendingRemove
+            ? `${pendingRemove.fullName} потеряет доступ к организации. Документы, которые он вёл, останутся на месте.`
+            : ''
+        }
+        confirmLabel="Исключить"
+        variant="danger"
+        busy={busyUserId !== null}
+        onConfirm={() => void handleRemoveMember()}
+        onCancel={() => setPendingRemove(null)}
+      />
     </div>
   );
 };

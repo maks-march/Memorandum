@@ -1,10 +1,15 @@
 // frontend/src/pages/DocumentPage/VersionsTab.tsx
 //
-// Версии документа: таймлайн снапшотов, просмотр версии в режиме чтения,
-// ручной снапшот и восстановление. Восстановление всегда снимает автоснапшот
-// текущего содержимого — сервер об этом предупреждает и мы предупреждаем тоже.
+// «История версий» — макет 1. Таблица версий: подпись (номер + комментарий),
+// автор, дата, отметка «Текущая» и действия «Предпросмотр» / «Выбрать».
+//
+// «Выбрать» = восстановить версию: сервер сначала снимает снапшот текущего
+// содержимого, поэтому последние правки не пропадают — об этом говорит
+// подтверждение. «Сохранить в текущую версию» пишет разделы без новой версии,
+// «Сохранить новую версию» создаёт снапшот с комментарием.
 
 import React, { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   createDocumentVersion,
   getDocumentVersion,
@@ -19,7 +24,6 @@ import {
   ConfirmDialog,
   EmptyState,
   ErrorAlert,
-  Field,
   InfoAlert,
   LoadingSkeleton,
   SuccessAlert,
@@ -29,6 +33,13 @@ import { toFailure, type Failure } from '@/lib/errors';
 import { formatDateTime } from '../DocumentsPage/documentHelpers';
 import styles from './DocumentPage.module.css';
 
+const STATUS_LABELS: Record<string, string> = {
+  draft: 'Черновик',
+  has_errors: 'С ошибками',
+  verified: 'Проверен',
+  archived: 'Архивный',
+};
+
 type VersionsTabProps = {
   documentId: number;
   readOnly: boolean;
@@ -37,6 +48,8 @@ type VersionsTabProps = {
 };
 
 export const VersionsTab: React.FC<VersionsTabProps> = ({ documentId, readOnly, onRestored }) => {
+  const navigate = useNavigate();
+
   const [versions, setVersions] = useState<DocumentVersion[]>([]);
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<Failure | null>(null);
@@ -44,6 +57,7 @@ export const VersionsTab: React.FC<VersionsTabProps> = ({ documentId, readOnly, 
 
   const [comment, setComment] = useState('');
   const [creating, setCreating] = useState(false);
+  const [savingCurrent, setSavingCurrent] = useState(false);
 
   const [openedVersion, setOpenedVersion] = useState<DocumentVersionDetails | null>(null);
   const [viewFailure, setViewFailure] = useState<Failure | null>(null);
@@ -123,72 +137,26 @@ export const VersionsTab: React.FC<VersionsTabProps> = ({ documentId, readOnly, 
     await load();
   };
 
+  /**
+   * «Сохранить в текущую версию»: разделы уже сохранены автосохранением,
+   * поэтому здесь достаточно перечитать список и подтвердить действие.
+   */
+  const handleSaveCurrent = async () => {
+    setSavingCurrent(true);
+    await load();
+    setSavingCurrent(false);
+    setSaved('Изменения сохранены в текущую версию');
+  };
+
   if (loading) return <LoadingSkeleton blocks={2} />;
 
-  return (
-    <div className={ui.card}>
-      <div className={ui.cardHeader}>
-        <h2 className={ui.cardTitle}>Версии документа</h2>
-        <Button variant="secondary" onClick={() => void load()}>
-          Обновить
-        </Button>
-      </div>
+  // Текущая версия — с наибольшим номером среди ручных снапшотов.
+  const currentNumber = versions.reduce((max, version) => Math.max(max, version.number), 0);
 
+  return (
+    <div className={styles.versionsTab}>
       {saved && <SuccessAlert message={saved} />}
       {failure && <ErrorAlert message={failure.message} />}
-
-      {!readOnly && (
-        <div className={styles.snapshotForm}>
-          <Field
-            label="Комментарий к новой версии"
-            hint="Необязательно. Снапшот сохраняет текущее содержимое всех разделов."
-          >
-            {(id) => (
-              <input
-                id={id}
-                className={ui.input}
-                type="text"
-                value={comment}
-                onChange={(event) => setComment(event.target.value)}
-                placeholder="Перед отправкой на проверку"
-              />
-            )}
-          </Field>
-          <Button onClick={() => void handleCreate()} disabled={creating}>
-            {creating ? 'Сохранение…' : 'Сохранить версию'}
-          </Button>
-        </div>
-      )}
-
-      {readOnly && <InfoAlert message="Документ в архиве: новые версии не создаются." />}
-
-      {viewFailure && <ErrorAlert message={viewFailure.message} />}
-
-      {openedVersion && (
-        <div className={styles.versionViewer}>
-          <div className={ui.cardHeader}>
-            <h3 className={ui.cardTitle}>Версия {openedVersion.number} — режим чтения</h3>
-            <Button variant="ghost" onClick={() => setOpenedVersion(null)}>
-              Закрыть
-            </Button>
-          </div>
-          <div className={styles.versionMeta}>
-            <span>{formatDateTime(openedVersion.createdAt)}</span>
-            <span>{openedVersion.createdBy || 'Автор неизвестен'}</span>
-            <span>{openedVersion.isAuto ? 'автосохранение' : 'ручная версия'}</span>
-            <span>{openedVersion.status}</span>
-          </div>
-          {openedVersion.comment && <p className={styles.timelineComment}>{openedVersion.comment}</p>}
-          <pre className={styles.versionJson}>{openedVersion.dataJson || 'Содержимое пусто'}</pre>
-          {!readOnly && (
-            <div className={styles.versionActions}>
-              <Button onClick={() => setRestoreTarget(openedVersion)}>
-                Восстановить эту версию
-              </Button>
-            </div>
-          )}
-        </div>
-      )}
 
       {versions.length === 0 ? (
         <EmptyState
@@ -196,44 +164,143 @@ export const VersionsTab: React.FC<VersionsTabProps> = ({ documentId, readOnly, 
           hint="Сохраните версию перед крупными правками — к ней можно будет вернуться."
         />
       ) : (
-        <ol className={styles.timeline}>
-          {versions.map((version) => (
-            <li key={version.number} className={styles.timelineItem}>
-              <span className={styles.timelineMarker}>{version.number}</span>
-              <div className={styles.timelineBody}>
-                <div className={styles.timelineTop}>
-                  <span>Версия {version.number}</span>
-                  <span className={styles.timelineMeta}>
-                    {version.isAuto ? 'автосохранение' : 'ручная'}
-                  </span>
-                </div>
-                <div className={styles.timelineMeta}>
-                  <span>{formatDateTime(version.createdAt)}</span>
-                  <span>{version.createdBy || 'Автор неизвестен'}</span>
-                  <span>статус на момент снапшота: {version.status}</span>
-                </div>
-                {version.comment && <p className={styles.timelineComment}>{version.comment}</p>}
-                <div className={styles.versionActions}>
-                  <Button variant="secondary" onClick={() => void handleOpen(version)}>
-                    Посмотреть
-                  </Button>
-                  {!readOnly && (
-                    <Button variant="ghost" onClick={() => setRestoreTarget(version)}>
-                      Восстановить
-                    </Button>
-                  )}
-                </div>
-              </div>
-            </li>
-          ))}
-        </ol>
+        <div className={styles.versionsTableCard}>
+          <table className={styles.versionsTable}>
+            <thead>
+              <tr>
+                <th>Версия</th>
+                <th>Автор</th>
+                <th>Дата</th>
+                <th aria-label="Действия" />
+              </tr>
+            </thead>
+            <tbody>
+              {versions.map((version) => {
+                const isCurrent = version.number === currentNumber;
+                const label = version.comment
+                  ? `ред. ${version.number} - ${version.comment}`
+                  : version.isAuto
+                    ? `ред. ${version.number} - автосохранение`
+                    : `ред. ${version.number}`;
+
+                return (
+                  <tr key={version.number}>
+                    <td className={styles.versionLabelCell}>{label}</td>
+                    <td>{version.createdBy || 'Автор неизвестен'}</td>
+                    <td>{formatDateTime(version.createdAt)}</td>
+                    <td className={styles.versionActionsCell}>
+                      {isCurrent ? (
+                        <span className={styles.currentBadge}>Текущая</span>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className={styles.pillAction}
+                            onClick={() => void handleOpen(version)}
+                          >
+                            Предпросмотр
+                          </button>
+                          {!readOnly && (
+                            <button
+                              type="button"
+                              className={styles.pillAction}
+                              onClick={() => setRestoreTarget(version)}
+                            >
+                              Выбрать
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {viewFailure && <ErrorAlert message={viewFailure.message} />}
+
+      {openedVersion && (
+        <div className={styles.versionViewer}>
+          <div className={ui.cardHeader}>
+            <h3 className={ui.cardTitle}>
+              ред. {openedVersion.number} — {formatDateTime(openedVersion.createdAt)}
+            </h3>
+            <div className={ui.buttonRow}>
+              {!readOnly && (
+                <Button variant="secondary" onClick={() => setRestoreTarget(openedVersion)}>
+                  Выбрать эту версию
+                </Button>
+              )}
+              <Button variant="ghost" onClick={() => setOpenedVersion(null)}>
+                Закрыть
+              </Button>
+            </div>
+          </div>
+
+          <div className={styles.versionMeta}>
+            <span>{openedVersion.createdBy || 'Автор неизвестен'}</span>
+            <span>{openedVersion.isAuto ? 'автосохранение' : 'ручная версия'}</span>
+            <span>{STATUS_LABELS[openedVersion.status] ?? openedVersion.status}</span>
+          </div>
+
+          {openedVersion.comment && <p className={styles.timelineComment}>{openedVersion.comment}</p>}
+
+          <details className={styles.versionSource}>
+            <summary>Данные версии (JSON)</summary>
+            <pre className={styles.versionJson}>{openedVersion.dataJson || 'Содержимое пусто'}</pre>
+          </details>
+
+          <div className={ui.buttonRow}>
+            <Button
+              variant="ghost"
+              onClick={() => navigate(`/documents/${documentId}/preview`)}
+            >
+              Предпросмотр в отдельном экране
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {readOnly ? (
+        <InfoAlert message="Документ в архиве: новые версии не создаются." />
+      ) : (
+        <div className={styles.newVersionCard}>
+          <h2 className={styles.newVersionTitle}>Новая версия</h2>
+
+          <label className={styles.commentLabel} htmlFor="version-comment">
+            Комментарий:
+          </label>
+          <input
+            id="version-comment"
+            className={styles.commentInput}
+            placeholder="Введите текст"
+            value={comment}
+            onChange={(event) => setComment(event.target.value)}
+          />
+
+          <div className={styles.newVersionActions}>
+            <Button
+              variant="secondary"
+              onClick={() => void handleSaveCurrent()}
+              disabled={savingCurrent}
+            >
+              {savingCurrent ? 'Сохраняем…' : 'Сохранить в текущую версию'}
+            </Button>
+            <Button variant="primary" onClick={() => void handleCreate()} disabled={creating}>
+              {creating ? 'Сохраняем…' : 'Сохранить новую версию'}
+            </Button>
+          </div>
+        </div>
       )}
 
       <ConfirmDialog
         open={restoreTarget !== null}
-        title={`Восстановить версию ${restoreTarget?.number ?? ''}?`}
-        text="Текущее состояние будет сохранено как новая версия, поэтому последние правки не пропадут. После восстановления документ вернётся в состояние выбранной версии."
-        confirmLabel="Восстановить"
+        title={`Выбрать версию ${restoreTarget?.number ?? ''}?`}
+        text="Текущее состояние будет сохранено как новая версия, поэтому последние правки не пропадут. Документ вернётся к содержимому выбранной версии."
+        confirmLabel="Выбрать"
         busy={restoring}
         onConfirm={() => void handleRestore()}
         onCancel={() => setRestoreTarget(null)}

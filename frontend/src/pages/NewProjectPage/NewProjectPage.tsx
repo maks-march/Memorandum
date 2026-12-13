@@ -167,7 +167,7 @@ export const NewProjectPage: React.FC = () => {
           {/* 4. Адрес (местоположение) * */}
           <div className={styles.field}>
             <label className={styles.label} htmlFor="address">
-              Адрес (местоположение)<span className={styles.asterisk}>*</span>
+              Адрес или местоположение
             </label>
             <input
               id="address"
@@ -179,7 +179,7 @@ export const NewProjectPage: React.FC = () => {
             />
           </div>
 
-          {/* 5. Ряд из двух колонок: Вид работ* и Дата создания* */}
+          {/* 5. Ряд из двух колонок: Вид работ* и Тип объекта* (макет 8) */}
           <div className={styles.row}>
             <div className={styles.field}>
               <label className={styles.label} htmlFor="workType">

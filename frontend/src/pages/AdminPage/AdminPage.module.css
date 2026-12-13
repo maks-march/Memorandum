@@ -129,3 +129,336 @@
   border: none;
   cursor: pointer;
 }
+
+/* ============================================================
+   Макеты 14–18: вкладки администрирования и общие таблицы
+   ============================================================ */
+
+.headerRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+  margin-bottom: 22px;
+}
+
+/* Переключатель разделов */
+.tabBar {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  margin-left: auto;
+  border-radius: 12px;
+  background: #F0F0F2;
+}
+
+.tab {
+  padding: 9px 18px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+
+.tab:hover {
+  color: var(--color-primary);
+}
+
+.tab:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.tabActive {
+  background: #FFFFFF;
+  font-weight: 500;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+/* Фильтры над таблицей */
+.filters {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.searchInput {
+  flex: 1 1 240px;
+  max-width: 420px;
+  height: 42px;
+  padding: 0 16px;
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--color-text-primary);
+  background: #FFFFFF;
+  border: 1px solid #D2D2D7;
+  border-radius: 10px;
+}
+
+.searchInput::placeholder {
+  color: #8E8E93;
+}
+
+.searchInput:focus {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.14);
+}
+
+.filterSelect {
+  height: 42px;
+  padding: 0 34px 0 16px;
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--color-text-primary);
+  background: #FFFFFF;
+  border: 1px solid #D2D2D7;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.sortRow {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.sortLabel {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+/* Таблица в карточке */
+.tableCard {
+  background: #FFFFFF;
+  border: 1px solid #E5E5EA;
+  border-radius: 12px;
+  overflow: visible;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  text-align: left;
+}
+
+.table th {
+  padding: 14px 20px;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.table td {
+  padding: 16px 20px;
+  border-top: 1px solid #F0F0F3;
+  vertical-align: middle;
+}
+
+.table tbody tr:hover {
+  background: #FAFAFB;
+}
+
+.nameCell {
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.actionsCell {
+  position: relative;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.statusActive {
+  color: var(--color-status-success);
+}
+
+.statusBlocked {
+  color: var(--color-status-error);
+}
+
+.rowMuted td {
+  color: var(--color-text-secondary);
+}
+
+.meBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: #ECECEE;
+  font-size: 13px;
+}
+
+/* Пилюли-действия в строках */
+.pillAction,
+.pillLink {
+  display: inline-flex;
+  align-items: center;
+  padding: 9px 18px;
+  margin-left: 8px;
+  border: none;
+  border-radius: 999px;
+  background: var(--color-primary-light, #EAF3FF);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--color-primary);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.pillAction:hover:not(:disabled),
+.pillLink:hover {
+  background: #DCEBFF;
+}
+
+.pillAction:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.pillDanger {
+  background: #FFECEC;
+  color: #D0021B;
+}
+
+.pillDanger:hover:not(:disabled) {
+  background: #FFDCDC;
+}
+
+.addButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: auto;
+  padding: 11px 24px;
+  border-radius: 999px;
+  background: var(--color-primary);
+  font-size: 14px;
+  font-weight: 500;
+  color: #FFFFFF;
+  text-decoration: none;
+}
+
+.addButton:hover {
+  background: var(--color-primary-hover);
+}
+
+.addButtonDisabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+/* Меню строки */
+.moreButton {
+  width: 34px;
+  height: 30px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #B0B0B5;
+  cursor: pointer;
+}
+
+.moreButton:hover:not(:disabled) {
+  background: #F5F5F7;
+  color: var(--color-text-secondary);
+}
+
+.rowMenu {
+  position: absolute;
+  right: 20px;
+  top: 48px;
+  z-index: 20;
+  min-width: 200px;
+  padding: 8px;
+  background: #FFFFFF;
+  border: 1px solid #E5E5EA;
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.1);
+}
+
+.rowMenuItem {
+  display: block;
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  font-family: inherit;
+  font-size: 13.5px;
+  text-align: left;
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+
+.rowMenuItem:hover {
+  background: #F5F5F7;
+}
+
+.rowMenuItemArchive {
+  color: #B08A1E;
+}
+
+.rowMenuItemDanger {
+  color: var(--color-status-error);
+}
+
+/* Правка версии схемы */
+.editGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.switchRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.switchLabel {
+  font-size: 14px;
+  color: var(--color-text-primary);
+}
+
+.segmented {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: #F0F0F2;
+}
+
+.segment,
+.segmentActive {
+  padding: 8px 16px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  font-family: inherit;
+  font-size: 13.5px;
+  cursor: pointer;
+  color: var(--color-text-primary);
+}
+
+.segmentActive {
+  background: #FFFFFF;
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}

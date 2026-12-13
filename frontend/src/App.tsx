@@ -12,9 +12,11 @@ import { NewProjectPage } from '@/pages/NewProjectPage/NewProjectPage';
 import { DocumentsPage } from '@/pages/DocumentsPage/DocumentsPage';
 import { NewDocumentPage } from '@/pages/NewDocumentPage/NewDocumentPage';
 import { DocumentPage } from '@/pages/DocumentPage/DocumentPage';
+import { PreviewPage } from '@/pages/PreviewPage/PreviewPage';
 import { ImportDocumentPage } from '@/pages/ImportDocumentPage/ImportDocumentPage';
 import { OrganizationPage } from '@/pages/OrganizationPage/OrganizationPage';
 import { AdminPage } from '@/pages/AdminPage/AdminPage';
+import { AdminSchemasPage } from '@/pages/AdminSchemasPage/AdminSchemasPage';
 
 export default function App() {
   return (
@@ -39,11 +41,17 @@ export default function App() {
           <Route path="/projects/new" element={<NewProjectPage />} />
           <Route path="/documents" element={<DocumentsPage />} />
           <Route path="/documents/:id" element={<DocumentPage />} />
+          {/* Предпросмотр — отдельный экран: отчёт открывается без обвязки карточки */}
+          <Route path="/documents/:id/preview" element={<PreviewPage />} />
           <Route path="/projects/:projectId/documents" element={<DocumentsPage />} />
           <Route path="/projects/:projectId/documents/new" element={<NewDocumentPage />} />
           <Route path="/projects/:projectId/documents/import" element={<ImportDocumentPage />} />
           <Route path="/organization" element={<OrganizationPage />} />
           <Route path="/admin" element={<AdminPage />} />
+          <Route path="/admin/schemas" element={<AdminSchemasPage />} />
+          <Route path="/admin/schemas/new" element={<AdminSchemasPage />} />
+          {/* Прямые адреса разделов админки: вкладка открывается через ?tab= */}
+          <Route path="/admin/users" element={<Navigate to="/admin?tab=users" replace />} />
         </Route>
 
         {/* Фоллбек для любых других путей */}

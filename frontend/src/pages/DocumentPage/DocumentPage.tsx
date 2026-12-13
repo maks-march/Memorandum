@@ -1,25 +1,31 @@
 // frontend/src/pages/DocumentPage/DocumentPage.tsx
 //
 // Карточка документа (/documents/:id): всё одной загрузкой GET /documents/{id}.
-// Вкладки: «Разделы», «Участники», «Версии», «Проверка», «XML» (выключена,
-// пока canDownloadXml = false). Редактирование сведений — срез 2,
-// версии — срез 4, участники — срез 3.
+// Вкладки: «Сведения», «Разделы», «Участники», «Версии», «Проверка», «XML».
+//
+// Три правила экрана:
+// 1. Разделы заполняются формой по манифесту схемы (EditorTab), а не JSON-ом.
+// 2. Результат проверки живёт здесь: он подсвечивает поля и открывает XML.
+// 3. Вкладка «XML» выключена, пока документ не проверен без ошибок, — и это
+//    состояние приходит с сервера (canDownloadXml), а не считается на клиенте.
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import clsx from 'clsx';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
+  getDocumentDetails,
+  validateDocument,
   OBJECT_KIND_LABELS,
   WORK_TYPE_LABELS,
   archiveDocument,
   deleteDocument,
-  getDocumentDetails,
   unarchiveDocument,
   DOCUMENT_STATUS_LABELS,
   PARTICIPANT_KIND_LABELS,
   type DocumentDetails,
-  type DocumentSection,
   type DocumentParticipant,
+  type ValidationResult,
+  type XmlArtifact,
 } from '@/api';
 import {
   Button,
@@ -37,7 +43,8 @@ import { ObjectEditForm } from './ObjectEditForm';
 import { ParticipantsTab } from './ParticipantsTab';
 import { VersionsTab } from './VersionsTab';
 import { ChecksTab } from './ChecksTab';
-import { SectionPanel } from './SectionPanel';
+import { EditorTab } from './EditorTab';
+import { XmlTab } from './XmlTab';
 import styles from './DocumentPage.module.css';
 
 type TabCode = 'details' | 'sections' | 'participants' | 'versions' | 'checks' | 'xml';
@@ -51,6 +58,12 @@ const TABS: { code: TabCode; label: string }[] = [
   { code: 'xml', label: 'XML' },
 ];
 
+/** Вкладка из адреса: ссылки на проверку и XML приходят с других экранов. */
+function initialTab(): TabCode {
+  const requested = new URLSearchParams(window.location.search).get('tab');
+  return TABS.some((item) => item.code === requested) ? (requested as TabCode) : 'details';
+}
+
 export const DocumentPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -62,8 +75,15 @@ export const DocumentPage: React.FC = () => {
   const [actionFailure, setActionFailure] = useState<Failure | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const [tab, setTab] = useState<TabCode>('details');
-  const [openSection, setOpenSection] = useState<DocumentSection | null>(null);
+  // Вкладку можно открыть ссылкой: /documents/12?tab=checks
+  const [tab, setTab] = useState<TabCode>(() => initialTab());
+  const [validation, setValidation] = useState<ValidationResult | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [checkFailure, setCheckFailure] = useState<Failure | null>(null);
+  const [focus, setFocus] = useState<{ section: string | null; fieldId: string | null }>({
+    section: null,
+    fieldId: null,
+  });
 
   const [busy, setBusy] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
@@ -113,18 +133,63 @@ export const DocumentPage: React.FC = () => {
     setDetails((prev) => (prev ? { ...prev, participants } : prev));
   };
 
-  const applySection = (section: DocumentSection) => {
-    setDetails((prev) =>
-      prev
-        ? {
-            ...prev,
-            sections: prev.sections.map((item) => (item.code === section.code ? section : item)),
-          }
-        : prev
-    );
-    setOpenSection(null);
-    setNotice('Раздел сохранён');
-    // Прогресс и статус документа меняет сервер — перечитываем карточку.
+  /**
+   * Запуск проверки. Кнопка есть и в редакторе, и на вкладке проверки —
+   * обе зовут этот обработчик, чтобы не расходиться в поведении.
+   */
+  const runCheck = async () => {
+    if (!details) return;
+
+    setChecking(true);
+    setCheckFailure(null);
+
+    const response = await validateDocument(details.document.id);
+
+    setChecking(false);
+
+    if (!response.ok) {
+      setCheckFailure(toFailure(response));
+      return;
+    }
+
+    applyValidation(response.data);
+  };
+
+  /**
+   * Результат проверки: замечания раскладываются по полям для подсветки,
+   * успешная проверка открывает вкладку «XML».
+   */
+  const applyValidation = (result: ValidationResult) => {
+    setValidation(result);
+
+    if (result.ok) setNotice('Проверка пройдена — XML доступен на вкладке «XML»');
+    // canDownloadXml и статус документа считает сервер — перечитываем карточку.
+    void load();
+  };
+
+  /** Ошибки полей для редактора: «section::fieldId» → текст замечания. */
+  const fieldErrors = useMemo(() => {
+    const map: Record<string, string> = {};
+
+    for (const issue of validation?.issues ?? []) {
+      if (issue.severity !== 'error' || !issue.section || !issue.fieldId) continue;
+      map[`${issue.section}::${issue.fieldId}`] = issue.message;
+    }
+
+    return map;
+  }, [validation]);
+
+  /** Переход из таблицы замечаний к полю: открываем редактор и прокручиваем к разделу. */
+  const openField = (section: string | null, fieldId: string | null) => {
+    setTab('sections');
+    setFocus({ section, fieldId });
+
+    // Сброс после перехода: иначе повторный клик по тому же полю не сработает.
+    window.setTimeout(() => setFocus({ section: null, fieldId: null }), 2000);
+  };
+
+  const applyXmlArtifact = (artifact: XmlArtifact) => {
+    setNotice(`XML сформирован: ${artifact.fileName}`);
     void load();
   };
 
@@ -163,15 +228,6 @@ export const DocumentPage: React.FC = () => {
 
     navigate('/documents', { replace: true });
   };
-
-  const sectionsWithProgress = useMemo(() => {
-    if (!details) return [];
-
-    return details.sections.map((section) => ({
-      section,
-      progress: details.completion.sections.find((item) => item.code === section.code),
-    }));
-  }, [details]);
 
   if (loading) {
     return (
@@ -399,36 +455,15 @@ export const DocumentPage: React.FC = () => {
       )}
 
       {tab === 'sections' && (
-        <div className={ui.card}>
-          <div className={ui.cardHeader}>
-            <h2 className={ui.cardTitle}>Разделы документа</h2>
-          </div>
-
-          {sectionsWithProgress.length === 0 ? (
-            <EmptyState title="Разделов нет" hint="Схема этой версии не описывает разделы." />
-          ) : (
-            <ul className={styles.sectionList}>
-              {sectionsWithProgress.map(({ section, progress }) => (
-                <li key={section.code}>
-                  <button type="button" className={styles.sectionRow} onClick={() => setOpenSection(section)}>
-                    <span className={styles.sectionRowTitle}>{section.title}</span>
-                    <span className={styles.sectionRowCode}>
-                      {progress ? `${progress.filled} / ${progress.total}` : ''}
-                    </span>
-                    <span
-                      className={clsx(
-                        styles.sectionRowState,
-                        section.filled ? styles.sectionRowFilled : styles.sectionRowEmpty
-                      )}
-                    >
-                      {section.filled ? 'Заполнен' : 'Не заполнен'}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+        <EditorTab
+          details={details}
+          readOnly={isArchived}
+          fieldErrors={fieldErrors}
+          focusSection={focus.section}
+          focusField={focus.fieldId}
+          onRunCheck={() => void runCheck()}
+          checking={checking}
+        />
       )}
 
       {tab === 'participants' && (
@@ -444,19 +479,21 @@ export const DocumentPage: React.FC = () => {
         <VersionsTab documentId={meta.id} readOnly={isArchived} onRestored={applyDetails} />
       )}
 
-      {tab === 'checks' && <ChecksTab documentId={meta.id} />}
+      {tab === 'checks' && (
+        <ChecksTab
+          documentId={meta.id}
+          canWrite={!isArchived}
+          canDownloadXml={canDownloadXml}
+          result={validation}
+          running={checking}
+          failure={checkFailure}
+          onRun={() => void runCheck()}
+          onOpenField={openField}
+        />
+      )}
 
       {tab === 'xml' && (
-        <div className={ui.card}>
-          <EmptyState
-            title="Выгрузка XML недоступна"
-            hint={
-              canDownloadXml
-                ? 'Выгрузка появится в следующем обновлении.'
-                : 'Кнопка станет доступна после проверки документа без ошибок.'
-            }
-          />
-        </div>
+        <XmlTab details={details} canWrite={!isArchived} onGenerated={applyXmlArtifact} />
       )}
 
       <p className={styles.countdown}>
@@ -468,16 +505,6 @@ export const DocumentPage: React.FC = () => {
               .map((participant) => PARTICIPANT_KIND_LABELS[participant.kind] ?? participant.kind)
               .join(', ') + (participants.length > 4 ? '…' : '')}
       </p>
-
-      {openSection && (
-        <SectionPanel
-          documentId={meta.id}
-          section={openSection}
-          readOnly={isArchived}
-          onClose={() => setOpenSection(null)}
-          onSaved={applySection}
-        />
-      )}
 
       <ConfirmDialog
         open={confirmArchive}

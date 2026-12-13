@@ -49,7 +49,6 @@ export const ProjectsPage: React.FC = () => {
   const searchInputId = useId();
 
   const [projects, setProjects] = useState<ProjectItem[]>([]);
-  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<Failure | null>(null);
 
@@ -77,12 +76,10 @@ export const ProjectsPage: React.FC = () => {
 
     if (!result.ok) {
       setProjects([]);
-      setTotal(0);
       setFailure(toFailure(result));
     } else {
       setFailure(null);
       setProjects(result.data.items);
-      setTotal(result.data.total);
     }
 
     setLoading(false);
@@ -171,14 +168,10 @@ export const ProjectsPage: React.FC = () => {
           <h1 id={titleId} className={styles.title}>
             Проекты
           </h1>
-          {!loading && !failure && (
-            <p className={styles.subtitleCount}>
-              {total === 0 ? 'Нет проектов' : `Всего проектов: ${total}`}
-            </p>
-          )}
+          {/* Счётчик в макете 7 не показывается: только заголовок и кнопка. */}
         </div>
         <NavLink to="/projects/new" className={styles.createButton}>
-          + Новый проект
+          Новый проект
         </NavLink>
       </div>
 

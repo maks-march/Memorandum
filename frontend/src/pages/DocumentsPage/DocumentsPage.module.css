@@ -494,3 +494,18 @@
   line-height: 1.4;
   color: var(--color-text-secondary, #6e6e73);
 }
+
+/* Пункты меню строки: цвета из макета 28 */
+.rowMenuItemArchive {
+  color: var(--color-status-archive-strong, #B08A1E);
+}
+
+.rowMenuItemDanger {
+  color: var(--color-status-error);
+}
+
+/* Меню строки позиционируется от ячейки и не должно обрезаться прокруткой */
+.tableWrapper {
+  overflow-x: auto;
+  overflow-y: visible;
+}

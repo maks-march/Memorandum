@@ -1,8 +1,10 @@
 // frontend/src/pages/DocumentsPage/DocumentsPage.tsx
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import clsx from 'clsx';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   archiveDocument,
+  deleteDocument,
   getDocuments,
   getSchemaVersions,
   unarchiveDocument,
@@ -10,7 +12,13 @@ import {
   type DocumentItem,
   type DocumentStatusCode,
 } from '@/api';
-import { Button, EmptyState, ErrorAlert, LoadingSkeleton, StatusBadge } from '@/components/ui/Ui';
+import {
+  ConfirmDialog,
+  EmptyState,
+  ErrorAlert,
+  LoadingSkeleton,
+  StatusBadge,
+} from '@/components/ui/Ui';
 import { toFailure, useFailure, type Failure } from '@/lib/errors';
 import { formatDocumentDate, useProjectTitle } from './documentHelpers';
 import styles from './DocumentsPage.module.css';
@@ -51,16 +59,19 @@ export const DocumentsPage: React.FC = () => {
   );
 
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
-  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [schemaOptions, setSchemaOptions] = useState<string[]>([]);
   const [actionError, setActionError] = useState<Failure | null>(null);
   const [busyDocId, setBusyDocId] = useState<number | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<DocumentItem | null>(null);
   const { failure, fail, clear } = useFailure();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | DocumentStatusCode>('all');
   const [schemaFilter, setSchemaFilter] = useState('all');
+  // Фильтр по автору есть в макете (27, 28), но в запросе его заменяет authorId.
+  const [authorFilter, setAuthorFilter] = useState('all');
+  const [authorOptions, setAuthorOptions] = useState<{ id: number; name: string }[]>([]);
   const [sortBy, setSortBy] = useState<(typeof SORT_OPTIONS)[number]['value']>('-updatedAt');
 
   const [openMenuDocId, setOpenMenuDocId] = useState<number | null>(null);
@@ -78,6 +89,7 @@ export const DocumentsPage: React.FC = () => {
         q: searchQuery,
         status: statusFilter === 'all' ? undefined : statusFilter,
         schemaCode: schemaFilter === 'all' ? undefined : schemaFilter,
+        authorId: authorFilter === 'all' ? undefined : Number(authorFilter),
         sort: sortBy,
       });
 
@@ -85,17 +97,25 @@ export const DocumentsPage: React.FC = () => {
 
       if (!result.ok) {
         setDocuments([]);
-        setTotal(0);
         fail(result);
       } else {
         clear();
         setDocuments(result.data.items);
-        setTotal(result.data.total);
       }
 
       setLoading(false);
     },
-    [isProjectView, numericProjectId, searchQuery, statusFilter, schemaFilter, sortBy, fail, clear]
+    [
+      isProjectView,
+      numericProjectId,
+      searchQuery,
+      statusFilter,
+      schemaFilter,
+      authorFilter,
+      sortBy,
+      fail,
+      clear,
+    ]
   );
 
   useEffect(() => {
@@ -111,6 +131,26 @@ export const DocumentsPage: React.FC = () => {
       clearTimeout(timeoutId);
     };
   }, [loadDocuments]);
+
+  // Авторы для фильтра: собираются из пришедших документов (автор приходит строкой).
+  useEffect(() => {
+    setAuthorOptions((prev) => {
+      const known = new Map(prev.map((author) => [author.id, author.name]));
+      let changed = false;
+
+      for (const doc of documents) {
+        if (!doc.author || doc.authorId === undefined) continue;
+        if (!known.has(doc.authorId)) {
+          known.set(doc.authorId, doc.author);
+          changed = true;
+        }
+      }
+
+      return changed
+        ? [...known.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, 'ru'))
+        : prev;
+    });
+  }, [documents]);
 
   // Коды схем для фильтра: активные версии с сервера.
   useEffect(() => {
@@ -168,6 +208,23 @@ export const DocumentsPage: React.FC = () => {
     await loadDocuments();
   };
 
+  /** Удаление из списка: подтверждение → запрос → перечитывание списка. */
+  const handleDelete = async () => {
+    if (!pendingDelete) return;
+
+    setBusyDocId(pendingDelete.id);
+    const result = await deleteDocument(pendingDelete.id);
+    setBusyDocId(null);
+    setPendingDelete(null);
+
+    if (!result.ok) {
+      setActionError(toFailure(result));
+      return;
+    }
+
+    await loadDocuments();
+  };
+
   const pageTitle = isProjectView ? 'Документы проекта' : 'Все документы';
 
   useEffect(() => {
@@ -193,11 +250,8 @@ export const DocumentsPage: React.FC = () => {
           <h1 id={titleId} className={styles.title}>
             {pageTitle}
           </h1>
-          {!loading && !failure && (
-            <p className={styles.subtitleCount}>
-              {total === 0 ? 'Нет документов' : `Всего документов: ${total}`}
-            </p>
-          )}
+          {/* В макетах 27–28 под заголовком счётчика нет */}
+
         </div>
 
         {isProjectView && (
@@ -250,6 +304,20 @@ export const DocumentsPage: React.FC = () => {
             spellCheck={false}
           />
         </div>
+
+        <select
+          className={styles.select}
+          value={authorFilter}
+          onChange={(e) => setAuthorFilter(e.target.value)}
+          aria-label="Автор"
+        >
+          <option value="all">Автор</option>
+          {authorOptions.map((author) => (
+            <option key={author.id} value={author.id}>
+              {author.name}
+            </option>
+          ))}
+        </select>
 
         <select
           className={styles.select}
@@ -321,7 +389,10 @@ export const DocumentsPage: React.FC = () => {
         <EmptyState
           title="Документов нет"
           hint={
-            searchQuery.trim() || statusFilter !== 'all' || schemaFilter !== 'all'
+            searchQuery.trim() ||
+            statusFilter !== 'all' ||
+            schemaFilter !== 'all' ||
+            authorFilter !== 'all'
               ? 'Под выбранные фильтры ничего не подходит — измените условия поиска.'
               : isProjectView
                 ? 'Создайте записку или импортируйте XML в проект.'
@@ -445,32 +516,55 @@ export const DocumentsPage: React.FC = () => {
                               navigate(`/documents/${doc.id}`);
                             }}
                           >
-                            Открыть карточку
+                            Открыть
                           </button>
-
-                          {!isProjectView && (
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className={styles.rowMenuItem}
-                              onClick={() => {
-                                setOpenMenuDocId(null);
-                                navigate(`/projects/${doc.projectId}/documents`, {
-                                  state: { projectName: doc.projectName },
-                                });
-                              }}
-                            >
-                              Документы проекта
-                            </button>
-                          )}
 
                           <button
                             type="button"
                             role="menuitem"
                             className={styles.rowMenuItem}
+                            onClick={() => {
+                              setOpenMenuDocId(null);
+                              navigate(`/documents/${doc.id}?tab=sections`);
+                            }}
+                          >
+                            В редактор
+                          </button>
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className={styles.rowMenuItem}
+                            onClick={() => {
+                              setOpenMenuDocId(null);
+                              navigate(`/documents/${doc.id}?tab=versions`);
+                            }}
+                          >
+                            История версий
+                          </button>
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className={clsx(
+                              styles.rowMenuItem,
+                              doc.status !== 'archived' && styles.rowMenuItemArchive
+                            )}
                             onClick={() => void handleToggleArchive(doc)}
                           >
-                            {doc.status === 'archived' ? 'Вернуть из архива' : 'В архив'}
+                            {doc.status === 'archived' ? 'Вернуть из архива' : 'Архивировать'}
+                          </button>
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className={clsx(styles.rowMenuItem, styles.rowMenuItemDanger)}
+                            onClick={() => {
+                              setOpenMenuDocId(null);
+                              setPendingDelete(doc);
+                            }}
+                          >
+                            Удалить
                           </button>
                         </div>
                       )}
@@ -483,13 +577,22 @@ export const DocumentsPage: React.FC = () => {
         </div>
       )}
 
-      {!loading && documents.length > 0 && (
-        <p className={styles.footerHint}>
-          <Button variant="secondary" onClick={() => void loadDocuments()} disabled={busyDocId !== null}>
-            Обновить список
-          </Button>
-        </p>
-      )}
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="Удалить документ?"
+        text={
+          pendingDelete
+            ? `«${pendingDelete.title}» исчезнет из списков. Вернуть его сможет администратор организации.`
+            : ''
+        }
+        confirmLabel="Удалить"
+        variant="danger"
+        busy={busyDocId !== null}
+        onConfirm={() => void handleDelete()}
+        onCancel={() => setPendingDelete(null)}
+      />
+
+
     </div>
   );
 };
