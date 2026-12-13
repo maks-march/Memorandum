@@ -109,6 +109,7 @@ var report = result.Value;
 Console.WriteLine(
     $"Сиды применены ({path}): организации +{report.OrganizationsCreated}, " +
     $"пользователи +{report.UsersCreated} (уже были: {report.UsersSkipped}), " +
+    $"справочники +{report.DictionariesCreated}, " +
     $"версии схем +{report.SchemaVersionsCreated}, " +
     $"проекты +{report.ProjectsCreated}, документы +{report.DocumentsCreated}.");
 

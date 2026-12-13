@@ -44,7 +44,7 @@ public sealed class DocumentCheckRulesTests
         var issue = Assert.Single(Inspect("""{"tep":{}}""", schema).Where(item => item.IsError).ToArray());
 
         Assert.True(issue.IsError);
-        Assert.Equal("REQUIRED", issue.Code);
+        Assert.Equal("required_missing", issue.Code);
         Assert.Equal("tep.area", issue.Field);
         Assert.Equal(DocumentSectionCode.Tep, issue.Section);
     }
@@ -71,7 +71,7 @@ public sealed class DocumentCheckRulesTests
 
         var issue = Assert.Single(issues);
 
-        Assert.Equal("INVALID_FORMAT", issue.Code);
+        Assert.Equal("kind_invalid", issue.Code);
         Assert.Equal("tep.area", issue.Field);
     }
 
@@ -86,7 +86,7 @@ public sealed class DocumentCheckRulesTests
 
         var issue = Assert.Single(issues);
 
-        Assert.Equal("INVALID_FORMAT", issue.Code);
+        Assert.Equal("format_invalid", issue.Code);
         Assert.Equal("participants.inn", issue.Field);
     }
 
@@ -130,7 +130,7 @@ public sealed class DocumentCheckRulesTests
 
         var issues = Inspect("{", schema).Where(issue => issue.IsError).ToArray();
 
-        Assert.Equal("REQUIRED", Assert.Single(issues).Code);
+        Assert.Equal("required_missing", Assert.Single(issues).Code);
     }
 
     [Fact]
@@ -165,13 +165,13 @@ public sealed class DocumentCheckRulesTests
             TestHelpers.Now,
             "editor");
 
-        var dto = DocumentCheckRules.ToDto(check, schema.Code);
+        var dto = DocumentCheckRules.ToDto(check, schema.Code, dataVersion: 1);
 
         Assert.False(dto.Ok);
         Assert.Equal("01.07", dto.SchemaCode);
         Assert.Equal(1, dto.ErrorCount);
         Assert.Equal(9, dto.WarningCount);
-        var required = Assert.Single(dto.Errors.Where(issue => issue.Code == "REQUIRED").ToArray());
+        var required = Assert.Single(dto.Errors.Where(issue => issue.Code == "required_missing").ToArray());
 
         Assert.Equal("tep.area", required.FieldId);
         Assert.Equal("tep", required.Section);

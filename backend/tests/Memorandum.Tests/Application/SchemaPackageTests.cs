@@ -69,6 +69,108 @@ public sealed class SchemaPackageTests
     }
 
     [Fact]
+    public void Manifest_document_form_is_accepted_with_hash()
+    {
+        var manifest = """
+            {
+              "schemaCode": "01.20",
+              "version": 1,
+              "generatedAt": "2026-03-11T00:00:00Z",
+              "fields": [
+                { "fieldId": "tep.area", "section": "tep", "label": "Площадь", "kind": "Number", "required": true }
+              ]
+            }
+            """;
+
+        var archive = SchemaPackage.Read(Archive(("main.xsd", RootXsd), ("common/types.xsd", TypesXsd), ("manifest.json", manifest)));
+
+        Assert.True(archive.IsValid, archive.CompileError);
+        Assert.Equal("01.20", archive.ManifestSchemaCode);
+        Assert.Equal(64, archive.ManifestSha256!.Length);
+        Assert.Empty(archive.WarningsOrEmpty);
+        Assert.Single(archive.Fields);
+    }
+
+    [Fact]
+    public void Duplicate_field_ids_are_rejected_with_list()
+    {
+        var manifest = """
+            [
+              { "fieldId": "tep.area", "section": "tep", "label": "Площадь", "kind": "Number" },
+              { "fieldId": "tep.area", "section": "tep", "label": "Площадь 2", "kind": "Number" }
+            ]
+            """;
+
+        var archive = SchemaPackage.Read(Archive(("main.xsd", RootXsd), ("common/types.xsd", TypesXsd), ("manifest.json", manifest)));
+
+        Assert.False(archive.IsValid);
+        Assert.Contains("MANIFEST_INVALID", archive.CompileError);
+        Assert.Contains("tep.area", archive.CompileError);
+    }
+
+    [Fact]
+    public void Too_long_format_is_dropped_with_warning()
+    {
+        var manifest = """
+            [{ "fieldId": "tep.area", "section": "tep", "label": "Площадь", "kind": "String",
+               "format": "FORMAT-THAT-IS-DEFINITELY-LONGER-THAN-FIFTY-CHARACTERS-LIMIT" }]
+            """;
+
+        var archive = SchemaPackage.Read(Archive(("main.xsd", RootXsd), ("common/types.xsd", TypesXsd), ("manifest.json", manifest)));
+
+        Assert.True(archive.IsValid, archive.CompileError);
+        Assert.Null(archive.Fields[0].Format);
+        Assert.Contains(archive.WarningsOrEmpty, warning => warning.Contains("формат"));
+    }
+
+    [Fact]
+    public void Missing_manifest_reports_stable_code()
+    {
+        var archive = SchemaPackage.Read(Archive(("main.xsd", RootXsd), ("common/types.xsd", TypesXsd)));
+
+        Assert.False(archive.IsValid);
+        Assert.Contains("MANIFEST_NOT_FOUND", archive.CompileError);
+    }
+
+    [Fact]
+    public void Enumerations_become_dictionary_values()
+    {
+        var xsd = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                       targetNamespace="urn:memorandum:note:01.20"
+                       elementFormDefault="qualified">
+              <xs:simpleType name="КатегорииЗемель">
+                <xs:restriction base="xs:string">
+                  <xs:enumeration value="земли-поселений">
+                    <xs:annotation><xs:documentation>земли населённых пунктов</xs:documentation></xs:annotation>
+                  </xs:enumeration>
+                  <xs:enumeration value="земли-сельхоз" />
+                </xs:restriction>
+              </xs:simpleType>
+              <xs:element name="Документ" type="xs:string" />
+            </xs:schema>
+            """;
+
+        var manifest = """
+            [{ "fieldId": "object.land", "section": "object", "label": "Категории", "kind": "Reference", "dictionary": "land-categories" }]
+            """;
+
+        var archive = SchemaPackage.Read(Archive(("main.xsd", xsd), ("manifest.json", manifest)));
+
+        Assert.True(archive.IsValid, archive.CompileError);
+
+        var values = archive.DictionariesOrEmpty;
+
+        Assert.Equal(2, values.Count);
+        Assert.All(values, value => Assert.Equal("land-categories", value.Code));
+        Assert.Equal("Категории земель", values[0].Name);
+        Assert.Equal("земли населённых пунктов", values[0].Label);
+        Assert.Equal(1, values[0].SortOrder);
+        Assert.Equal("земли-сельхоз", values[1].Value);
+    }
+
+    [Fact]
     public void Missing_manifest_blocks_publication()
     {
         var archive = SchemaPackage.Read(Archive(("main.xsd", RootXsd), ("common/types.xsd", TypesXsd)));

@@ -123,7 +123,7 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
             JsonContent.Create(new FillSectionHttpRequest("{ это не json")));
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Contains("INVALID_FORMAT", await response.Content.ReadAsStringAsync());
+        Assert.Contains("Содержимое раздела", await response.Content.ReadAsStringAsync());
     }
 
     [Fact]
@@ -367,7 +367,7 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
         // Errors — все замечания проверки: у раздела без каталога это предупреждение.
         var error = Assert.Single(check.Errors.Where(issue => issue.Severity == "Error").ToArray());
 
-        Assert.Equal("REQUIRED", error.Code);
+        Assert.Equal("required_missing", error.Code);
         Assert.Equal("tep.area", error.FieldId);
         Assert.Equal("tep", error.Section);
         Assert.NotEqual(default, check.CheckedAt);
@@ -429,9 +429,12 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
 
         Assert.False(check!.Ok);
         Assert.Equal(1, check.Counts.Errors);
-        Assert.Equal(
-            "INVALID_FORMAT",
-            Assert.Single(check.Errors.Where(issue => issue.Severity == "Error").ToArray()).Code);
+        var error = Assert.Single(check.Errors.Where(issue => issue.Severity == "Error").ToArray());
+
+        Assert.Equal("kind_invalid", error.Code);
+        // Замечание приходит из контура полей с адресом поля и путём в XML.
+        Assert.Equal("fields", error.Contour);
+        Assert.Equal("/Документ/ТЭП/Площадь", error.XmlPath);
     }
 
     [Fact]

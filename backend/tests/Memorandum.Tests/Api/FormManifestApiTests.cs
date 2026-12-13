@@ -74,6 +74,45 @@ public sealed class FormManifestApiTests : IClassFixture<ApiFixture>
     }
 
     [Fact]
+    public async Task Manifest_groups_fields_by_section_in_document_order()
+    {
+        await SeedAsync();
+        var session = await SignInAsync();
+
+        using var response = await session.GetAsync($"/api/v1/schema-versions/{Code}/form-manifest");
+        var manifest = await response.Content.ReadFromJsonAsync<FormManifestHttpResponse>(Json);
+
+        Assert.Equal(10, manifest!.Sections.Count);
+        Assert.Equal("object", manifest.Sections[0].Code);
+        Assert.Equal(1, manifest.Sections[0].Order);
+        Assert.Equal(["object.name", "object.oktmo"], manifest.Sections[0].Fields.Select(field => field.FieldId));
+
+        var tep = manifest.Sections.Single(section => section.Code == "tep");
+
+        Assert.Equal("Технико-экономические показатели", tep.Title);
+        Assert.Single(tep.Fields);
+        Assert.Equal(3, manifest.Fields.Count);
+    }
+
+    [Fact]
+    public async Task Manifest_answers_304_for_matching_etag()
+    {
+        await SeedAsync();
+        var session = await SignInAsync();
+
+        using var first = await session.GetAsync($"/api/v1/schema-versions/{Code}/form-manifest");
+        var etag = first.Headers.ETag!.Tag;
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/schema-versions/{Code}/form-manifest");
+        request.Headers.TryAddWithoutValidation("If-None-Match", etag);
+
+        using var second = await session.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.NotModified, second.StatusCode);
+        Assert.Empty(await second.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
     public async Task Unknown_schema_returns_404()
     {
         var session = await SignInAsync();

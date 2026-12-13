@@ -161,6 +161,7 @@ public sealed class SeedingTests
             new ProjectRepository(context),
             new DocumentRepository(context),
             new SchemaVersionRepository(context),
+            new DictionaryRepository(context),
             new CredentialRepository(context),
             new AspNetCorePasswordHasher(),
             new UnitOfWork(context),

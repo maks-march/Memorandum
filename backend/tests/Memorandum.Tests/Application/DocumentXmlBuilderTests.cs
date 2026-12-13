@@ -1,5 +1,6 @@
 using System.Xml.Linq;
 using Memorandum.Application.Documents.Xml;
+using Memorandum.Domain.Documents;
 using Memorandum.Domain.Schemas;
 
 namespace Memorandum.Tests.Application;
@@ -7,6 +8,9 @@ namespace Memorandum.Tests.Application;
 /// <summary>Сборка XML по каталогу полей и проверка его по XSD комплекта схемы.</summary>
 public sealed class DocumentXmlBuilderTests
 {
+    /// <summary>Набор схем кэшируется между вызовами: проверка не компилирует XSD заново.</summary>
+    private static readonly DocumentXmlValidator Validator = new(new SchemaSetCache());
+
     private const string Xsd = """
         <?xml version="1.0" encoding="utf-8"?>
         <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
@@ -55,6 +59,25 @@ public sealed class DocumentXmlBuilderTests
     }
 
     [Fact]
+    public void Elements_follow_sequence_of_schema_not_catalog()
+    {
+        // Каталог перечисляет ТЭП раньше объекта, схема — наоборот:
+        // порядок XML задаёт xs:sequence, а не sortOrder формы.
+        var schema = Schema();
+        var data = """{"object":{"name":"Жилой дом"},"tep":{"area":"1200.5"}}""";
+        var compiled = CompiledSchema.Compile(schema);
+
+        Assert.NotNull(compiled);
+
+        var root = XDocument.Parse(DocumentXmlBuilder.BuildString(data, schema, compiled)).Root!;
+
+        Assert.Equal(["Объект", "ТЭП"], root.Elements().Select(element => element.Name.LocalName));
+
+        // Тот же файл проходит XSD: порядок совпал со схемой.
+        Assert.Empty(Validator.Validate(data, schema).Issues);
+    }
+
+    [Fact]
     public void Empty_fields_are_not_written()
     {
         var xml = DocumentXmlBuilder.BuildString("""{"tep":{"area":""}}""", Schema());
@@ -65,7 +88,7 @@ public sealed class DocumentXmlBuilderTests
     [Fact]
     public void Validation_passes_for_filled_document()
     {
-        var result = DocumentXmlValidator.Validate("""{"tep":{"area":"1200.5"}}""", Schema());
+        var result = Validator.Validate("""{"tep":{"area":"1200.5"}}""", Schema());
 
         Assert.True(result.IsBuilt, result.Error);
         Assert.Empty(result.Issues);
@@ -75,10 +98,10 @@ public sealed class DocumentXmlBuilderTests
     public void Validation_reports_mismatch_with_schema()
     {
         // Каталог разрешает строку в числовом поле схемы — XSD ловит это как ошибку.
-        var result = DocumentXmlValidator.Validate("""{"tep":{"area":"много"}}""", Schema());
+        var result = Validator.Validate("""{"tep":{"area":"много"}}""", Schema());
 
         Assert.True(result.IsBuilt, result.Error);
-        Assert.Contains(result.Issues, issue => issue.Code == "VALIDATION_FAILED" && issue.IsError);
+        Assert.Contains(result.Issues, issue => issue.Contour == DocumentContour.Xsd && issue.IsError);
     }
 
     [Fact]
@@ -86,7 +109,7 @@ public sealed class DocumentXmlBuilderTests
     {
         var schema = Schema(withPackage: false);
 
-        var result = DocumentXmlValidator.Validate("{}", schema);
+        var result = Validator.Validate("{}", schema);
 
         Assert.False(result.IsBuilt);
         Assert.Contains("не загружен", result.Error);
@@ -95,7 +118,7 @@ public sealed class DocumentXmlBuilderTests
     [Fact]
     public void Document_without_schema_is_reported()
     {
-        var result = DocumentXmlValidator.Validate("{}", schema: null);
+        var result = Validator.Validate("{}", schema: null);
 
         Assert.False(result.IsBuilt);
         Assert.Contains("схемы", result.Error);
