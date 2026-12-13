@@ -11,6 +11,7 @@ public sealed class XmlArtifact : AuditableEntity
 {
     public const int Sha256Length = 64;
     public const int FileNameMaxLength = 255;
+    public const int SchemaCodeMaxLength = 20;
 
     /// <summary>Предел размера XML: пояснительная записка на порядки меньше.</summary>
     public const int MaxContentLength = 8 * 1024 * 1024;
@@ -26,7 +27,10 @@ public sealed class XmlArtifact : AuditableEntity
         long sizeBytes,
         DateTime utcNow,
         string? createdBy,
-        string? content = null)
+        string? content = null,
+        string? schemaCode = null,
+        int serializerVersion = 0,
+        int dataVersion = 0)
     {
         Document = document;
         DocumentId = document.Id;
@@ -35,6 +39,10 @@ public sealed class XmlArtifact : AuditableEntity
         Sha256 = Guard.Matches(sha256, "Хеш XML", Guard.Sha256(), "64 шестнадцатеричных символа", Sha256Length);
         SizeBytes = Guard.NotNegative(sizeBytes, "Размер XML");
         Content = Guard.Required(content, "Содержимое XML", MaxContentLength);
+        SchemaVersionId = document.SchemaVersionId;
+        SchemaCode = Guard.Required(schemaCode, "Код версии схемы", SchemaCodeMaxLength);
+        SerializerVersion = serializerVersion;
+        DataVersion = dataVersion;
         GeneratedAt = utcNow;
 
         MarkCreated(utcNow, createdBy);
@@ -58,11 +66,27 @@ public sealed class XmlArtifact : AuditableEntity
     /// <summary>Содержимое XML: выгружается как есть, без повторной сборки.</summary>
     public string Content { get; private set; } = null!;
 
-    /// <summary>Код версии схемы, по которой собран XML.</summary>
-    public string SchemaCode => Check.SchemaVersion?.Code ?? string.Empty;
+    /// <summary>Версия схемы, по которой собран файл: артефакт переживает смену редакции.</summary>
+    public long SchemaVersionId { get; private set; }
 
-    /// <summary>Имя файла для скачивания: заголовок документа и код версии схемы.</summary>
-    public string SuggestedFileName => $"{Sanitize(Check.SchemaVersion?.Code ?? "document")}-{Document.Title}.xml";
+    /// <summary>Код версии схемы, по которой собран XML.</summary>
+    public string SchemaCode { get; private set; } = null!;
+
+    /// <summary>Версия правил сериализации: по ней видно, по каким правилам собран файл.</summary>
+    public int SerializerVersion { get; private set; }
+
+    /// <summary>Номер правки содержимого, из которого собран файл.</summary>
+    public int DataVersion { get; private set; }
+
+    /// <summary>
+    /// Имя файла для скачивания: «ПЗ-01.07-42-9f2c1d3b.xml» — вид, версия схемы,
+    /// документ и первые восемь символов хеша. По имени видно, какая выгрузка ушла.
+    /// </summary>
+    public string SuggestedFileName =>
+        $"ПЗ-{Sanitize(SchemaCode)}-{DocumentId}-{Sha256[..8]}.xml";
+
+    /// <summary>Адрес артефакта: по нему скачивается именно эта выгрузка.</summary>
+    public string Location => $"/documents/{DocumentId}/xml/{Sha256}";
 
     /// <summary>
     /// Имя файла не должно ломать заголовок ответа: из заголовка документа

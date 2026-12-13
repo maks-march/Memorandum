@@ -535,16 +535,19 @@ public sealed class DocumentsController(
     /// <summary>Сохранить XML документа по последней успешной проверке.</summary>
     /// <remarks>
     /// Файл собирается не здесь, а проверкой: артефакт — это ровно тот XML, который
-    /// прошёл XSD. Повторный вызов с тем же содержимым возвращает прежний артефакт.
-    /// Без успешной проверки — 409 <c>DOCUMENT_NOT_VERIFIED</c>.
+    /// прошёл XSD. Повторный вызов с тем же содержимым возвращает прежний артефакт,
+    /// поэтому ответ — 200. Без успешной проверки текущего содержимого — 409
+    /// <c>DOCUMENT_NOT_VERIFIED</c>.
     /// </remarks>
-    /// <response code="200">Артефакт сохранён: хеш, размер и имя файла.</response>
+    /// <response code="201">Артефакт сохранён: хеш, размер, версии и адрес выгрузки.</response>
+    /// <response code="200">Такой файл уже сохранён: возвращается прежний артефакт.</response>
     /// <response code="401">Нет cookie или сессия отозвана.</response>
     /// <response code="403">Роль не позволяет изменять документы.</response>
     /// <response code="404">Документа нет или он принадлежит другой организации.</response>
-    /// <response code="409">Документ не проверен или проверка неуспешна.</response>
+    /// <response code="409">Документ не проверен или проверка устарела.</response>
     [HttpPost("{id:long}/xml")]
     [RequireAntiforgeryToken]
+    [ProducesResponseType<DocumentXmlArtifactHttpResponse>(StatusCodes.Status201Created)]
     [ProducesResponseType<DocumentXmlArtifactHttpResponse>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
@@ -554,37 +557,101 @@ public sealed class DocumentsController(
     {
         var result = await xmlService.SaveAsync(id, cancellationToken);
 
+        if (result.IsFailure)
+            return result.Error.ToProblem(this);
+
+        // Повторное сохранение того же файла — 200: новой выгрузки не появилось.
+        Response.Headers.Location = result.Value.Location;
+
+        return StatusCode(
+            result.Value.Existed ? StatusCodes.Status200OK : StatusCodes.Status201Created,
+            DocumentXmlArtifactHttpResponse.From(result.Value));
+    }
+
+    /// <summary>Посмотреть XML текущего содержимого без сохранения.</summary>
+    /// <remarks>
+    /// <c>text/xml</c> в браузерной вкладке, без <c>Content-Disposition</c>: файл
+    /// не скачивается и в историю выгрузок не попадает. Если проверка актуальна,
+    /// отдаётся XML проверки, иначе документ собирается по каталогу полей.
+    /// </remarks>
+    /// <response code="200">XML документа.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    /// <response code="422">XML не собирается по каталогу полей.</response>
+    [HttpGet("{id:long}/xml")]
+    [Produces("text/xml", "application/xml")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status422UnprocessableEntity)]
+    public async Task<IActionResult> GetXml(long id, CancellationToken cancellationToken)
+    {
+        var result = await xmlService.RenderAsync(id, cancellationToken);
+
         return result.IsSuccess
-            ? Ok(DocumentXmlArtifactHttpResponse.From(result.Value))
+            ? Content(result.Value.Content, "text/xml; charset=utf-8")
             : result.Error.ToProblem(this);
     }
 
-    /// <summary>Скачать XML документа.</summary>
+    /// <summary>Скачать последнюю выгрузку XML.</summary>
     /// <remarks>
-    /// Отдаётся последний сохранённый артефакт: <c>application/xml</c> с именем файла
-    /// в <c>Content-Disposition</c>. Если XML ещё не собирали — 409
-    /// <c>DOCUMENT_NOT_VERIFIED</c>.
+    /// Отдаётся файл, сохранённый по последней успешной проверке; заголовки несут
+    /// хеш, версию схемы и версию сериализатора. Если содержимое менялось после
+    /// проверки, скачивание закрыто: 409 <c>DOCUMENT_NOT_VERIFIED</c>.
     /// </remarks>
-    /// <response code="200">Файл XML.</response>
+    /// <response code="200">Файл XML на скачивание.</response>
     /// <response code="401">Нет cookie или сессия отозвана.</response>
     /// <response code="404">Документа нет или он принадлежит другой организации.</response>
-    /// <response code="409">XML по документу не собран.</response>
-    [HttpGet("{id:long}/xml")]
+    /// <response code="409">Проверка не описывает текущее содержимое или XML не сохранён.</response>
+    [HttpGet("{id:long}/xml/download")]
     [Produces("application/xml")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
-    public async Task<IActionResult> GetXml(long id, CancellationToken cancellationToken)
+    public async Task<IActionResult> DownloadXml(long id, CancellationToken cancellationToken)
     {
-        var result = await xmlService.GetAsync(id, cancellationToken);
+        var result = await xmlService.DownloadAsync(id, cancellationToken);
 
-        return result.IsSuccess
-            ? File(
-                new MemoryStream(System.Text.Encoding.UTF8.GetBytes(result.Value.Content)),
-                "application/xml",
-                result.Value.FileName)
-            : result.Error.ToProblem(this);
+        return result.IsSuccess ? XmlFile(result.Value) : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Скачать именно ту выгрузку по хешу.</summary>
+    /// <remarks>
+    /// Нужна, когда в экспертизу ушёл конкретный файл: адрес приходит в ответе
+    /// сохранения и в заголовках скачивания. Артефакт неизменяем, поэтому файл
+    /// по хешу всегда тот же. Неизвестный хеш — 404.
+    /// </remarks>
+    /// <response code="200">Файл XML с указанным хешем.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="404">Документа или такой выгрузки нет.</response>
+    [HttpGet("{id:long}/xml/{sha256}")]
+    [Produces("application/xml")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> DownloadXmlByHash(
+        long id,
+        string sha256,
+        CancellationToken cancellationToken)
+    {
+        var result = await xmlService.GetByHashAsync(id, sha256, cancellationToken);
+
+        return result.IsSuccess ? XmlFile(result.Value) : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Файл XML с заголовками выгрузки: хеш, версия схемы, версия сериализатора.</summary>
+    private FileContentResult XmlFile(DocumentXmlDto xml)
+    {
+        Response.Headers.ETag = $"\"{xml.Sha256}\"";
+        Response.Headers["X-Schema-Version"] = xml.SchemaCode;
+        Response.Headers["X-Serializer-Version"] = xml.SerializerVersion.ToString();
+        Response.Headers.CacheControl = "private, max-age=0";
+
+        return File(
+            System.Text.Encoding.UTF8.GetBytes(xml.Content),
+            "application/xml",
+            xml.FileName);
     }
 
     /// <summary>Данные для предпросмотра пояснительной записки.</summary>

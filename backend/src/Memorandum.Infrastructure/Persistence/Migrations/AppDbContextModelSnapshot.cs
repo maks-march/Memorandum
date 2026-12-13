@@ -651,6 +651,10 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
 
+                    b.Property<int>("DataVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("data_version");
+
                     b.Property<long>("DocumentId")
                         .HasColumnType("bigint")
                         .HasColumnName("document_id");
@@ -658,6 +662,20 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("GeneratedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("generated_at");
+
+                    b.Property<string>("SchemaCode")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("schema_code");
+
+                    b.Property<long>("SchemaVersionId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("schema_version_id");
+
+                    b.Property<int>("SerializerVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("serializer_version");
 
                     b.Property<string>("Sha256")
                         .IsRequired()
@@ -684,6 +702,10 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("DocumentId", "GeneratedAt")
                         .HasDatabaseName("ix_xml_artifacts_document_id_generated_at");
+
+                    b.HasIndex("DocumentId", "Sha256")
+                        .IsUnique()
+                        .HasDatabaseName("ux_xml_artifacts_document_id_sha256");
 
                     b.ToTable("xml_artifacts", (string)null);
                 });

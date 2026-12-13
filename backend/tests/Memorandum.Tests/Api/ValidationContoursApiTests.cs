@@ -148,9 +148,9 @@ public sealed class ValidationContoursApiTests : IClassFixture<ApiFixture>
 
         using var saved = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
 
-        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, saved.StatusCode);
 
-        using var file = await session.GetAsync($"/api/v1/documents/{documentId}/xml");
+        using var file = await session.GetAsync($"/api/v1/documents/{documentId}/xml/download");
 
         // Порядок «Объект», затем «ТЭП» задаёт xs:sequence, а не порядок каталога.
         Assert.Equal(HttpStatusCode.OK, file.StatusCode);

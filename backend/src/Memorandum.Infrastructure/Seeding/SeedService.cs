@@ -111,6 +111,35 @@ public sealed class SeedService(
 
 
     /// <summary>
+    /// Артефакт демо-документа: XML собирается тем же сборщиком, что и в проверке,
+    /// а хеш и версия сериализатора попадают в строку выгрузки.
+    /// </summary>
+    private static void AddArtifact(Document document, SchemaVersion schema, DateTime now)
+    {
+        var check = document.LastCheck;
+
+        if (check is not { Ok: true })
+            return;
+
+        // Порядок выгрузки задаёт скомпилированная схема, а не каталог полей:
+        // комплект уже загружен в версию сида.
+        var xml = Application.Documents.Xml.DocumentXmlBuilder.BuildString(
+            document.DataJson,
+            schema,
+            Application.Documents.Xml.CompiledSchema.Compile(schema));
+
+        document.RecordXml(
+            check,
+            Convert.ToHexStringLower(
+                System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(xml))),
+            System.Text.Encoding.UTF8.GetByteCount(xml),
+            now,
+            Author,
+            xml,
+            Application.Documents.Xml.DocumentXmlBuilder.SerializerVersion);
+    }
+
+    /// <summary>
     /// Справочники: общие значения сервиса и значения XSD-словарей версии схемы.
     /// Повторный запуск ищет элемент по виду, коду и версии и не создаёт дубль.
     /// </summary>
@@ -334,7 +363,14 @@ public sealed class SeedService(
 
             // Статус задаётся результатом проверки: иначе он не воспроизводим доменом.
             if (string.Equals(seedDocument.Status, "verified", StringComparison.OrdinalIgnoreCase))
+            {
                 document.RecordCheck(ok: true, [], now, Author);
+
+                // Демо-выгрузка: у проверенного документа есть артефакт,
+                // скачивание работает сразу после сидов, без ручной проверки.
+                if (seedDocument.Data is { Length: > 0 })
+                    AddArtifact(document, schema, now);
+            }
 
             if (string.Equals(seedDocument.Status, "has_errors", StringComparison.OrdinalIgnoreCase))
                 document.RecordCheck(ok: false, SeedIssues, now, Author);

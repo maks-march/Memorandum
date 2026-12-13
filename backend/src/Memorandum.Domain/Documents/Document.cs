@@ -353,7 +353,8 @@ public sealed class Document : AuditableEntity
         long sizeBytes,
         DateTime utcNow,
         string? createdBy = null,
-        string? content = null)
+        string? content = null,
+        int serializerVersion = 0)
     {
         ArgumentNullException.ThrowIfNull(check);
 
@@ -365,7 +366,17 @@ public sealed class Document : AuditableEntity
                 ErrorCodes.DocumentNotVerified,
                 "XML выгружается только для документа с успешной проверкой.");
 
-        var artifact = new XmlArtifact(this, check, sha256, sizeBytes, utcNow, createdBy, content);
+        var artifact = new XmlArtifact(
+            this,
+            check,
+            sha256,
+            sizeBytes,
+            utcNow,
+            createdBy,
+            content,
+            SchemaVersion?.Code,
+            serializerVersion,
+            DataVersion);
         _xmlArtifacts.Add(artifact);
 
         Touch(utcNow, createdBy);

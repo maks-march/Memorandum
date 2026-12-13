@@ -1,3 +1,5 @@
+using System.Text;
+using System.Xml;
 using System.Xml.Linq;
 using Memorandum.Domain.Documents;
 using Memorandum.Domain.Schemas;
@@ -88,9 +90,49 @@ public static class DocumentXmlBuilder
         return new XDocument(new XDeclaration("1.0", "utf-8", null), root);
     }
 
-    /// <summary>XML строкой: так его хешируют, сохраняют и отдают клиенту.</summary>
+    /// <summary>
+    /// XML строкой: так его хешируют, сохраняют и отдают клиенту.
+    /// </summary>
+    /// <remarks>
+    /// Формат фиксирован контрактом: декларация без BOM, отступ в два пробела,
+    /// перевод строки <c>\n</c>, даты и числа — в инвариантной культуре. Тот же
+    /// <c>data</c> с той же версией сериализатора даёт тот же <c>sha256</c>.
+    /// </remarks>
     public static string BuildString(string? dataJson, SchemaVersion schema, CompiledSchema? compiled = null) =>
-        Build(dataJson, schema, compiled).ToString(SaveOptions.DisableFormatting);
+        Format(Build(dataJson, schema, compiled));
+
+    /// <summary>Сериализация документа с настройками выгрузки: отступы и перевод строки.</summary>
+    public static string Format(XDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+
+        var settings = new XmlWriterSettings
+        {
+            // Декларация пишется без BOM: файл уходит в экспертизу как есть.
+            Encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            Indent = true,
+            IndentChars = "  ",
+            NewLineChars = "\n",
+            NewLineHandling = NewLineHandling.Replace,
+            OmitXmlDeclaration = false,
+        };
+
+        using var writer = new Utf8StringWriter();
+        using (var xml = XmlWriter.Create(writer, settings))
+            document.Save(xml);
+
+        return writer.ToString();
+    }
+
+    /// <summary>Писатель строки в UTF-8: декларация должна получить нужную кодировку.</summary>
+    private sealed class Utf8StringWriter : StringWriter
+    {
+        public Utf8StringWriter() : base(System.Globalization.CultureInfo.InvariantCulture)
+        {
+        }
+
+        public override Encoding Encoding => new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+    }
 
     /// <summary>
     /// Порядок потомков по <c>xs:sequence</c>. Элементы, которых в схеме нет, остаются

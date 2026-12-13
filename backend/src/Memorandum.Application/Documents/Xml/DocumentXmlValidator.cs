@@ -95,7 +95,7 @@ public sealed class DocumentXmlValidator(SchemaSetCache cache)
             // Задача не отменяется: XmlSchemaSet не умеет прерываться. Её результат
             // просто не нужен — ответ считается по таймауту.
             return new XmlValidationResult(
-                document.ToString(SaveOptions.DisableFormatting),
+                DocumentXmlBuilder.Format(document),
                 [
                     Error(
                         DocumentIssueCodes.XsdTimeout,
@@ -109,7 +109,7 @@ public sealed class DocumentXmlValidator(SchemaSetCache cache)
         }
 
         return new XmlValidationResult(
-            document.ToString(SaveOptions.DisableFormatting),
+            DocumentXmlBuilder.Format(document),
             issues.OrderBy(issue => issue.XmlPath, StringComparer.Ordinal).ToArray(),
             null);
     }

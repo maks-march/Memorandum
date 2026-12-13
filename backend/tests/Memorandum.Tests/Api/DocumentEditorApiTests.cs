@@ -504,7 +504,9 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
         using var saved = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
 
         var raw = await saved.Content.ReadAsStringAsync();
-        Assert.True(saved.StatusCode == HttpStatusCode.OK, $"XML не сохранён ({(int)saved.StatusCode}): {raw}");
+        Assert.True(
+            saved.StatusCode == HttpStatusCode.Created,
+            $"XML не сохранён ({(int)saved.StatusCode}): {raw}");
 
         var artifact = JsonSerializer.Deserialize<DocumentXmlArtifactHttpResponse>(raw, Json)!;
 
@@ -512,7 +514,7 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
         Assert.True(artifact.SizeBytes > 0);
         Assert.EndsWith(".xml", artifact.FileName);
 
-        using var file = await session.GetAsync($"/api/v1/documents/{documentId}/xml");
+        using var file = await session.GetAsync($"/api/v1/documents/{documentId}/xml/download");
 
         Assert.Equal(HttpStatusCode.OK, file.StatusCode);
         Assert.Equal("application/xml", file.Content.Headers.ContentType?.MediaType);
@@ -561,10 +563,104 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
         failed.EnsureSuccessStatusCode();
 
         using var afterFailedCheck = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
-        using var file = await session.GetAsync($"/api/v1/documents/{documentId}/xml");
+
+        // Скачивание закрыто: проверка не подтвердила содержимое.
+        using var download = await session.GetAsync($"/api/v1/documents/{documentId}/xml/download");
+
+        // Просмотр доступен всегда: он не создаёт артефакт и не обещает валидность.
+        using var view = await session.GetAsync($"/api/v1/documents/{documentId}/xml");
 
         Assert.Equal(HttpStatusCode.Conflict, afterFailedCheck.StatusCode);
-        Assert.Equal(HttpStatusCode.Conflict, file.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, download.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, view.StatusCode);
+    }
+
+    [Fact]
+    public async Task Saved_artifact_has_location_and_versions()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        await FillAndValidateAsync(session, documentId);
+
+        using var saved = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+
+        Assert.Equal(HttpStatusCode.Created, saved.StatusCode);
+
+        var artifact = await saved.Content.ReadFromJsonAsync<DocumentXmlArtifactHttpResponse>(Json);
+
+        // Адрес выгрузки приходит и в заголовке, и в теле: по нему скачивается именно этот файл.
+        Assert.Equal($"/documents/{documentId}/xml/{artifact!.Sha256}", artifact.Location);
+        Assert.Equal(artifact.Location, saved.Headers.Location!.OriginalString);
+        Assert.Equal("01.07", artifact.SchemaCode);
+        Assert.True(artifact.SerializerVersion > 0);
+        Assert.True(artifact.DataVersion > 0);
+
+        // Имя файла: вид, версия схемы, документ и первые восемь символов хеша.
+        Assert.Equal($"ПЗ-01.07-{documentId}-{artifact.Sha256[..8]}.xml", artifact.FileName);
+
+        // Повторное сохранение того же файла не создаёт новую выгрузку.
+        using var again = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+
+        var second = await again.Content.ReadFromJsonAsync<DocumentXmlArtifactHttpResponse>(Json);
+
+        Assert.Equal(artifact.Id, second!.Id);
+    }
+
+    [Fact]
+    public async Task Artifact_is_downloaded_by_hash_with_version_headers()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        await FillAndValidateAsync(session, documentId);
+
+        using var saved = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+        var artifact = await saved.Content.ReadFromJsonAsync<DocumentXmlArtifactHttpResponse>(Json);
+
+        using var file = await session.GetAsync($"/api/v1/documents/{documentId}/xml/{artifact!.Sha256}");
+
+        Assert.Equal(HttpStatusCode.OK, file.StatusCode);
+        Assert.Equal($"\"{artifact.Sha256}\"", file.Headers.ETag!.Tag);
+
+        Assert.Equal("01.07", Assert.Single(file.Headers.GetValues("X-Schema-Version")));
+        Assert.Equal(
+            artifact.SerializerVersion.ToString(),
+            Assert.Single(file.Headers.GetValues("X-Serializer-Version")));
+
+        var content = await file.Content.ReadAsStringAsync();
+
+        // Формат выгрузки фиксирован: декларация, перевод строки \n, никакого BOM.
+        Assert.StartsWith("<?xml version=\"1.0\" encoding=\"utf-8\"?>", content.TrimStart('\uFEFF'));
+        Assert.DoesNotContain("\r\n", content);
+
+        // Чужой хеш — 404: артефакт по нему не собирался.
+        using var unknown = await session.GetAsync(
+            $"/api/v1/documents/{documentId}/xml/{new string('0', 64)}");
+
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+    }
+
+    [Fact]
+    public async Task Xml_rendering_is_deterministic()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        await FillAndValidateAsync(session, documentId);
+
+        using var first = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+        var artifact = await first.Content.ReadFromJsonAsync<DocumentXmlArtifactHttpResponse>(Json);
+
+        using var view = await session.GetAsync($"/api/v1/documents/{documentId}/xml");
+        var content = await view.Content.ReadAsStringAsync();
+
+        // Тот же data и та же версия сериализатора дают тот же sha256.
+        var hash = Convert.ToHexStringLower(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(content)));
+
+        Assert.Equal(artifact!.Sha256, hash);
+        Assert.Equal("text/xml", view.Content.Headers.ContentType?.MediaType);
+        Assert.Null(view.Content.Headers.ContentDisposition);
     }
 
     [Fact]
@@ -605,7 +701,7 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
         await viewer.AcceptInviteAsync(invite.Code, email);
         await viewer.LoginAsync(email);
 
-        using var file = await viewer.GetAsync($"/api/v1/documents/{documentId}/xml");
+        using var file = await viewer.GetAsync($"/api/v1/documents/{documentId}/xml/download");
         using var save = await viewer.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
 
         Assert.Equal(HttpStatusCode.OK, file.StatusCode);
