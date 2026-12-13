@@ -40,6 +40,7 @@ public static class DependencyInjection
         services.AddScoped<IDocumentService, DocumentService>();
         services.AddScoped<IDocumentEditorService, DocumentEditorService>();
         services.AddScoped<IDocumentValidationService, DocumentValidationService>();
+        services.AddScoped<IDocumentXmlService, DocumentXmlService>();
         services.AddScoped<ISchemaVersionService, SchemaVersionService>();
         services.AddScoped<ISchemaPackageService, SchemaPackageService>();
         services.AddScoped<IOrganizationService, OrganizationService>();

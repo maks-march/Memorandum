@@ -23,7 +23,8 @@ namespace Memorandum.Api.Controllers.Documents;
 public sealed class DocumentsController(
     IDocumentService documentService,
     IDocumentEditorService editorService,
-    IDocumentValidationService validationService) : ControllerBase
+    IDocumentValidationService validationService,
+    IDocumentXmlService xmlService) : ControllerBase
 {
     /// <summary>Список документов с фильтрами таблицы «Все документы».</summary>
     /// <remarks>
@@ -460,6 +461,61 @@ public sealed class DocumentsController(
 
         return result.IsSuccess
             ? Ok(DocumentCheckHttpResponse.From(result.Value))
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Сохранить XML документа по последней успешной проверке.</summary>
+    /// <remarks>
+    /// Файл собирается не здесь, а проверкой: артефакт — это ровно тот XML, который
+    /// прошёл XSD. Повторный вызов с тем же содержимым возвращает прежний артефакт.
+    /// Без успешной проверки — 409 <c>DOCUMENT_NOT_VERIFIED</c>.
+    /// </remarks>
+    /// <response code="200">Артефакт сохранён: хеш, размер и имя файла.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет изменять документы.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    /// <response code="409">Документ не проверен или проверка неуспешна.</response>
+    [HttpPost("{id:long}/xml")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<DocumentXmlArtifactHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> SaveXml(long id, CancellationToken cancellationToken)
+    {
+        var result = await xmlService.SaveAsync(id, cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(DocumentXmlArtifactHttpResponse.From(result.Value))
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Скачать XML документа.</summary>
+    /// <remarks>
+    /// Отдаётся последний сохранённый артефакт: <c>application/xml</c> с именем файла
+    /// в <c>Content-Disposition</c>. Если XML ещё не собирали — 409
+    /// <c>DOCUMENT_NOT_VERIFIED</c>.
+    /// </remarks>
+    /// <response code="200">Файл XML.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    /// <response code="409">XML по документу не собран.</response>
+    [HttpGet("{id:long}/xml")]
+    [Produces("application/xml")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> GetXml(long id, CancellationToken cancellationToken)
+    {
+        var result = await xmlService.GetAsync(id, cancellationToken);
+
+        return result.IsSuccess
+            ? File(
+                new MemoryStream(System.Text.Encoding.UTF8.GetBytes(result.Value.Content)),
+                "application/xml",
+                result.Value.FileName)
             : result.Error.ToProblem(this);
     }
 

@@ -15,6 +15,14 @@ public sealed record DocumentXmlArtifactHttpResponse(
     long SizeBytes,
     DateTime GeneratedAt)
 {
+    /// <summary>
+    /// Артефакт по сценарию: содержимое XML в ответ на сохранение не отдаётся,
+    /// файл скачивается отдельным запросом.
+    /// </summary>
+    public static DocumentXmlArtifactHttpResponse From(
+        Memorandum.Application.Documents.DocumentXmlDto dto) =>
+        new(dto.Id, dto.CheckId, dto.FileName, dto.Sha256, dto.SizeBytes, dto.GeneratedAt);
+
     /// <summary>Моковый артефакт для <c>/api/v1/mocks/documents/{id}/xml</c>.</summary>
     public static DocumentXmlArtifactHttpResponse Mock(long id = 1) =>
         new(

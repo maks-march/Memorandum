@@ -492,6 +492,124 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
     }
 
     [Fact]
+    public async Task Xml_is_saved_from_successful_check_and_returned_as_file()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        await FillAndValidateAsync(session, documentId);
+
+        using var saved = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+
+        var raw = await saved.Content.ReadAsStringAsync();
+        Assert.True(saved.StatusCode == HttpStatusCode.OK, $"XML не сохранён ({(int)saved.StatusCode}): {raw}");
+
+        var artifact = JsonSerializer.Deserialize<DocumentXmlArtifactHttpResponse>(raw, Json)!;
+
+        Assert.Equal(64, artifact.Sha256.Length);
+        Assert.True(artifact.SizeBytes > 0);
+        Assert.EndsWith(".xml", artifact.FileName);
+
+        using var file = await session.GetAsync($"/api/v1/documents/{documentId}/xml");
+
+        Assert.Equal(HttpStatusCode.OK, file.StatusCode);
+        Assert.Equal("application/xml", file.Content.Headers.ContentType?.MediaType);
+        // Кириллица в имени файла передаётся в filename*: ASCII-вариант ASP.NET заменяет на «_».
+        Assert.Equal(
+            artifact.FileName,
+            Uri.UnescapeDataString(file.Content.Headers.ContentDisposition!.FileNameStar ?? string.Empty));
+
+        var xml = await file.Content.ReadAsStringAsync();
+
+        Assert.Contains("Документ", xml);
+        Assert.Contains("1200.5", xml);
+        Assert.Equal(artifact.SizeBytes, System.Text.Encoding.UTF8.GetByteCount(xml));
+    }
+
+    [Fact]
+    public async Task Saved_xml_is_not_duplicated_on_repeat()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        await FillAndValidateAsync(session, documentId);
+
+        using var first = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+        using var second = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+
+        var firstArtifact = await first.Content.ReadFromJsonAsync<DocumentXmlArtifactHttpResponse>(Json);
+        var secondArtifact = await second.Content.ReadFromJsonAsync<DocumentXmlArtifactHttpResponse>(Json);
+
+        Assert.Equal(firstArtifact!.Id, secondArtifact!.Id);
+        Assert.Equal(firstArtifact.Sha256, secondArtifact.Sha256);
+    }
+
+    [Fact]
+    public async Task Xml_requires_successful_check()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        // Документ не проверяли: собирать нечего.
+        using var notChecked = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+
+        Assert.Equal(HttpStatusCode.Conflict, notChecked.StatusCode);
+        Assert.Contains("DOCUMENT_NOT_VERIFIED", await notChecked.Content.ReadAsStringAsync());
+
+        // Проверка с ошибками тоже не даёт XML.
+        using var failed = await session.PostAsync($"/api/v1/documents/{documentId}/validate", body: null);
+        failed.EnsureSuccessStatusCode();
+
+        using var afterFailedCheck = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+        using var file = await session.GetAsync($"/api/v1/documents/{documentId}/xml");
+
+        Assert.Equal(HttpStatusCode.Conflict, afterFailedCheck.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, file.StatusCode);
+    }
+
+    [Fact]
+    public async Task Xml_of_edited_document_requires_new_check()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        await FillAndValidateAsync(session, documentId);
+
+        using var saved = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+        saved.EnsureSuccessStatusCode();
+
+        // После правки документа прежний артефакт остаётся, но новый по нему не собирается.
+        using var edit = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"999"}""")));
+        edit.EnsureSuccessStatusCode();
+
+        using var response = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Viewer_can_read_xml_but_not_save_it()
+    {
+        var (admin, documentId) = await CreateDocumentAsync();
+
+        await FillAndValidateAsync(admin, documentId);
+
+        using var saved = await admin.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+        saved.EnsureSuccessStatusCode();
+
+        var invite = await admin.IssueInviteCodeAsync(OrganizationRole.Viewer);
+        var viewer = await Session.StartAsync(Client);
+        var email = $"viewer-xml-{Guid.NewGuid():N}@example.ru";
+        await viewer.AcceptInviteAsync(invite.Code, email);
+        await viewer.LoginAsync(email);
+
+        using var file = await viewer.GetAsync($"/api/v1/documents/{documentId}/xml");
+        using var save = await viewer.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+
+        Assert.Equal(HttpStatusCode.OK, file.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, save.StatusCode);
+    }
+
+    [Fact]
     public async Task Create_document_requires_antiforgery_token()
     {
         var (session, documentId) = await CreateDocumentAsync();
@@ -671,6 +789,25 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
     }
 
     /// <summary>Версия схемы 01.07 с каталогом полей: без неё документ не создать.</summary>
+    /// <summary>Заполняет ТЭП и проводит успешную проверку: только после неё собирается XML.</summary>
+    private static async Task FillAndValidateAsync(Session session, long documentId)
+    {
+        using var filled = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"1200,5"}""")));
+        filled.EnsureSuccessStatusCode();
+
+        using var check = await session.PostAsync($"/api/v1/documents/{documentId}/validate", body: null);
+
+        var raw = await check.Content.ReadAsStringAsync();
+        Assert.True(check.StatusCode == HttpStatusCode.OK, $"Проверка не прошла ({(int)check.StatusCode}): {raw}");
+
+        var result = JsonSerializer.Deserialize<DocumentCheckHttpResponse>(raw, Json)!;
+
+        Assert.True(result.Ok, string.Join("; ", result.Errors.Select(issue => $"{issue.Code}: {issue.Message}")));
+    }
+
     private async Task EnsureSchemaAsync()
     {
         await using var context = _fixture.NewContext();

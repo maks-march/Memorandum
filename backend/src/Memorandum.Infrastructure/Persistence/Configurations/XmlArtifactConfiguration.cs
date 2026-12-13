@@ -32,7 +32,14 @@ public sealed class XmlArtifactConfiguration : IEntityTypeConfiguration<XmlArtif
             .HasColumnName("size_bytes")
             .IsRequired();
 
+        // Содержимое файла: выгружается ровно то, что сохранили при сборке артефакта.
+        builder.Property(artifact => artifact.Content)
+            .HasColumnName("content")
+            .HasColumnType("text")
+            .IsRequired();
+
         builder.Ignore(artifact => artifact.SuggestedFileName);
+        builder.Ignore(artifact => artifact.SchemaCode);
 
         // Артефакт ссылается на проверку, по которой собран.
         builder.HasOne(artifact => artifact.Check)

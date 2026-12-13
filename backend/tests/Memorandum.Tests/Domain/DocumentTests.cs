@@ -189,10 +189,11 @@ public sealed class DocumentTests
         var document = NewDocument();
 
         var check = document.RecordCheck(true, [], TestHelpers.Now);
-        var artifact = document.RecordXml(check, new string('b', 64), 2048, TestHelpers.Now);
+        var artifact = document.RecordXml(check, new string('b', 64), 2048, TestHelpers.Now, content: "<Документ />");
 
         Assert.Equal(DocumentStatus.Verified, document.Status);
         Assert.Equal(2048, artifact.SizeBytes);
+        Assert.Equal("<Документ />", artifact.Content);
         Assert.Single(document.XmlArtifacts);
         Assert.True(document.CanDownloadXml);
     }

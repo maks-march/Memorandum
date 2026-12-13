@@ -610,6 +610,11 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("check_id");
 
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("content");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
