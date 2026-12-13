@@ -59,6 +59,15 @@ public sealed class Document : AuditableEntity
     /// <summary>Статус до архивации: восстановление возвращает именно его.</summary>
     public DocumentStatus? StatusBeforeArchiving { get; private set; }
 
+    /// <summary>
+    /// Номер правки содержимого: растёт при каждом изменении. По нему видно,
+    /// относится ли результат проверки к текущему содержимому.
+    /// </summary>
+    public int DataVersion { get; private set; } = 1;
+
+    /// <summary>Номер правки, которую проверила последняя успешная проверка.</summary>
+    public int? VerifiedDataVersion { get; private set; }
+
     public IReadOnlyCollection<DocumentParticipant> Participants => _participants;
 
     public IReadOnlyCollection<DocumentVersion> Versions => _versions;
@@ -76,7 +85,14 @@ public sealed class Document : AuditableEntity
         ? null
         : _checks.MaxBy(check => check.CheckedAt);
 
-    public bool CanDownloadXml => Status == DocumentStatus.Verified && LastCheck is { Ok: true };
+    /// <summary>
+    /// Выгрузка разрешена, только если проверено именно текущее содержимое:
+    /// правка после проверки возвращает черновик, и прежний XML уже не описывает документ.
+    /// </summary>
+    public bool CanDownloadXml =>
+        Status == DocumentStatus.Verified
+        && LastCheck is { Ok: true }
+        && VerifiedDataVersion == DataVersion;
 
     public static Document Create(
         Project project,
@@ -277,20 +293,57 @@ public sealed class Document : AuditableEntity
         IReadOnlyCollection<DocumentCheckIssue> issues,
         DateTime utcNow,
         string? createdBy = null,
-        string? xmlText = null)
+        string? xmlText = null,
+        IReadOnlyCollection<DocumentContour>? contours = null)
     {
         ArgumentNullException.ThrowIfNull(issues);
 
         if (IsArchived)
             throw new ConflictException(ErrorCodes.DocumentArchived, "Нельзя проверить архивный документ.");
 
-        var check = new DocumentCheck(this, SchemaVersionId, ok, issues, utcNow, createdBy, xmlText);
+        var check = new DocumentCheck(
+            this,
+            SchemaVersionId,
+            ok,
+            issues,
+            utcNow,
+            createdBy,
+            xmlText,
+            ContoursOf(contours),
+            DataVersion);
+
         _checks.Add(check);
 
         Status = ok ? DocumentStatus.Verified : DocumentStatus.HasErrors;
+
+        // Проверенная правка фиксируется: XML после правки не выгружается.
+        if (ok)
+            VerifiedDataVersion = DataVersion;
+
         Touch(utcNow, createdBy);
 
         return check;
+    }
+
+    /// <summary>Коды выполненных контуров: по ним видно, что именно проверяли.</summary>
+    private static IReadOnlyList<DocumentContour> ContoursOf(IReadOnlyCollection<DocumentContour>? contours) =>
+        contours is { Count: > 0 }
+            ? contours.Distinct().OrderBy(contour => (int)contour).ToArray()
+            : Enum.GetValues<DocumentContour>();
+
+    /// <summary>
+    /// Проверка не подтверждает документ целиком: отметка проверенной правки снимается,
+    /// иначе XML выгружался бы по проверке, которой не было.
+    /// </summary>
+    public void InvalidateCheck()
+    {
+        if (VerifiedDataVersion is null)
+            return;
+
+        VerifiedDataVersion = null;
+
+        if (Status == DocumentStatus.Verified)
+            Status = DocumentStatus.Draft;
     }
 
     /// <summary>Артефакт XML: сохраняется только для проверенного документа.</summary>
@@ -402,6 +455,9 @@ public sealed class Document : AuditableEntity
     /// </summary>
     private void Reopen()
     {
+        // Номер правки растёт всегда: даже черновик после проверки стал другим документом.
+        DataVersion++;
+
         if (Status is DocumentStatus.Verified or DocumentStatus.HasErrors)
             Status = DocumentStatus.Draft;
     }

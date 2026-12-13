@@ -1,6 +1,7 @@
 using Memorandum.Application.Abstractions;
 using Memorandum.Application.Common;
 using Memorandum.Domain.Common;
+using Memorandum.Domain.Dictionaries;
 using Memorandum.Domain.Documents;
 using Memorandum.Domain.Interfaces;
 using Memorandum.Domain.Organizations;
@@ -23,6 +24,7 @@ public sealed class SeedService(
     IProjectRepository projects,
     IDocumentRepository documents,
     ISchemaVersionRepository schemas,
+    IDictionaryRepository dictionaries,
     ICredentialRepository credentials,
     IPasswordHasher passwordHasher,
     IUnitOfWork unitOfWork,
@@ -37,13 +39,17 @@ public sealed class SeedService(
             return Result<SeedReport>.Failure(validation.Error);
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
-        var report = new SeedReport(0, 0, 0, 0, 0, 0);
+        var report = new SeedReport(0, 0, 0, 0, 0, 0, 0);
 
         var organization = await EnsureOrganizationAsync(data.Organization!, now, cancellationToken);
         report = report with { OrganizationsCreated = organization.Created ? 1 : 0 };
 
         var schemaVersions = await EnsureSchemasAsync(data.SchemaVersions, now, cancellationToken);
         report = report with { SchemaVersionsCreated = schemaVersions.Created };
+
+        // Справочники до проектов: формы и проверка документов читают значения словарей.
+        var dictionariesCreated = await EnsureDictionariesAsync(data.Dictionaries ?? [], now, cancellationToken);
+        report = report with { DictionariesCreated = dictionariesCreated };
 
         var accounts = new Dictionary<string, User>(StringComparer.OrdinalIgnoreCase);
         var createdUsers = 0;
@@ -104,15 +110,72 @@ public sealed class SeedService(
     }
 
 
+    /// <summary>
+    /// Справочники: общие значения сервиса и значения XSD-словарей версии схемы.
+    /// Повторный запуск ищет элемент по виду, коду и версии и не создаёт дубль.
+    /// </summary>
+    private async Task<int> EnsureDictionariesAsync(
+        IReadOnlyList<SeedDictionaryItem> items,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        if (items.Count == 0)
+            return 0;
+
+        var created = 0;
+
+        foreach (var seed in items)
+        {
+            if (!Enum.TryParse<DictionaryKind>(seed.Kind, ignoreCase: true, out var kind))
+                continue;
+
+            var reference = string.IsNullOrWhiteSpace(seed.ReferenceCode) ? null : seed.ReferenceCode.Trim();
+            var version = string.IsNullOrWhiteSpace(seed.Version) ? "seed" : seed.Version.Trim();
+
+            // Значения схемы различаются по версии: у 01.06 и 01.07 свои списки.
+            var existing = reference is null
+                ? (await dictionaries.GetActiveAsync(kind, cancellationToken: cancellationToken))
+                    .FirstOrDefault(item => string.Equals(item.Code, seed.Code, StringComparison.OrdinalIgnoreCase))
+                : (await dictionaries.GetByReferenceAsync(reference, version, cancellationToken))
+                    .FirstOrDefault(item => string.Equals(item.Code, seed.Code, StringComparison.OrdinalIgnoreCase));
+
+            if (existing is not null)
+                continue;
+
+            var item = Dictionary.Create(
+                kind,
+                seed.Code,
+                seed.Name,
+                version,
+                now,
+                seed.ParentCode,
+                seed.SortOrder,
+                Author);
+
+            if (reference is not null)
+                item.SetReference(reference, now, Author);
+
+            await dictionaries.AddAsync(item, cancellationToken);
+            created++;
+        }
+
+        if (created > 0)
+            await SaveAsync(cancellationToken);
+
+        return created;
+    }
+
     /// <summary>Замечание демо-документа со статусом «с ошибками».</summary>
     private static readonly IReadOnlyCollection<DocumentCheckIssue> SeedIssues =
     [
         new(
             DocumentIssueSeverity.Error,
-            "object.name.required",
+            DocumentIssueCodes.RequiredMissing,
             "Не заполнено наименование объекта капитального строительства.",
             DocumentSectionCode.Object,
-            "objectName"),
+            "object.name",
+            DocumentContour.Fields,
+            "/Документ/Объект/Наименование"),
     ];
 
     /// <summary>Сохранение с переводом конфликта уникальности в ошибку приложения.</summary>
@@ -264,6 +327,10 @@ public sealed class SeedService(
             var schema = schemaVersions[seedDocument.SchemaCode!.Trim()];
 
             var document = Document.Create(project, organization, schema, seedDocument.Title, now, Author);
+
+            // Содержимое до проверки: проверенный документ должен проходить проверку.
+            if (seedDocument.Data is { Length: > 0 } data)
+                document.ReplaceData(data, now, Author);
 
             // Статус задаётся результатом проверки: иначе он не воспроизводим доменом.
             if (string.Equals(seedDocument.Status, "verified", StringComparison.OrdinalIgnoreCase))

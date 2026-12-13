@@ -51,6 +51,15 @@ public static class ErrorCodes
     /// <summary>Проверено только то, что описано каталогом: часть разделов без полей.</summary>
     public const string PartialCheck = "PARTIAL_CHECK";
 
+    // манифест полей и комплект схемы
+    public const string ManifestNotFound = "MANIFEST_NOT_FOUND";
+    public const string ManifestInvalid = "MANIFEST_INVALID";
+    public const string SchemaNoXsd = "SCHEMA_NO_XSD";
+    public const string SchemaMultipleRoots = "SCHEMA_MULTIPLE_ROOTS";
+    public const string SchemaXslInvalid = "SCHEMA_XSL_INVALID";
+    public const string SchemaImmutable = "SCHEMA_IMMUTABLE";
+    public const string ZipUnsafePath = "ZIP_UNSAFE_PATH";
+
     // версии схем
     public const string SchemaNotFound = "SCHEMA_NOT_FOUND";
     public const string SchemaInactive = "SCHEMA_INACTIVE";

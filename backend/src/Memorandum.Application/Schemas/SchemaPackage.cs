@@ -3,6 +3,8 @@ using System.Text;
 using System.Text.Json;
 using System.Xml;
 using System.Xml.Schema;
+using Memorandum.Domain.Common;
+using Memorandum.Domain.Documents;
 using Memorandum.Domain.Schemas;
 
 namespace Memorandum.Application.Schemas;
@@ -22,14 +24,26 @@ public sealed record SchemaPackageEntry(
 /// <param name="EntryPoint">Путь к корневому XSD внутри комплекта.</param>
 /// <param name="TargetNamespace">Целевое пространство имён корневого XSD.</param>
 /// <param name="CompileError">Текст ошибки компиляции; <c>null</c> — набор собрался.</param>
+/// <param name="ManifestSchemaCode">Код версии из манифеста: должен совпадать с кодом загрузки.</param>
+/// <param name="ManifestSha256">Хеш разобранного манифеста: входит в ETag формы.</param>
+/// <param name="Warnings">Замечания приёма: форма рабочая, но что-то не сохранено.</param>
+/// <param name="Dictionaries">Значения справочников, выгруженные из XSD комплекта.</param>
 public sealed record SchemaPackageArchive(
     IReadOnlyList<SchemaPackageEntry> Entries,
     IReadOnlyList<SchemaField> Fields,
     string? EntryPoint,
     string? TargetNamespace,
-    string? CompileError)
+    string? CompileError,
+    string? ManifestSchemaCode = null,
+    string? ManifestSha256 = null,
+    IReadOnlyList<string>? Warnings = null,
+    IReadOnlyList<SchemaDictionaryValue>? Dictionaries = null)
 {
     public bool IsValid => CompileError is null;
+
+    public IReadOnlyList<string> WarningsOrEmpty => Warnings ?? [];
+
+    public IReadOnlyList<SchemaDictionaryValue> DictionariesOrEmpty => Dictionaries ?? [];
 }
 
 /// <summary>
@@ -63,15 +77,15 @@ public static class SchemaPackage
         ArgumentNullException.ThrowIfNull(archive);
 
         List<SchemaPackageEntry> entries;
-        SchemaField[] fields;
+        SchemaManifest manifest;
 
         try
         {
             using var stream = new MemoryStream(archive);
             using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
 
-            entries = ReadEntries(zip, out var manifest);
-            fields = ReadManifest(manifest);
+            entries = ReadEntries(zip, out var manifestJson);
+            manifest = ReadManifest(manifestJson);
         }
         catch (InvalidDataException)
         {
@@ -95,7 +109,22 @@ public static class SchemaPackage
 
         var compileError = Compile(entries, entryPoint, out var targetNamespace);
 
-        return new SchemaPackageArchive(entries, fields, entryPoint, targetNamespace, compileError);
+        // Справочники нужны только у собранного комплекта: у нерабочей схемы
+        // значения перечислений всё равно не примутся при проверке документа.
+        var dictionaries = compileError is null
+            ? SchemaDictionaries.Extract(entries, manifest.Fields)
+            : [];
+
+        return new SchemaPackageArchive(
+            entries,
+            manifest.Fields,
+            entryPoint,
+            targetNamespace,
+            compileError,
+            manifest.SchemaCode,
+            manifest.Sha256,
+            manifest.Warnings,
+            dictionaries);
     }
 
     /// <summary>Хеш комплекта: от упорядоченного списка «путь + содержимое».</summary>
@@ -149,43 +178,80 @@ public static class SchemaPackage
         return entries;
     }
 
-    /// <summary>Каталог полей: обязателен, иначе проверять документы будет не по чему.</summary>
-    private static SchemaField[] ReadManifest(string? manifest)
+    /// <summary>
+    /// Каталог полей из манифеста: обязателен, иначе проверять документы будет не по чему.
+    /// </summary>
+    /// <remarks>
+    /// Манифест принимается в формате схемы (<c>{schemaCode, fields: [...]}</c>) и в
+    /// старом виде — просто массивом полей. Замечания приёма не мешают публикации:
+    /// форма работает, но администратор видит, что не сохранено.
+    /// </remarks>
+    private static SchemaManifest ReadManifest(string? manifestJson)
     {
-        if (string.IsNullOrWhiteSpace(manifest))
-            throw new SchemaPackageException($"В архиве нет {ManifestName}: без каталога полей схему нельзя опубликовать.");
+        if (string.IsNullOrWhiteSpace(manifestJson))
+            throw new SchemaPackageException($"{ErrorCodes.ManifestNotFound}: в архиве нет {ManifestName}.");
 
-        SchemaManifestItem[]? items;
+        SchemaManifestDocument? document;
 
         try
         {
-            items = JsonSerializer.Deserialize<SchemaManifestItem[]>(manifest, ManifestJson);
+            // Два вида файла: объект схемы ({schemaCode, fields}) и просто массив полей.
+            document = manifestJson.TrimStart().StartsWith('[')
+                ? new SchemaManifestDocument(
+                    Fields: JsonSerializer.Deserialize<SchemaManifestItem[]>(manifestJson, ManifestJson))
+                : JsonSerializer.Deserialize<SchemaManifestDocument>(manifestJson, ManifestJson);
         }
         catch (JsonException exception)
         {
-            throw new SchemaPackageException($"{ManifestName} не разбирается как JSON: {exception.Message}");
+            throw new SchemaPackageException(
+                $"{ErrorCodes.ManifestInvalid}: {ManifestName} не разбирается как JSON: {exception.Message}");
         }
 
-        if (items is not { Length: > 0 })
-            throw new SchemaPackageException($"{ManifestName} пуст: опишите хотя бы одно поле.");
+        if (document?.Fields is not { Count: > 0 })
+            throw new SchemaPackageException($"{ErrorCodes.ManifestInvalid}: {ManifestName} пуст, опишите хотя бы одно поле.");
 
-        var fields = new SchemaField[items.Length];
+        var warnings = new List<string>();
+        var fields = new List<SchemaField>(document.Fields.Count);
+        var duplicates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        for (var index = 0; index < items.Length; index++)
+        for (var index = 0; index < document.Fields.Count; index++)
         {
-            var item = items[index];
+            var item = document.Fields[index];
+
+            // Идентификатор поля — ключ значений в содержимом документа: дубль ломает прогресс.
+            if (!seen.Add(item.FieldId ?? string.Empty))
+            {
+                duplicates.Add(item.FieldId ?? "(без fieldId)");
+                continue;
+            }
 
             if (!Enum.TryParse<FieldKind>(item.Kind, ignoreCase: true, out var kind))
                 throw new SchemaPackageException(
-                    $"Поле «{item.FieldId}»: неизвестный kind «{item.Kind}». Допустимо: {string.Join(", ", Enum.GetNames<FieldKind>())}.");
+                    $"{ErrorCodes.ManifestInvalid}: поле «{item.FieldId}» — неизвестный kind «{item.Kind}». "
+                    + $"Допустимо: {string.Join(", ", Enum.GetNames<FieldKind>())}.");
 
-            if (!Domain.Documents.DocumentSections.All.Contains(item.Section ?? string.Empty, StringComparer.OrdinalIgnoreCase))
+            if (!DocumentSections.All.Contains(item.Section ?? string.Empty, StringComparer.OrdinalIgnoreCase))
                 throw new SchemaPackageException(
-                    $"Поле «{item.FieldId}»: неизвестный section «{item.Section}». Допустимо: {string.Join(", ", Domain.Documents.DocumentSections.All)}.");
+                    $"{ErrorCodes.ManifestInvalid}: поле «{item.FieldId}» — неизвестный section «{item.Section}». "
+                    + $"Допустимо: {string.Join(", ", DocumentSections.All)}.");
+
+            var format = item.Format;
+
+            // Формат длиннее лимита колонки не сохраняем: лучше без подсказки, чем без поля.
+            if (format is { Length: > SchemaField.FormatMaxLength })
+            {
+                warnings.Add($"Поле «{item.FieldId}»: формат длиннее {SchemaField.FormatMaxLength} символов — не сохранён.");
+                format = null;
+            }
+
+            // Правила поля проверяются при приёме: нерабочее правило в каталоге
+            // всплыло бы только на проверке документа, когда править некому.
+            var rules = SerializeRules(item.Rules, item.FieldId, warnings);
 
             try
             {
-                fields[index] = SchemaField.Define(
+                fields.Add(SchemaField.Define(
                     item.FieldId,
                     item.Section,
                     item.Label,
@@ -193,19 +259,62 @@ public static class SchemaPackage
                     item.Required,
                     item.SortOrder == 0 ? index + 1 : item.SortOrder,
                     item.Dictionary,
-                    item.Format,
+                    format,
                     item.Hint,
                     item.Group,
-                    item.XmlPath);
+                    item.XmlPath,
+                    rules,
+                    item.Min,
+                    item.Max,
+                    item.MaxLength));
             }
             catch (Domain.Common.DomainException exception)
             {
-                throw new SchemaPackageException($"Поле «{item.FieldId}»: {exception.Message}");
+                throw new SchemaPackageException($"{ErrorCodes.ManifestInvalid}: поле «{item.FieldId}» — {exception.Message}");
             }
         }
 
-        return fields;
+        if (duplicates.Count > 0)
+            throw new SchemaPackageException(
+                $"{ErrorCodes.ManifestInvalid}: повторяющиеся fieldId — {string.Join(", ", duplicates)}.");
+
+        return new SchemaManifest(fields, document.SchemaCode, Hash(manifestJson), warnings);
     }
+
+    /// <summary>
+    /// Правила поля обратно в JSON каталога: домен хранит их строкой, а проверяет
+    /// контур правил. Нерабочее правило — замечание приёма, а не отказ публикации.
+    /// </summary>
+    private static string? SerializeRules(
+        IReadOnlyList<SchemaManifestRule>? rules,
+        string? fieldId,
+        List<string> warnings)
+    {
+        if (rules is not { Count: > 0 })
+            return null;
+
+        var declared = new List<SchemaManifestRule>(rules.Count);
+
+        foreach (var rule in rules)
+        {
+            if (string.IsNullOrWhiteSpace(rule.When))
+            {
+                warnings.Add($"Поле «{fieldId}»: правило без условия не сохранено.");
+                continue;
+            }
+
+            declared.Add(rule);
+        }
+
+        if (declared.Count == 0)
+            return null;
+
+        return JsonSerializer.Serialize(declared, ManifestJson);
+    }
+
+    /// <summary>Хеш манифеста: клиент кеширует форму по нему.</summary>
+    private static string Hash(string text) =>
+        Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
     /// <summary>
     /// Корневой XSD: схема, на которую не ссылаются другие файлы. Если таких несколько —
@@ -379,6 +488,30 @@ public static class SchemaPackage
     private sealed class SchemaPackageException(string message) : Exception(message);
 }
 
+/// <summary>Результат приёма манифеста: поля, хеш файла и замечания.</summary>
+/// <param name="Fields">Поля каталога в порядке файла.</param>
+/// <param name="SchemaCode">Код версии из манифеста.</param>
+/// <param name="Sha256">Хеш манифеста: входит в ETag формы.</param>
+/// <param name="Warnings">Замечания приёма: поле принято, но не полностью.</param>
+internal sealed record SchemaManifest(
+    IReadOnlyList<SchemaField> Fields,
+    string? SchemaCode,
+    string Sha256,
+    IReadOnlyList<string> Warnings);
+
+/// <summary>
+/// Файл <c>manifest.json</c> целиком: версия схемы и каталог полей.
+/// </summary>
+/// <param name="SchemaCode">Код версии, должен совпадать с <c>code</c> загрузки.</param>
+/// <param name="Version">Версия формата манифеста.</param>
+/// <param name="GeneratedAt">Когда манифест собран.</param>
+/// <param name="Fields">Поля каталога.</param>
+public sealed record SchemaManifestDocument(
+    string? SchemaCode = null,
+    int Version = 1,
+    DateTime? GeneratedAt = null,
+    IReadOnlyList<SchemaManifestItem>? Fields = null);
+
 /// <summary>Строка <c>manifest.json</c>: поле каталога в объявлении схемы.</summary>
 /// <param name="FieldId">Идентификатор поля: «раздел.поле».</param>
 /// <param name="Section">Код раздела документа.</param>
@@ -391,6 +524,10 @@ public static class SchemaPackage
 /// <param name="Hint">Подсказка под полем.</param>
 /// <param name="Group">Группа полей внутри раздела.</param>
 /// <param name="XmlPath">Путь в XML, куда попадает значение.</param>
+/// <param name="Rules">Условные правила поля: обязательность по условию, связь с другими полями.</param>
+/// <param name="Min">Нижняя граница числа.</param>
+/// <param name="Max">Верхняя граница числа.</param>
+/// <param name="MaxLength">Предел длины строки.</param>
 public sealed record SchemaManifestItem(
     string? FieldId,
     string? Section,
@@ -402,4 +539,20 @@ public sealed record SchemaManifestItem(
     string? Format = null,
     string? Hint = null,
     string? Group = null,
-    string? XmlPath = null);
+    string? XmlPath = null,
+    IReadOnlyList<SchemaManifestRule>? Rules = null,
+    decimal? Min = null,
+    decimal? Max = null,
+    int? MaxLength = null);
+
+/// <summary>
+/// Условное правило поля из манифеста: «когда выполнено условие — поле обязано быть
+/// заполнено». Условие — выражение вида <c>object.objectKind == 'Linear'</c>.
+/// </summary>
+/// <param name="When">Условие применения правила.</param>
+/// <param name="Required">При выполненном условии поле обязательно.</param>
+/// <param name="Message">Текст замечания для пользователя.</param>
+public sealed record SchemaManifestRule(
+    string? When,
+    bool Required = false,
+    string? Message = null);

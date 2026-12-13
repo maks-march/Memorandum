@@ -47,6 +47,15 @@ public sealed class DocumentConfiguration : IEntityTypeConfiguration<Document>
         builder.Property(document => document.DeletedAt)
             .HasColumnName("deleted_at");
 
+        // Номер правки содержимого: растёт при каждом изменении, по нему видно,
+        // относится ли результат проверки к текущим данным.
+        builder.Property(document => document.DataVersion)
+            .HasColumnName("data_version")
+            .IsRequired();
+
+        builder.Property(document => document.VerifiedDataVersion)
+            .HasColumnName("verified_data_version");
+
         // Статус до архивации: восстановление возвращает именно его.
         builder.Property(document => document.StatusBeforeArchiving)
             .HasColumnName("status_before_archiving")

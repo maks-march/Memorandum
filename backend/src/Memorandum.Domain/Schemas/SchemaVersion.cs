@@ -44,6 +44,9 @@ public sealed class SchemaVersion : AuditableEntity
     /// <summary>Хеш загруженного комплекта: по нему видно, что файлы не подменили.</summary>
     public string? Sha256 { get; private set; }
 
+    /// <summary>Хеш манифеста полей: клиент кеширует форму по нему.</summary>
+    public string? ManifestSha256 { get; private set; }
+
     /// <summary>Корневой XSD комплекта: с него начинается компиляция набора схем.</summary>
     public string? EntryPoint { get; private set; }
 
@@ -157,13 +160,15 @@ public sealed class SchemaVersion : AuditableEntity
         string? targetNamespace,
         IReadOnlyCollection<SchemaField>? fields,
         DateTime utcNow,
-        string? updatedBy = null)
+        string? updatedBy = null,
+        string? manifestSha256 = null)
     {
         ArgumentNullException.ThrowIfNull(fields);
 
         if (fields.Count == 0)
             throw new ValidationException(ErrorCodes.Validation, "В каталоге полей схемы нет полей.");
 
+        ManifestSha256 = Guard.Optional(manifestSha256, "Хеш манифеста", Sha256Length);
         EntryPoint = Guard.Required(entryPoint, "Корневой XSD", EntryPointMaxLength);
         TargetNamespace = Guard.Required(targetNamespace, "Пространство имён", NamespaceMaxLength);
         CompileMessage = null;

@@ -46,6 +46,11 @@ public static class DependencyInjection
         services.AddScoped<ISchemaPackageService, SchemaPackageService>();
         services.AddScoped<IOrganizationService, OrganizationService>();
         services.AddScoped<IDictionaryService, DictionaryService>();
+        services.AddScoped<IDictionaryCatalogService, DictionaryCatalogService>();
+
+        // Комплект XSD компилируется секундами: набор живёт в памяти процесса,
+        // поэтому кэш — singleton, а не срез запроса.
+        services.AddSingleton<Documents.Xml.SchemaSetCache>();
 
         services.AddScoped<IValidator<RegisterRequest>, RegisterRequestValidator>();
         services.AddScoped<IValidator<LoginRequest>, LoginRequestValidator>();

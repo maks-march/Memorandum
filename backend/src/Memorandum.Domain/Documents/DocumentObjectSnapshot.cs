@@ -36,6 +36,17 @@ public sealed class DocumentObjectSnapshot
 
     public string? OktmoName { get; private set; }
 
+    /// <summary>
+    /// Пустой снимок: у проверки может не быть загруженного документа (контур правил
+    /// гоняется и на содержимом без агрегата).
+    /// </summary>
+    public static DocumentObjectSnapshot Empty => new()
+    {
+        ObjectName = string.Empty,
+        WorkType = Projects.WorkType.Construction,
+        ObjectKind = Projects.ObjectKind.NonIndustrial,
+    };
+
     /// <summary>Копирование полей объекта из проекта.</summary>
     public static DocumentObjectSnapshot FromProject(Project project)
     {

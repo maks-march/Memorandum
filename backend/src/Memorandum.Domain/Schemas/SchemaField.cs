@@ -36,6 +36,7 @@ public sealed class SchemaField
     public const int HintMaxLength = 500;
     public const int GroupMaxLength = 100;
     public const int XmlPathMaxLength = 500;
+    public const int RulesMaxLength = 2000;
 
     private SchemaField()
     {
@@ -52,7 +53,11 @@ public sealed class SchemaField
         string? format = null,
         string? hint = null,
         string? group = null,
-        string? xmlPath = null)
+        string? xmlPath = null,
+        string? rules = null,
+        decimal? min = null,
+        decimal? max = null,
+        int? maxLength = null)
     {
         FieldId = Guard.Required(fieldId, "Идентификатор поля", FieldIdMaxLength);
         Section = Guard.Required(section, "Раздел", SectionMaxLength);
@@ -65,6 +70,10 @@ public sealed class SchemaField
         Hint = Guard.Optional(hint, "Подсказка", HintMaxLength);
         Group = Guard.Optional(group, "Группа", GroupMaxLength);
         XmlPath = Guard.Optional(xmlPath, "Путь в XML", XmlPathMaxLength);
+        Rules = Guard.Optional(rules, "Правила поля", RulesMaxLength);
+        Min = min;
+        Max = max;
+        MaxLength = maxLength;
     }
 
     /// <summary>
@@ -82,8 +91,27 @@ public sealed class SchemaField
         string? format = null,
         string? hint = null,
         string? group = null,
-        string? xmlPath = null) =>
-        new(fieldId, section, label, kind, required, sortOrder, dictionary, format, hint, group, xmlPath);
+        string? xmlPath = null,
+        string? rules = null,
+        decimal? min = null,
+        decimal? max = null,
+        int? maxLength = null) =>
+        new(
+            fieldId,
+            section,
+            label,
+            kind,
+            required,
+            sortOrder,
+            dictionary,
+            format,
+            hint,
+            group,
+            xmlPath,
+            rules,
+            min,
+            max,
+            maxLength);
 
     /// <summary>Стабильный идентификатор поля: по нему сохраняются значения и строится дифф.</summary>
     public string FieldId { get; private set; } = null!;
@@ -111,4 +139,20 @@ public sealed class SchemaField
     public string? XmlPath { get; private set; }
 
     public int SortOrder { get; private set; }
+
+    /// <summary>
+    /// Условные правила поля из манифеста: JSON-массив
+    /// <c>[{ "when": "object.objectKind == 'Linear'", "required": true, "message": "…" }]</c>.
+    /// Проверяются контуром <c>rules</c>, а не полевой проверкой.
+    /// </summary>
+    public string? Rules { get; private set; }
+
+    /// <summary>Нижняя граница числа из манифеста: <c>min</c>.</summary>
+    public decimal? Min { get; private set; }
+
+    /// <summary>Верхняя граница числа из манифеста: <c>max</c>.</summary>
+    public decimal? Max { get; private set; }
+
+    /// <summary>Предел длины строки из манифеста: <c>maxLength</c>.</summary>
+    public int? MaxLength { get; private set; }
 }

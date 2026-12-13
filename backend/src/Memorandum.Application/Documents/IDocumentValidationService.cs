@@ -16,4 +16,13 @@ public interface IDocumentValidationService
     Task<Result<DocumentCheckDto>> ValidateAsync(
         long documentId,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Проверка выбранными контурами и, при необходимости, одним разделом.
+    /// Проверка раздела не запускает XSD: полный XML по части данных не собрать.
+    /// </summary>
+    Task<Result<DocumentCheckDto>> ValidateAsync(
+        long documentId,
+        DocumentValidationRequest request,
+        CancellationToken cancellationToken = default);
 }

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Memorandum.Domain.Documents;
 
@@ -33,6 +34,28 @@ public sealed class DocumentCheckConfiguration : IEntityTypeConfiguration<Docume
 
         builder.Property(check => check.WarningCount)
             .HasColumnName("warning_count")
+            .IsRequired();
+
+        // Контуры проверки: список кодов строкой через запятую — значений немного.
+        builder.Property(check => check.Contours)
+            .HasColumnName("contours")
+            .HasMaxLength(60)
+            .HasConversion(
+                contours => string.Join(',', contours.Select(contour => contour.ToString())),
+                value => value.Length == 0
+                    ? new List<DocumentContour>()
+                    : value.Split(',', StringSplitOptions.RemoveEmptyEntries)
+                        .Select(contour => Enum.Parse<DocumentContour>(contour))
+                        .ToList(),
+                new ValueComparer<IReadOnlyCollection<DocumentContour>>(
+                    (left, right) => left!.SequenceEqual(right!),
+                    contours => contours.Aggregate(0, (hash, contour) => HashCode.Combine(hash, contour)),
+                    contours => contours.ToList()))
+            .IsRequired();
+
+        // Версия содержимого, которую проверили: по ней видно, устарел ли результат.
+        builder.Property(check => check.DataVersion)
+            .HasColumnName("data_version")
             .IsRequired();
 
         // Замечания проверки: структуру задаёт валидатор, поэтому jsonb.

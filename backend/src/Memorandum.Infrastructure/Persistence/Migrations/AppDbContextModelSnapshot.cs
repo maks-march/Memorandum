@@ -174,8 +174,8 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Code")
                         .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
                         .HasColumnName("code");
 
                     b.Property<DateTime>("CreatedAt")
@@ -203,6 +203,11 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(20)")
                         .HasColumnName("parent_code");
 
+                    b.Property<string>("ReferenceCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("reference_code");
+
                     b.Property<int>("SortOrder")
                         .HasColumnType("integer")
                         .HasColumnName("sort_order");
@@ -218,21 +223,30 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Version")
                         .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
                         .HasColumnName("version");
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ReferenceCode")
+                        .HasDatabaseName("ix_dictionaries_reference_code");
+
                     b.HasIndex("Kind", "Code")
                         .IsUnique()
-                        .HasDatabaseName("ux_dictionaries_kind_code");
+                        .HasDatabaseName("ux_dictionaries_kind_code")
+                        .HasFilter("reference_code IS NULL");
 
                     b.HasIndex("Kind", "ParentCode")
                         .HasDatabaseName("ix_dictionaries_kind_parent_code");
 
                     b.HasIndex("Kind", "IsActive", "SortOrder")
                         .HasDatabaseName("ix_dictionaries_kind_is_active_sort_order");
+
+                    b.HasIndex("ReferenceCode", "Version", "Code")
+                        .IsUnique()
+                        .HasDatabaseName("ux_dictionaries_reference_code_version_code")
+                        .HasFilter("reference_code IS NOT NULL");
 
                     b.ToTable("dictionaries", (string)null);
                 });
@@ -254,6 +268,10 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("jsonb")
                         .HasColumnName("data_json");
+
+                    b.Property<int>("DataVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("data_version");
 
                     b.Property<DateTime?>("DeletedAt")
                         .HasColumnType("timestamp with time zone")
@@ -301,6 +319,10 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(100)")
                         .HasColumnName("updated_by");
 
+                    b.Property<int?>("VerifiedDataVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("verified_data_version");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ResponsibleUserId");
@@ -332,9 +354,19 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("checked_at");
 
+                    b.Property<string>("Contours")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)")
+                        .HasColumnName("contours");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
+
+                    b.Property<int>("DataVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("data_version");
 
                     b.Property<long>("DocumentId")
                         .HasColumnType("bigint")
@@ -1109,6 +1141,11 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("is_default");
 
+                    b.Property<string>("ManifestSha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("manifest_sha256");
+
                     b.Property<DateTime?>("PublishedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("published_at");
@@ -1621,9 +1658,26 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                                 .HasColumnType("character varying(300)")
                                 .HasColumnName("label");
 
+                            b1.Property<decimal?>("Max")
+                                .HasColumnType("numeric")
+                                .HasColumnName("max_value");
+
+                            b1.Property<int?>("MaxLength")
+                                .HasColumnType("integer")
+                                .HasColumnName("max_length");
+
+                            b1.Property<decimal?>("Min")
+                                .HasColumnType("numeric")
+                                .HasColumnName("min_value");
+
                             b1.Property<bool>("Required")
                                 .HasColumnType("boolean")
                                 .HasColumnName("required");
+
+                            b1.Property<string>("Rules")
+                                .HasMaxLength(2000)
+                                .HasColumnType("character varying(2000)")
+                                .HasColumnName("rules");
 
                             b1.Property<string>("Section")
                                 .IsRequired()

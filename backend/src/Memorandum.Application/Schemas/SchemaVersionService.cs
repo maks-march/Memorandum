@@ -1,6 +1,8 @@
 using Memorandum.Application.Abstractions;
 using Memorandum.Application.Common;
+using Memorandum.Application.Documents.Xml;
 using Memorandum.Domain.Common;
+using Memorandum.Domain.Documents;
 using Memorandum.Domain.Schemas;
 
 namespace Memorandum.Application.Schemas;
@@ -72,9 +74,31 @@ public sealed class SchemaVersionService(
         if (schema is null)
             return Result<FormManifestDto>.Failure(Error.NotFound("Версия схемы", code));
 
-        // Версия комплекта — это хеш файлов: по нему клиент понимает, что форма устарела.
+        var fields = Map(schema);
+
+        // Разделы формы — те же десять разделов документа, что и в карточке:
+        // порядок фиксирован доменом, пустые разделы тоже приходят.
+        var sections = Enum.GetValues<DocumentSectionCode>()
+            .Select((section, index) => new FormManifestSectionDto(
+                DocumentSections.ToCode(section),
+                FormSectionTitles.Of(section),
+                index + 1,
+                fields.Where(field => string.Equals(
+                        field.Section,
+                        DocumentSections.ToCode(section),
+                        StringComparison.OrdinalIgnoreCase))
+                    .ToArray()))
+            .ToArray();
+
+        // ETag манифеста — хеш manifest.json; без манифеста остаётся хеш комплекта.
         return Result<FormManifestDto>.Success(
-            new FormManifestDto(schema.Code, schema.Title, schema.Sha256, Map(schema)));
+            new FormManifestDto(
+                schema.Code,
+                schema.Title,
+                schema.Sha256,
+                schema.ManifestSha256 ?? schema.Sha256,
+                sections,
+                fields));
     }
 
     /// <summary>Поля каталога в порядке вывода: раздел, затем порядок в разделе.</summary>
@@ -93,6 +117,11 @@ public sealed class SchemaVersionService(
                 field.Hint,
                 field.Group,
                 field.XmlPath,
-                field.SortOrder))
+                field.SortOrder,
+                field.Rules,
+                field.Min,
+                field.Max,
+                field.MaxLength,
+                DocumentXmlBuilder.SerializerVersion.ToString()))
             .ToArray();
 }

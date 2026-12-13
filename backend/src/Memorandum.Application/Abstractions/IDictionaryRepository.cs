@@ -16,4 +16,18 @@ public interface IDictionaryRepository
         string? query = null,
         string? parentCode = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Все значения справочников схемы: по ним считается каталог словарей.</summary>
+    Task<IReadOnlyList<Dictionary>> GetReferencesAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Значения одного справочника схемы: без фильтра активности — синхронизация видит все.</summary>
+    Task<IReadOnlyList<Dictionary>> GetByReferenceAsync(
+        string referenceCode,
+        string? version = null,
+        CancellationToken cancellationToken = default);
+
+    Task AddAsync(Dictionary item, CancellationToken cancellationToken = default);
+
+    /// <summary>Удаление значения: устаревшие значения справочника схемы не хранятся.</summary>
+    void Remove(Dictionary item);
 }

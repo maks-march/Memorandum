@@ -65,13 +65,17 @@ internal static class ResultMapping
             or ErrorCodes.ProjectHasDocuments or ErrorCodes.DocumentArchived
             or ErrorCodes.DocumentNotEditable or ErrorCodes.DocumentTitleDuplicate
             or ErrorCodes.DocumentNotVerified or ErrorCodes.SchemaInUse
+            or ErrorCodes.SchemaImmutable
             or ErrorCodes.ParticipantDuplicateGip or ErrorCodes.StaleVersion
             => StatusCodes.Status409Conflict,
         // Ссылка на справочник не разрешилась: версия схемы не найдена или не подходит.
         ErrorCodes.SchemaNotFound or ErrorCodes.SchemaInactive or ErrorCodes.SchemaMismatch
             or ErrorCodes.SchemaVersionInactive or ErrorCodes.ImportUnknownVersion
             // Комплект схемы не читается или не компилируется: запрос понятен, файл — нет.
-            or ErrorCodes.SchemaCompileFailed
+            or ErrorCodes.SchemaCompileFailed or ErrorCodes.ManifestNotFound
+            or ErrorCodes.ManifestInvalid or ErrorCodes.SchemaNoXsd
+            or ErrorCodes.SchemaMultipleRoots or ErrorCodes.SchemaXslInvalid
+            or ErrorCodes.ZipUnsafePath
             => StatusCodes.Status422UnprocessableEntity,
         _ => StatusCodes.Status400BadRequest,
     };

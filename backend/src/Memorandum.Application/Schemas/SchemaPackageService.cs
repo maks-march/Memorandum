@@ -25,6 +25,7 @@ public sealed class SchemaPackageService(
     IUnitOfWork unitOfWork,
     ICurrentUser currentUser,
     TimeProvider timeProvider,
+    Dictionaries.IDictionaryCatalogService dictionaries,
     IValidator<UploadSchemaVersionRequest> validator) : ISchemaPackageService
 {
     public async Task<Result<SchemaPackageDto>> UploadAsync(
@@ -63,6 +64,14 @@ public sealed class SchemaPackageService(
             return Result<SchemaPackageDto>.Failure(
                 Error.Business(ErrorCodes.SchemaCompileFailed, archive.CompileError!));
 
+        // Манифест описывает конкретную версию: чужой манифест ломает каталог полей.
+        if (archive.ManifestSchemaCode is { Length: > 0 } manifestCode
+            && !string.Equals(manifestCode.Trim(), code, StringComparison.OrdinalIgnoreCase))
+            return Result<SchemaPackageDto>.Failure(
+                Error.Business(
+                    ErrorCodes.SchemaMismatch,
+                    $"Манифест описывает версию {manifestCode}, а загружается {code}."));
+
         SchemaVersion version;
 
         try
@@ -96,7 +105,8 @@ public sealed class SchemaPackageService(
                 archive.TargetNamespace,
                 archive.Fields,
                 now,
-                currentUser.Name);
+                currentUser.Name,
+                archive.ManifestSha256);
 
             if (!request.IsActive)
                 version.Deactivate(now, currentUser.Name);
@@ -117,10 +127,17 @@ public sealed class SchemaPackageService(
             return Result<SchemaPackageDto>.Failure(Error.FromDomainException(exception));
         }
 
+        // Справочники схемы наполняются компиляцией: у 01.06 и 01.07 значения разные,
+        // вручную они не правятся, поэтому сбой синхронизации не отменяет публикацию
+        // комплекта — он виден в журнале, а значения обновятся следующей загрузкой.
+        if (archive.DictionariesOrEmpty.Count > 0)
+            await dictionaries.SyncAsync(code, archive.DictionariesOrEmpty, currentUser.Name, cancellationToken);
+
         // Комплект заменён у существующей версии: ответ 200, новая версия — 201.
         var created = existing is null;
 
-        return Result<SchemaPackageDto>.Success(new SchemaPackageDto(ToDto(version), Existing: !created));
+        return Result<SchemaPackageDto>.Success(
+            new SchemaPackageDto(ToDto(version), Existing: !created, archive.WarningsOrEmpty));
     }
 
     /// <summary>Версия по умолчанию одна на сервис: прежнюю снимаем тем же сохранением.</summary>

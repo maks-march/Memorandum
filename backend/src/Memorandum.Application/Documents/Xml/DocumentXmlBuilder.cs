@@ -10,13 +10,21 @@ namespace Memorandum.Application.Documents.Xml;
 /// <remarks>
 /// Структура берётся из <see cref="SchemaField.XmlPath"/>: путь «/Документ/ТЭП/Площадь»
 /// задаёт корень и вложенность элементов. Поля без пути в XML не попадают.
+/// Порядок элементов задаёт <c>xs:sequence</c> скомпилированной схемы: порядок каталога
+/// описывает форму, а не выгрузку, и на полной схеме расходится с ней.
 /// Пространство имён — <see cref="SchemaVersion.TargetNamespace"/> корневого XSD,
 /// иначе выгрузка не пройдёт проверку по схеме.
 /// </remarks>
 public static class DocumentXmlBuilder
 {
+    /// <summary>
+    /// Версия правил сериализации: растёт при любом изменении выгрузки, чтобы
+    /// сохранённый артефакт можно было отличить от собранного по новым правилам.
+    /// </summary>
+    public const int SerializerVersion = 2;
+
     /// <summary>XML документа: значения из разделов, разложенные по путям каталога.</summary>
-    public static XDocument Build(string? dataJson, SchemaVersion schema)
+    public static XDocument Build(string? dataJson, SchemaVersion schema, CompiledSchema? compiled = null)
     {
         ArgumentNullException.ThrowIfNull(schema);
 
@@ -45,6 +53,8 @@ public static class DocumentXmlBuilder
         if (rootName.Length == 0)
             rootName = "Документ";
 
+        // Атрибутов в корне нет: комплект Минстроя их не объявляет, а лишний атрибут —
+        // ошибка XSD. Версия схемы уходит в заголовки ответа и в артефакт.
         var root = new XElement(Name(rootName, schema.TargetNamespace));
 
         foreach (var field in schema.Fields.OrderBy(field => field.SortOrder))
@@ -70,12 +80,56 @@ public static class DocumentXmlBuilder
             Add(root, segments[1..], Normalize(value, field.Kind), schema.TargetNamespace);
         }
 
+        // Порядок схемы применяется после сборки: элементы уже на месте,
+        // и менять их местами дешевле, чем выстраивать обход каталога.
+        if (compiled is not null)
+            Sort(root, compiled);
+
         return new XDocument(new XDeclaration("1.0", "utf-8", null), root);
     }
 
     /// <summary>XML строкой: так его хешируют, сохраняют и отдают клиенту.</summary>
-    public static string BuildString(string? dataJson, SchemaVersion schema) =>
-        Build(dataJson, schema).ToString(SaveOptions.DisableFormatting);
+    public static string BuildString(string? dataJson, SchemaVersion schema, CompiledSchema? compiled = null) =>
+        Build(dataJson, schema, compiled).ToString(SaveOptions.DisableFormatting);
+
+    /// <summary>
+    /// Порядок потомков по <c>xs:sequence</c>. Элементы, которых в схеме нет, остаются
+    /// в конце: их отсутствие — дело XSD-контура, а не сборки.
+    /// </summary>
+    private static void Sort(XElement element, CompiledSchema compiled)
+    {
+        var path = PathOf(element);
+        var children = element.Elements().ToArray();
+
+        if (children.Length > 1)
+        {
+            var ordered = children
+                .Select((child, index) => new
+                {
+                    Child = child,
+                    Position = compiled.Position(path, child.Name.LocalName),
+                    Index = index,
+                })
+                .OrderBy(item => item.Position < 0 ? int.MaxValue : item.Position)
+                .ThenBy(item => item.Index)
+                .ToArray();
+
+            if (!ordered.Select(item => item.Child).SequenceEqual(children))
+            {
+                element.RemoveNodes();
+
+                foreach (var item in ordered)
+                    element.Add(item.Child);
+            }
+        }
+
+        foreach (var child in element.Elements().ToArray())
+            Sort(child, compiled);
+    }
+
+    /// <summary>Путь элемента в терминах схемы: без пространства имён и индексов.</summary>
+    private static string PathOf(XElement element) =>
+        string.Concat(element.AncestorsAndSelf().Reverse().Select(node => $"/{node.Name.LocalName}"));
 
     private static void Add(XElement root, string[] segments, string value, string? targetNamespace)
     {

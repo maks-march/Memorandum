@@ -30,19 +30,39 @@ public sealed record SchemaFieldDto(
     string? Hint,
     string? Group,
     string? XmlPath,
-    int SortOrder);
+    int SortOrder,
+    string? Rules = null,
+    decimal? Min = null,
+    decimal? Max = null,
+    int? MaxLength = null,
+    string? SerializerVersion = null);
 
 /// <summary>
-/// Манифест формы: версия схемы и её каталог полей.
+/// Манифест формы: версия схемы и её каталог полей, сгруппированный по разделам.
 /// </summary>
 /// <param name="SchemaCode">Код версии схемы.</param>
 /// <param name="SchemaTitle">Название редакции.</param>
 /// <param name="Version">Версия комплекта (хеш), по которой читается форма.</param>
-/// <param name="Fields">Поля в порядке вывода.</param>
+/// <param name="ManifestSha256">Хеш манифеста: значение <c>ETag</c> для кеша формы.</param>
+/// <param name="Sections">Разделы в порядке вывода документа.</param>
+/// <param name="Fields">Плоский каталог полей: удобен для поиска по <c>fieldId</c>.</param>
 public sealed record FormManifestDto(
     string SchemaCode,
     string SchemaTitle,
     string? Version,
+    string? ManifestSha256,
+    IReadOnlyList<FormManifestSectionDto> Sections,
+    IReadOnlyList<SchemaFieldDto> Fields);
+
+/// <summary>Раздел формы: заголовок и его поля.</summary>
+/// <param name="Code">Код раздела документа.</param>
+/// <param name="Title">Название раздела для формы.</param>
+/// <param name="Order">Порядок раздела в документе.</param>
+/// <param name="Fields">Поля раздела в порядке каталога.</param>
+public sealed record FormManifestSectionDto(
+    string Code,
+    string Title,
+    int Order,
     IReadOnlyList<SchemaFieldDto> Fields);
 
 /// <summary>Файл комплекта версии схемы.</summary>

@@ -45,6 +45,10 @@ public sealed class SchemaVersionConfiguration : IEntityTypeConfiguration<Schema
             .HasColumnName("sha256")
             .HasMaxLength(SchemaVersion.Sha256Length);
 
+        builder.Property(version => version.ManifestSha256)
+            .HasColumnName("manifest_sha256")
+            .HasMaxLength(SchemaVersion.Sha256Length);
+
         builder.Property(version => version.EntryPoint)
             .HasColumnName("entry_point")
             .HasMaxLength(SchemaVersion.EntryPointMaxLength);
@@ -135,6 +139,12 @@ public sealed class SchemaVersionConfiguration : IEntityTypeConfiguration<Schema
                 .HasColumnName("xml_path")
                 .HasMaxLength(SchemaField.XmlPathMaxLength);
             fields.Property(field => field.SortOrder).HasColumnName("sort_order").IsRequired();
+            fields.Property(field => field.Rules)
+                .HasColumnName("rules")
+                .HasMaxLength(SchemaField.RulesMaxLength);
+            fields.Property(field => field.Min).HasColumnName("min_value");
+            fields.Property(field => field.Max).HasColumnName("max_value");
+            fields.Property(field => field.MaxLength).HasColumnName("max_length");
             fields.HasKey("schema_version_id", nameof(SchemaField.FieldId));
         });
     }

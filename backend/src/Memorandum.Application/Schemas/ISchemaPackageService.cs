@@ -18,7 +18,11 @@ public sealed record UploadSchemaVersionRequest(
 /// <summary>Итог загрузки комплекта: состояние версии и результат компиляции.</summary>
 /// <param name="Version">Версия схемы с метаданными и каталогом полей.</param>
 /// <param name="Existing">Комплект заменён у уже существовавшей версии.</param>
-public sealed record SchemaPackageDto(SchemaVersionDetailsDto Version, bool Existing);
+/// <param name="Warnings">Замечания приёма манифеста: что не сохранилось и почему.</param>
+public sealed record SchemaPackageDto(
+    SchemaVersionDetailsDto Version,
+    bool Existing,
+    IReadOnlyList<string> Warnings);
 
 /// <summary>
 /// Публикация комплекта схемы администратором сервиса: распаковка архива,

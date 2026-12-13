@@ -262,23 +262,7 @@ public sealed class DocumentEditorService(
 
         var checks = document.Checks
             .OrderByDescending(check => check.CheckedAt)
-            .Select(check => new DocumentCheckDto(
-                check.Id,
-                check.Ok,
-                schemaCode,
-                check.CheckedAt,
-                check.UpdatedBy,
-                check.Issues
-                    .Select(issue => new DocumentCheckIssueDto(
-                        issue.Field ?? string.Empty,
-                        issue.Section is { } section ? DocumentSections.ToCode(section) : string.Empty,
-                        issue.Code,
-                        issue.Severity.ToString(),
-                        issue.Message,
-                        XmlPath: null))
-                    .ToArray(),
-                check.ErrorCount,
-                check.WarningCount))
+            .Select(check => DocumentCheckRules.ToDto(check, schemaCode, document.DataVersion))
             .ToArray();
 
         return Result<IReadOnlyList<DocumentCheckDto>>.Success(checks);

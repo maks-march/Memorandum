@@ -5,6 +5,7 @@ using Memorandum.Domain.Common;
 using Memorandum.Domain.Documents;
 using Memorandum.Domain.Interfaces;
 using Memorandum.Domain.Schemas;
+using Memorandum.Application.Schemas;
 
 namespace Memorandum.Application.Documents;
 
@@ -118,7 +119,7 @@ public sealed class DocumentPreviewService(
         // Каталога нет: показываем раздел как есть, без подписей.
         return new DocumentPreviewSectionDto(
             code,
-            SectionTitle(section),
+            FormSectionTitles.Of(section),
             fields.Length > 0
                 ? fields.Any(field => field.Value.Length > 0)
                 : data.ValueKind != System.Text.Json.JsonValueKind.Undefined,
@@ -138,20 +139,4 @@ public sealed class DocumentPreviewService(
             document.Object.OktmoCode,
             document.Object.WorkType.ToString(),
             document.Object.ObjectKind.ToString());
-
-    /// <summary>Название раздела для печати: в каталоге их нет, они заданы доменом.</summary>
-    private static string SectionTitle(DocumentSectionCode section) => section switch
-    {
-        DocumentSectionCode.Object => "Сведения об объекте",
-        DocumentSectionCode.Participants => "Участники",
-        DocumentSectionCode.Specialists => "Ответственные специалисты",
-        DocumentSectionCode.Basis => "Основания для разработки",
-        DocumentSectionCode.Tep => "Технико-экономические показатели",
-        DocumentSectionCode.Composition => "Состав проектной документации",
-        DocumentSectionCode.Normatives => "Нормативные документы",
-        DocumentSectionCode.Surveys => "Инженерные изыскания",
-        DocumentSectionCode.Climate => "Климатическая характеристика",
-        DocumentSectionCode.Extra => "Прочие сведения",
-        _ => section.ToString(),
-    };
 }

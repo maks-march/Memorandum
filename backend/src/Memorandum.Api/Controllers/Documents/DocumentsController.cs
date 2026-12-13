@@ -436,15 +436,19 @@ public sealed class DocumentsController(
         return result.IsSuccess ? NoContent() : result.Error.ToProblem(this);
     }
 
-    /// <summary>Проверить документ по каталогу полей версии схемы.</summary>
+    /// <summary>Проверить документ по схеме версии: контуры fields, rules и xsd.</summary>
     /// <remarks>
-    /// Проверяются обязательные поля и формат значений; ошибка — замечание с Severity
-    /// <c>Error</c>, успешная проверка разрешает выгрузку XML. Результат пишется
-    /// в историю проверок и меняет статус: <c>verified</c> или <c>has_errors</c>.
-    /// Разделы без каталога полей дают предупреждение <c>PARTIAL_CHECK</c>:
-    /// проверено только то, что описано схемой. Архивный документ не проверяется (409).
+    /// Запрос необязателен: без тела проверяются все три контура, как раньше.
+    /// <c>contours</c> ограничивает набор, <c>section</c> проверяет один раздел,
+    /// <c>force</c> обходит кэш по версии содержимого. Ошибки проверки — нормальный
+    /// результат 200 с массивом <c>errors</c>: у замечания есть контур, код, раздел,
+    /// поле и путь в XML. Успешная проверка разрешает выгрузку XML; результат пишется
+    /// в историю и меняет статус: <c>verified</c> или <c>has_errors</c>. Разделы без
+    /// каталога полей дают предупреждение <c>PARTIAL_CHECK</c>. Архивный документ
+    /// не проверяется (409).
     /// </remarks>
-    /// <response code="200">Результат проверки: замечания и счётчики.</response>
+    /// <response code="200">Результат проверки: замечания, счётчики и контуры.</response>
+    /// <response code="400">Неизвестный контур или раздел.</response>
     /// <response code="401">Нет cookie или сессия отозвана.</response>
     /// <response code="403">Роль не позволяет изменять документы.</response>
     /// <response code="404">Документа нет или он принадлежит другой организации.</response>
@@ -452,13 +456,76 @@ public sealed class DocumentsController(
     [HttpPost("{id:long}/validate")]
     [RequireAntiforgeryToken]
     [ProducesResponseType<DocumentCheckHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<HttpValidationProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
-    public async Task<IActionResult> Validate(long id, CancellationToken cancellationToken)
+    public async Task<IActionResult> Validate(
+        long id,
+        [FromBody] ValidateDocumentHttpRequest? request,
+        CancellationToken cancellationToken)
     {
-        var result = await validationService.ValidateAsync(id, cancellationToken);
+        return await ValidateAsync(id, request, section: null, cancellationToken);
+    }
+
+    /// <summary>Проверить один раздел: контуры fields и rules, без XSD.</summary>
+    /// <remarks>
+    /// Вызывается после автосохранения раздела: полный документ гонять незачем.
+    /// Схема в этом режиме не запускается — собранный XML по части данных не описывает
+    /// документ. Результат пишется в историю так же, как полная проверка.
+    /// </remarks>
+    /// <response code="200">Результат проверки раздела.</response>
+    /// <response code="400">Неизвестный контур или раздел.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет изменять документы.</response>
+    /// <response code="404">Документа или раздела нет.</response>
+    /// <response code="409">Документ в архиве.</response>
+    [HttpPost("{id:long}/sections/{section}/validate")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<DocumentCheckHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<HttpValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> ValidateSection(
+        long id,
+        string section,
+        [FromBody] ValidateDocumentHttpRequest? request,
+        CancellationToken cancellationToken)
+    {
+        if (Domain.Documents.DocumentSections.ParseCode(section) is not { } parsed)
+            return Problem(
+                title: "Ошибка валидации",
+                detail: $"Неизвестный раздел «{section}»: допустимо {string.Join(", ", Domain.Documents.DocumentSections.All)}.",
+                statusCode: StatusCodes.Status400BadRequest);
+
+        return await ValidateAsync(id, request, parsed, cancellationToken);
+    }
+
+    /// <summary>Общий разбор тела проверки: неизвестный контур — ошибка 400.</summary>
+    private async Task<IActionResult> ValidateAsync(
+        long id,
+        ValidateDocumentHttpRequest? request,
+        Domain.Documents.DocumentSectionCode? section,
+        CancellationToken cancellationToken)
+    {
+        var contours = new List<Domain.Documents.DocumentContour>();
+
+        foreach (var code in request?.Contours ?? [])
+        {
+            if (DocumentContourCodes.Parse(code) is not { } contour)
+                return Problem(
+                    title: "Ошибка валидации",
+                    detail: $"Неизвестный контур «{code}»: допустимо fields, rules, xsd.",
+                    statusCode: StatusCodes.Status400BadRequest);
+
+            contours.Add(contour);
+        }
+
+        var body = new DocumentValidationRequest(contours, section, request?.Force ?? false);
+        var result = await validationService.ValidateAsync(id, body, cancellationToken);
 
         return result.IsSuccess
             ? Ok(DocumentCheckHttpResponse.From(result.Value))

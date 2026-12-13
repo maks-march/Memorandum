@@ -81,12 +81,18 @@ public sealed class SchemaVersionsController(ISchemaVersionService schemaService
             return result.Error.ToProblem(this);
 
         var manifest = FormManifestHttpResponse.From(result.Value);
+        var etag = manifest.ManifestSha256 ?? manifest.Version;
 
-        // ETag — хеш комплекта: он меняется только вместе с самим каталогом полей.
-        if (manifest.Version is { Length: > 0 } version)
+        // ETag — хеш манифеста: он меняется только вместе с каталогом полей,
+        // поэтому форма живёт в кеше клиента всё время жизни версии схемы.
+        if (etag is { Length: > 0 })
         {
-            Response.Headers.ETag = $"\"{version}\"";
+            Response.Headers.ETag = $"\"{etag}\"";
             Response.Headers.CacheControl = "private, max-age=0, must-revalidate";
+
+            if (Request.Headers.IfNoneMatch.Any(value =>
+                    value is not null && value.Contains(etag, StringComparison.Ordinal)))
+                return StatusCode(StatusCodes.Status304NotModified);
         }
 
         return Ok(manifest);
