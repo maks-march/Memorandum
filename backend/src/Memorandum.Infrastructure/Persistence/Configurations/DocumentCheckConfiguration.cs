@@ -41,6 +41,11 @@ public sealed class DocumentCheckConfiguration : IEntityTypeConfiguration<Docume
             .HasColumnType("jsonb")
             .IsRequired();
 
+        // XML проверки: из него собирается артефакт, поэтому он хранится вместе с результатом.
+        builder.Property(check => check.XmlText)
+            .HasColumnName("xml_text")
+            .HasColumnType("text");
+
         // Разобранные замечания — вычисляемое свойство, в БД только JSON.
         builder.Ignore(check => check.Issues);
 

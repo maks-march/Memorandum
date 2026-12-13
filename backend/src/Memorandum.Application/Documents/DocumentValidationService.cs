@@ -3,6 +3,7 @@ using System.Text.Json;
 using Memorandum.Application.Abstractions;
 using Memorandum.Application.Common;
 using Memorandum.Application.Documents.Models;
+using Memorandum.Application.Documents.Xml;
 using Memorandum.Domain.Common;
 using Memorandum.Domain.Documents;
 using Memorandum.Domain.Interfaces;
@@ -11,13 +12,14 @@ using Memorandum.Domain.Schemas;
 namespace Memorandum.Application.Documents;
 
 /// <summary>
-/// Проверка документа по каталогу полей версии схемы: обязательные поля и формат значений.
+/// Проверка документа: каталог полей, сборка XML и валидация его по XSD комплекта схемы.
 /// </summary>
 /// <remarks>
-/// Проверка меняет статус только через <see cref="Document.RecordCheck"/>: история
-/// append-only, «проверен» вручную не выставляется. Пустой каталог — предупреждение,
-/// а не ошибка: комплект схемы может быть ещё не загружен, иначе документ с заполненными
-/// разделами нельзя было бы проверить.
+/// Порядок правил: сначала обязательные поля и формат, затем XML. Если каталожные
+/// правила уже нашли ошибки, XML не собирается — выгружать нечего. Проверка меняет
+/// статус только через <see cref="Document.RecordCheck"/>: история append-only,
+/// «проверен» вручную не выставляется. Пустой каталог — предупреждение, а не ошибка:
+/// иначе документ по незагруженной схеме нельзя было бы проверить вовсе.
 /// </remarks>
 public sealed class DocumentValidationService(
     IDocumentRepository documents,
@@ -51,7 +53,24 @@ public sealed class DocumentValidationService(
             return Result<DocumentCheckDto>.Failure(Error.NotFound("Документ", documentId));
 
         var schema = document.SchemaVersion;
-        var issues = DocumentCheckRules.Inspect(document.DataJson, schema);
+        var issues = DocumentCheckRules.Inspect(document.DataJson, schema).ToList();
+        XmlValidationResult? xml = null;
+
+        // XML собирается и проверяется по XSD, только если каталог не нашёл ошибок:
+        // заведомо неполный документ незачем прогонять через схему.
+        if (issues.TrueForAll(issue => !issue.IsError))
+        {
+            xml = DocumentXmlValidator.Validate(document.DataJson, schema);
+            issues.AddRange(xml.Issues);
+
+            if (xml.Error is { Length: > 0 } error)
+            {
+                issues.Add(new DocumentCheckIssue(
+                    DocumentIssueSeverity.Error,
+                    ErrorCodes.XmlGenerationFailed,
+                    error));
+            }
+        }
 
         try
         {
@@ -59,7 +78,8 @@ public sealed class DocumentValidationService(
                 ok: issues.All(issue => !issue.IsError),
                 issues,
                 timeProvider.GetUtcNow().UtcDateTime,
-                currentUser.Name);
+                currentUser.Name,
+                xmlText: xml?.Xml);
 
             var saved = await unitOfWork.TrySaveAsync(cancellationToken);
 
@@ -81,7 +101,7 @@ internal static class DocumentCheckRules
     /// <summary>Замечания по содержимому. Ошибки в списке не отменяют предупреждений.</summary>
     public static IReadOnlyCollection<DocumentCheckIssue> Inspect(string? dataJson, SchemaVersion? schema)
     {
-        var sections = Sections(dataJson);
+        var sections = DocumentFields.Sections(dataJson);
         var issues = new List<DocumentCheckIssue>();
         var catalogFields = 0;
 
@@ -187,33 +207,6 @@ internal static class DocumentCheckRules
         string code,
         string message) =>
         new(DocumentIssueSeverity.Error, code, message, section, field.FieldId);
-
-    /// <summary>Содержимое по разделам: ключ — код раздела.</summary>
-    private static Dictionary<string, JsonElement> Sections(string? dataJson)
-    {
-        var result = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
-
-        if (string.IsNullOrWhiteSpace(dataJson))
-            return result;
-
-        try
-        {
-            using var document = JsonDocument.Parse(dataJson);
-
-            if (document.RootElement.ValueKind != JsonValueKind.Object)
-                return result;
-
-            foreach (var property in document.RootElement.EnumerateObject())
-                result[property.Name] = property.Value.Clone();
-        }
-        catch (JsonException)
-        {
-            // Некорректный JSON не должен превращаться в исключение: замечания
-            // по полям будут пустыми, а проверка всё равно зафиксирует результат.
-        }
-
-        return result;
-    }
 
     /// <summary>Результат проверки в виде контракта: замечания и счётчики.</summary>
     public static DocumentCheckDto ToDto(DocumentCheck check, string? schemaCode) =>

@@ -16,13 +16,15 @@ public sealed class DocumentCheck : AuditableEntity
         bool ok,
         IReadOnlyCollection<DocumentCheckIssue> issues,
         DateTime utcNow,
-        string? createdBy)
+        string? createdBy,
+        string? xmlText = null)
     {
         Document = document;
         DocumentId = document.Id;
         SchemaVersionId = schemaVersionId;
         Ok = ok;
         IssuesJson = DocumentCheckIssues.Serialize(issues);
+        XmlText = xmlText;
         ErrorCount = issues.Count(issue => issue.IsError);
         WarningCount = issues.Count(issue => !issue.IsError);
         CheckedAt = utcNow;
@@ -55,6 +57,12 @@ public sealed class DocumentCheck : AuditableEntity
     public int WarningCount { get; private set; }
 
     public string IssuesJson { get; private set; } = "[]";
+
+    /// <summary>
+    /// XML, по которому прошла проверка: артефакт собирается ровно из него,
+    /// поэтому документ, отредактированный после проверки, выгрузить нельзя.
+    /// </summary>
+    public string? XmlText { get; private set; }
 
     public IReadOnlyCollection<DocumentCheckIssue> Issues => DocumentCheckIssues.Parse(IssuesJson);
 }

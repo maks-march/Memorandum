@@ -397,7 +397,9 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
 
         var check = await response.Content.ReadFromJsonAsync<DocumentCheckHttpResponse>(Json);
 
-        Assert.True(check!.Ok);
+        Assert.True(
+            check!.Ok,
+            string.Join("; ", check.Errors.Select(issue => $"{issue.Code}: {issue.Message}")));
         Assert.Equal(0, check.Counts.Errors);
         Assert.Equal(9, check.Counts.Warnings);
         Assert.All(check.Errors, issue => Assert.Equal("PARTIAL_CHECK", issue.Code));
@@ -679,19 +681,59 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
         var now = DateTime.UtcNow;
         var schema = SchemaVersion.Register("01.07", "Редакция 01.07", now, now, "test");
 
-        // Два поля ТЭП: по ним проверяется прогресс и заполнение раздела.
-        // Файл комплекта не нужен: каталог полей публикуется отдельно от выгрузки XSD.
+        // Два поля ТЭП: по ним проверяется прогресс, заполнение раздела и выгрузка XML.
         schema.Publish(
             new string('a', 64),
             [new SchemaFile(SchemaFileKind.Xsd, "01.07.xsd", "01.07.xsd", 100, new string('b', 64), null)],
             [
-                new SchemaField("tep.area", "tep", "Площадь", FieldKind.Number, required: true, sortOrder: 1),
-                new SchemaField("tep.volume", "tep", "Строительный объём", FieldKind.Number, required: false, sortOrder: 2),
+                SchemaField.Define(
+                    "tep.area", "tep", "Площадь", FieldKind.Number,
+                    required: true, sortOrder: 1, xmlPath: "/Документ/ТЭП/Площадь"),
+                SchemaField.Define(
+                    "tep.volume", "tep", "Строительный объём", FieldKind.Number,
+                    required: false, sortOrder: 2, xmlPath: "/Документ/ТЭП/Объём"),
             ],
             now,
             "test");
 
         context.SchemaVersions.Add(schema);
         await context.SaveChangesAsync();
+
+        // Файл комплекта хранится байтами: по нему проверяется собранный XML.
+        context.SchemaPackageFiles.Add(
+            new SchemaPackageFile(
+                schema,
+                SchemaFileKind.Xsd,
+                "01.07.xsd",
+                "application/xml",
+                System.Text.Encoding.UTF8.GetBytes(Xsd),
+                now,
+                "test"));
+
+        await context.SaveChangesAsync();
     }
+
+    /// <summary>Схема выгрузки: ТЭП с площадью и объёмом.</summary>
+    private const string Xsd = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                   targetNamespace="urn:memorandum:note:01.07"
+                   xmlns="urn:memorandum:note:01.07"
+                   elementFormDefault="qualified">
+          <xs:element name="Документ">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:element name="ТЭП" minOccurs="0">
+                  <xs:complexType>
+                    <xs:sequence>
+                      <xs:element name="Площадь" type="xs:decimal" minOccurs="0" />
+                      <xs:element name="Объём" type="xs:decimal" minOccurs="0" />
+                    </xs:sequence>
+                  </xs:complexType>
+                </xs:element>
+              </xs:sequence>
+            </xs:complexType>
+          </xs:element>
+        </xs:schema>
+        """;
 }

@@ -370,6 +370,10 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("warning_count");
 
+                    b.Property<string>("XmlText")
+                        .HasColumnType("text")
+                        .HasColumnName("xml_text");
+
                     b.HasKey("Id");
 
                     b.HasIndex("SchemaVersionId");

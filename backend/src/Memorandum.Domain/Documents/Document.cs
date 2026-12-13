@@ -276,14 +276,15 @@ public sealed class Document : AuditableEntity
         bool ok,
         IReadOnlyCollection<DocumentCheckIssue> issues,
         DateTime utcNow,
-        string? createdBy = null)
+        string? createdBy = null,
+        string? xmlText = null)
     {
         ArgumentNullException.ThrowIfNull(issues);
 
         if (IsArchived)
             throw new ConflictException(ErrorCodes.DocumentArchived, "Нельзя проверить архивный документ.");
 
-        var check = new DocumentCheck(this, SchemaVersionId, ok, issues, utcNow, createdBy);
+        var check = new DocumentCheck(this, SchemaVersionId, ok, issues, utcNow, createdBy, xmlText);
         _checks.Add(check);
 
         Status = ok ? DocumentStatus.Verified : DocumentStatus.HasErrors;

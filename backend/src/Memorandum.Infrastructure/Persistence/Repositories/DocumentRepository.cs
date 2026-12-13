@@ -90,6 +90,9 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
     public Task<Document?> GetDetailsAsync(long id, CancellationToken cancellationToken = default) =>
         // Части агрегата грузятся одним запросом: карточка показывает их все сразу.
         Set.Include(document => document.SchemaVersion!)
+                // Комплект нужен проверке: XML валидируется по XSD версии схемы.
+                .ThenInclude(version => version.PackageFiles)
+            .Include(document => document.SchemaVersion!)
                 .ThenInclude(version => version.Fields)
             .Include(document => document.Project)
             .Include(document => document.Organization)

@@ -14,6 +14,32 @@ namespace Memorandum.Application.Documents;
 /// </remarks>
 internal static class DocumentFields
 {
+    /// <summary>Содержимое по разделам: ключ — код раздела.</summary>
+    public static Dictionary<string, JsonElement> Sections(string? dataJson)
+    {
+        var result = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+
+        if (string.IsNullOrWhiteSpace(dataJson))
+            return result;
+
+        try
+        {
+            using var document = JsonDocument.Parse(dataJson);
+
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+                return result;
+
+            foreach (var property in document.RootElement.EnumerateObject())
+                result[property.Name] = property.Value.Clone();
+        }
+        catch (JsonException)
+        {
+            // Некорректный JSON в базе не должен ломать карточку: разделов просто нет.
+        }
+
+        return result;
+    }
+
     /// <summary>Поле заполнено: значение есть и оно не пустое.</summary>
     public static bool HasValue(JsonElement? section, string sectionCode, string fieldId)
     {
