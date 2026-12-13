@@ -51,6 +51,11 @@ public static class ErrorCodes
     /// <summary>Проверено только то, что описано каталогом: часть разделов без полей.</summary>
     public const string PartialCheck = "PARTIAL_CHECK";
 
+    // вложения документа
+    public const string FileTooLarge = "FILE_TOO_LARGE";
+    public const string FileTypeNotAllowed = "FILE_TYPE_NOT_ALLOWED";
+    public const string AttachmentLimit = "ATTACHMENT_LIMIT";
+
     // манифест полей и комплект схемы
     public const string ManifestNotFound = "MANIFEST_NOT_FOUND";
     public const string ManifestInvalid = "MANIFEST_INVALID";

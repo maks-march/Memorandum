@@ -19,6 +19,7 @@ public sealed class Document : AuditableEntity
     private readonly List<DocumentCheck> _checks = [];
     private readonly List<XmlArtifact> _xmlArtifacts = [];
     private readonly List<DocumentImport> _imports = [];
+    private readonly List<DocumentAttachment> _attachments = [];
 
     private Document()
     {
@@ -77,6 +78,12 @@ public sealed class Document : AuditableEntity
     public IReadOnlyCollection<XmlArtifact> XmlArtifacts => _xmlArtifacts;
 
     public IReadOnlyCollection<DocumentImport> Imports => _imports;
+
+    public IReadOnlyCollection<DocumentAttachment> Attachments => _attachments;
+
+    /// <summary>Ключ файла вложения в хранилище: организация и документ задают каталог.</summary>
+    public string AttachmentKey(string sha256) =>
+        DocumentAttachment.StorageKeyOf(OrganizationId, Id, sha256);
 
     public bool IsDeleted => DeletedAt is not null;
 
@@ -346,6 +353,23 @@ public sealed class Document : AuditableEntity
             Status = DocumentStatus.Draft;
     }
 
+    /// <summary>
+    /// Вложения не влияют на XML: их правка не делает проверку устаревшей.
+    /// </summary>
+    /// <remarks>
+    /// Вызывается после загрузки или удаления файла: отметка проверенной правки
+    /// возвращается к текущей версии, и скачивание выгрузки остаётся открытым.
+    /// Статус не меняется — после правки содержимого он уже сброшен в <c>draft</c>.
+    /// </remarks>
+    public void ConfirmCheckForAttachments(DateTime utcNow, string? updatedBy = null)
+    {
+        if (Status != DocumentStatus.Verified || LastCheck is not { Ok: true })
+            return;
+
+        VerifiedDataVersion = DataVersion;
+        Touch(utcNow, updatedBy);
+    }
+
     /// <summary>Артефакт XML: сохраняется только для проверенного документа.</summary>
     public XmlArtifact RecordXml(
         DocumentCheck check,
@@ -402,6 +426,64 @@ public sealed class Document : AuditableEntity
         _imports.Add(import);
         Reopen();
         return import;
+    }
+
+    /// <summary>
+    /// Вложение к разделу или полю формы: файл не часть содержимого, поэтому
+    /// отметка проверки не снимается — XML от него не зависит.
+    /// </summary>
+    public DocumentAttachment AddAttachment(
+        string? fileName,
+        string? contentType,
+        long sizeBytes,
+        string? sha256,
+        DocumentSectionCode section,
+        DateTime utcNow,
+        string? fieldId = null,
+        int? rowIndex = null,
+        long? uploadedByUserId = null,
+        string? createdBy = null)
+    {
+        EnsureNotArchived("Нельзя изменить архивный документ.");
+
+        if (sizeBytes <= 0 || sizeBytes > DocumentAttachment.MaxSizeBytes)
+            throw new ValidationException(
+                ErrorCodes.FileTooLarge,
+                $"Файл больше {DocumentAttachment.MaxSizeBytes / (1024 * 1024)} МБ или пуст.");
+
+        if (!DocumentAttachment.IsAllowedType(fileName, contentType))
+            throw new ValidationException(
+                ErrorCodes.FileTypeNotAllowed,
+                $"Тип файла не поддерживается: допустимые расширения — {DocumentAttachment.AllowedExtensions}.");
+
+        if (rowIndex is < 0)
+            throw new ValidationException(ErrorCodes.Validation, "Номер строки не может быть отрицательным.");
+
+        // Предел на документ: вложения — справки к разделам, а не файлохранилище.
+        if (_attachments.Count >= DocumentAttachment.MaxPerDocument)
+            throw new ConflictException(
+                ErrorCodes.AttachmentLimit,
+                $"У документа уже {DocumentAttachment.MaxPerDocument} вложений: удалите лишние.");
+
+        var attachment = new DocumentAttachment(
+            this, fileName, contentType, sizeBytes, sha256, section, fieldId, rowIndex, utcNow, uploadedByUserId, createdBy);
+
+        _attachments.Add(attachment);
+        Touch(utcNow, createdBy);
+        return attachment;
+    }
+
+    /// <summary>Удаление вложения: запись исчезает целиком, файл чистит вызывающая сторона.</summary>
+    public DocumentAttachment RemoveAttachment(long attachmentId, DateTime utcNow, string? updatedBy = null)
+    {
+        EnsureNotArchived("Нельзя изменить архивный документ.");
+
+        var attachment = _attachments.FirstOrDefault(item => item.Id == attachmentId)
+                         ?? throw new NotFoundException(ErrorCodes.NotFound, $"Вложение {attachmentId} не найдено.");
+
+        _attachments.Remove(attachment);
+        Touch(utcNow, updatedBy);
+        return attachment;
     }
 
     public void Archive(DateTime utcNow, string? updatedBy = null)

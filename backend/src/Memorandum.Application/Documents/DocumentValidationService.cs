@@ -148,6 +148,11 @@ public sealed class DocumentValidationService(
             if (partial)
                 document.InvalidateCheck();
 
+            // Вложения не меняют содержимое и не входят в выгрузку: правка файлов после
+            // проверки не должна снимать отметку. Иначе «проверил — приложил акт — скачал»
+            // требовало бы проверять документ повторно без всяких изменений в XML.
+            document.ConfirmCheckForAttachments(timeProvider.GetUtcNow().UtcDateTime, currentUser.Name);
+
             var saved = await unitOfWork.TrySaveAsync(cancellationToken);
 
             if (saved.IsFailure)

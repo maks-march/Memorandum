@@ -47,6 +47,9 @@ public static class DocumentIssueCodes
     public const string MutuallyExclusive = "mutually_exclusive";
     public const string SumMismatch = "sum_mismatch";
 
+    /// <summary>К обязательному полю-файлу не приложен документ.</summary>
+    public const string AttachedFileMissing = "attached_file_missing";
+
     // контур xsd
     public const string XsdIncomplete = "xsd_incomplete";
     public const string XsdUnexpected = "xsd_unexpected";

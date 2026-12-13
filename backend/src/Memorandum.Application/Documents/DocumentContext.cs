@@ -19,23 +19,29 @@ internal sealed class DocumentContext
     private DocumentContext(
         IReadOnlyDictionary<string, JsonElement> sections,
         DocumentObjectSnapshot snapshot,
-        IReadOnlyCollection<DocumentParticipant> participants)
+        IReadOnlyCollection<DocumentParticipant> participants,
+        IReadOnlyCollection<DocumentAttachment> attachments)
     {
         _sections = sections;
         Snapshot = snapshot;
         Participants = participants;
+        Attachments = attachments;
     }
 
     public DocumentObjectSnapshot Snapshot { get; }
 
     public IReadOnlyCollection<DocumentParticipant> Participants { get; }
 
+    /// <summary>Вложения документа: по ним проверяется наличие файла у поля.</summary>
+    public IReadOnlyCollection<DocumentAttachment> Attachments { get; }
+
     public static DocumentContext Create(Document? document, string? dataJson)
     {
         var snapshot = document?.Object ?? DocumentObjectSnapshot.Empty;
         var participants = document?.Participants ?? [];
+        var attachments = document?.Attachments ?? [];
 
-        return new DocumentContext(DocumentFields.Sections(dataJson), snapshot, participants);
+        return new DocumentContext(DocumentFields.Sections(dataJson), snapshot, participants, attachments);
     }
 
     /// <summary>Значение поля раздела: <c>tep.area</c> ищется и по короткому имени.</summary>
@@ -55,6 +61,14 @@ internal sealed class DocumentContext
     }
 
     public bool HasValue(string fieldId) => Text(fieldId) is { Length: > 0 };
+
+    /// <summary>
+    /// Приложен ли к полю файл: вложение адресуется полем каталога или разделом,
+    /// если у вложения нет своего поля.
+    /// </summary>
+    public bool HasAttachment(string fieldId) =>
+        Attachments.Any(attachment =>
+            string.Equals(attachment.FieldId, fieldId, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Заполнено ли поле каталога: проверяется и полный, и короткий ключ.</summary>
     public bool HasValue(Domain.Schemas.SchemaField field)

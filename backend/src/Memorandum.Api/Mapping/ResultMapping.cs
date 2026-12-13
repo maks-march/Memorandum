@@ -53,6 +53,9 @@ internal static class ResultMapping
         // Внешнее хранилище (Redis) не отвечает: это не ошибка клиента, запрос можно повторить.
         ErrorCodes.StorageUnavailable => StatusCodes.Status503ServiceUnavailable,
         ErrorCodes.Forbidden => StatusCodes.Status403Forbidden,
+        // Вложение: размер и тип файла проверяются до сохранения, ответы — по HTTP-смыслу.
+        ErrorCodes.FileTooLarge => StatusCodes.Status413PayloadTooLarge,
+        ErrorCodes.FileTypeNotAllowed => StatusCodes.Status415UnsupportedMediaType,
         // Код приглашения не подошёл: запрос понятен, но состояние кода не то.
         ErrorCodes.InviteCodeInvalid or ErrorCodes.InviteCodeExpired
             or ErrorCodes.InviteCodeMissing => StatusCodes.Status422UnprocessableEntity,
@@ -67,6 +70,7 @@ internal static class ResultMapping
             or ErrorCodes.DocumentNotVerified or ErrorCodes.SchemaInUse
             or ErrorCodes.SchemaImmutable
             or ErrorCodes.ParticipantDuplicateGip or ErrorCodes.StaleVersion
+            or ErrorCodes.AttachmentLimit
             => StatusCodes.Status409Conflict,
         // Ссылка на справочник не разрешилась: версия схемы не найдена или не подходит.
         ErrorCodes.SchemaNotFound or ErrorCodes.SchemaInactive or ErrorCodes.SchemaMismatch
@@ -85,6 +89,8 @@ internal static class ResultMapping
         StatusCodes.Status401Unauthorized => "Требуется вход",
         StatusCodes.Status403Forbidden => "Недостаточно прав",
         StatusCodes.Status422UnprocessableEntity => "Запрос не может быть выполнен",
+        StatusCodes.Status413PayloadTooLarge => "Файл слишком большой",
+        StatusCodes.Status415UnsupportedMediaType => "Тип файла не поддерживается",
         StatusCodes.Status404NotFound => "Не найдено",
         StatusCodes.Status409Conflict => "Конфликт состояния",
         StatusCodes.Status429TooManyRequests => "Слишком много запросов",

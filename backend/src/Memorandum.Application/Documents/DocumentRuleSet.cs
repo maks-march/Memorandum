@@ -90,17 +90,27 @@ internal static partial class DocumentRuleSet
         {
             foreach (var rule in ParseRules(field.Rules!))
             {
-                if (!rule.Required || !Matches(rule.When, context) || context.HasValue(field))
+                if (!rule.Required || !Matches(rule.When, context))
                     continue;
 
+                // Поле-файл заполняется вложением: в JSON содержимого его нет.
+                if (IsFile(field) ? context.HasAttachment(field.FieldId) : context.HasValue(field))
+                    continue;
+
+                // Поле-файл заполняется вложением: без файла замечание называется иначе,
+                // чтобы клиент предложил загрузить документ, а не ввести текст.
                 yield return Issue(
-                    DocumentIssueCodes.ConditionalRequired,
+                    IsFile(field) ? DocumentIssueCodes.AttachedFileMissing : DocumentIssueCodes.ConditionalRequired,
                     rule.Message is { Length: > 0 } ? rule.Message : $"Заполните поле «{field.Label}».",
                     field,
                     section: field.Section);
             }
         }
     }
+
+    /// <summary>Поле заполняется файлом: у него формат <c>file</c>.</summary>
+    private static bool IsFile(SchemaField field) =>
+        string.Equals(field.Format, "file", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Правила манифеста строкой: нерабочая запись не должна ломать проверку.</summary>
     private static IReadOnlyList<ManifestRule> ParseRules(string json)

@@ -14,6 +14,9 @@ public enum AuditAction
     XmlGenerated = 6,
     Imported = 7,
     Restored = 8,
+    /// <summary>Вложение документа: загрузка и удаление фиксируются поимённо.</summary>
+    AttachmentUploaded = 9,
+    AttachmentDeleted = 10,
 }
 
 /// <summary>

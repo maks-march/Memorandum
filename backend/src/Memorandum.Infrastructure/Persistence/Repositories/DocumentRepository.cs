@@ -101,6 +101,7 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
             .Include(document => document.Checks)
             .Include(document => document.XmlArtifacts)
             .Include(document => document.Imports)
+            .Include(document => document.Attachments)
             .AsSplitQuery()
             .FirstOrDefaultAsync(document => document.Id == id, cancellationToken);
 
