@@ -350,6 +350,146 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
     }
 
     [Fact]
+    public async Task Validate_without_required_field_returns_errors_and_marks_document()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        // В каталоге схемы обязательна только площадь: без неё проверка не проходит.
+        using var response = await session.PostAsync($"/api/v1/documents/{documentId}/validate", body: null);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var check = await response.Content.ReadFromJsonAsync<DocumentCheckHttpResponse>(Json);
+
+        Assert.False(check!.Ok);
+        Assert.Equal(1, check.Counts.Errors);
+
+        // Errors — все замечания проверки: у раздела без каталога это предупреждение.
+        var error = Assert.Single(check.Errors.Where(issue => issue.Severity == "Error").ToArray());
+
+        Assert.Equal("REQUIRED", error.Code);
+        Assert.Equal("tep.area", error.FieldId);
+        Assert.Equal("tep", error.Section);
+        Assert.NotEqual(default, check.CheckedAt);
+
+        using var card = await session.GetAsync($"/api/v1/documents/{documentId}");
+
+        var details = await card.Content.ReadFromJsonAsync<DocumentDetailsHttpResponse>(Json);
+
+        Assert.Equal("has_errors", details!.Document.Status);
+        Assert.False(details.CanDownloadXml);
+    }
+
+    [Fact]
+    public async Task Validate_with_filled_catalog_passes_and_allows_xml()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var filled = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"1200,5"}""")));
+        filled.EnsureSuccessStatusCode();
+
+        using var response = await session.PostAsync($"/api/v1/documents/{documentId}/validate", body: null);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var check = await response.Content.ReadFromJsonAsync<DocumentCheckHttpResponse>(Json);
+
+        Assert.True(check!.Ok);
+        Assert.Equal(0, check.Counts.Errors);
+        Assert.Equal(9, check.Counts.Warnings);
+        Assert.All(check.Errors, issue => Assert.Equal("PARTIAL_CHECK", issue.Code));
+
+        using var card = await session.GetAsync($"/api/v1/documents/{documentId}");
+
+        var details = await card.Content.ReadFromJsonAsync<DocumentDetailsHttpResponse>(Json);
+
+        Assert.Equal("verified", details!.Document.Status);
+        Assert.True(details.CanDownloadXml);
+    }
+
+    [Fact]
+    public async Task Validate_rejects_wrong_number_in_catalog_field()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var filled = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"много"}""")));
+        filled.EnsureSuccessStatusCode();
+
+        using var response = await session.PostAsync($"/api/v1/documents/{documentId}/validate", body: null);
+
+        var check = await response.Content.ReadFromJsonAsync<DocumentCheckHttpResponse>(Json);
+
+        Assert.False(check!.Ok);
+        Assert.Equal(1, check.Counts.Errors);
+        Assert.Equal(
+            "INVALID_FORMAT",
+            Assert.Single(check.Errors.Where(issue => issue.Severity == "Error").ToArray()).Code);
+    }
+
+    [Fact]
+    public async Task Validate_writes_history_and_opening_document_resets_status()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var first = await session.PostAsync($"/api/v1/documents/{documentId}/validate", body: null);
+        first.EnsureSuccessStatusCode();
+
+        using var history = await session.GetAsync($"/api/v1/documents/{documentId}/checks");
+        var checks = await history.Content.ReadFromJsonAsync<DocumentCheckHttpResponse[]>(Json);
+
+        Assert.Single(checks!);
+
+        using var edit = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"1200"}""")));
+        edit.EnsureSuccessStatusCode();
+
+        // Правка содержимого снимает результат проверки: XML по устаревшим данным не выгружается.
+        using var card = await session.GetAsync($"/api/v1/documents/{documentId}");
+        var details = await card.Content.ReadFromJsonAsync<DocumentDetailsHttpResponse>(Json);
+
+        Assert.Equal("draft", details!.Document.Status);
+        Assert.False(details.CanDownloadXml);
+    }
+
+    [Fact]
+    public async Task Archived_document_cannot_be_validated()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var archived = await session.PostAsync($"/api/v1/documents/{documentId}/archive", body: null);
+        archived.EnsureSuccessStatusCode();
+
+        using var response = await session.PostAsync($"/api/v1/documents/{documentId}/validate", body: null);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Contains("DOCUMENT_ARCHIVED", await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Viewer_cannot_validate_document()
+    {
+        var (admin, documentId) = await CreateDocumentAsync();
+
+        var invite = await admin.IssueInviteCodeAsync(OrganizationRole.Viewer);
+        var viewer = await Session.StartAsync(Client);
+        var email = $"viewer-validate-{Guid.NewGuid():N}@example.ru";
+        await viewer.AcceptInviteAsync(invite.Code, email);
+        await viewer.LoginAsync(email);
+
+        using var response = await viewer.PostAsync($"/api/v1/documents/{documentId}/validate", body: null);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Create_document_requires_antiforgery_token()
     {
         var (session, documentId) = await CreateDocumentAsync();

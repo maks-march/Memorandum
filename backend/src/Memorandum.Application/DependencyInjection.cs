@@ -38,6 +38,7 @@ public static class DependencyInjection
         services.AddScoped<IProjectCardService, ProjectCardService>();
         services.AddScoped<IDocumentService, DocumentService>();
         services.AddScoped<IDocumentEditorService, DocumentEditorService>();
+        services.AddScoped<IDocumentValidationService, DocumentValidationService>();
         services.AddScoped<ISchemaVersionService, SchemaVersionService>();
         services.AddScoped<IOrganizationService, OrganizationService>();
         services.AddScoped<IDictionaryService, DictionaryService>();

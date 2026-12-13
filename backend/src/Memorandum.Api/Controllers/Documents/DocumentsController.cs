@@ -22,7 +22,8 @@ namespace Memorandum.Api.Controllers.Documents;
 [Authorize]
 public sealed class DocumentsController(
     IDocumentService documentService,
-    IDocumentEditorService editorService) : ControllerBase
+    IDocumentEditorService editorService,
+    IDocumentValidationService validationService) : ControllerBase
 {
     /// <summary>Список документов с фильтрами таблицы «Все документы».</summary>
     /// <remarks>
@@ -431,6 +432,35 @@ public sealed class DocumentsController(
         var result = await documentService.UnarchiveAsync(id, cancellationToken);
 
         return result.IsSuccess ? NoContent() : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Проверить документ по каталогу полей версии схемы.</summary>
+    /// <remarks>
+    /// Проверяются обязательные поля и формат значений; ошибка — замечание с Severity
+    /// <c>Error</c>, успешная проверка разрешает выгрузку XML. Результат пишется
+    /// в историю проверок и меняет статус: <c>verified</c> или <c>has_errors</c>.
+    /// Разделы без каталога полей дают предупреждение <c>PARTIAL_CHECK</c>:
+    /// проверено только то, что описано схемой. Архивный документ не проверяется (409).
+    /// </remarks>
+    /// <response code="200">Результат проверки: замечания и счётчики.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет изменять документы.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    /// <response code="409">Документ в архиве.</response>
+    [HttpPost("{id:long}/validate")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<DocumentCheckHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> Validate(long id, CancellationToken cancellationToken)
+    {
+        var result = await validationService.ValidateAsync(id, cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(DocumentCheckHttpResponse.From(result.Value))
+            : result.Error.ToProblem(this);
     }
 
     /// <summary>История проверок документа.</summary>

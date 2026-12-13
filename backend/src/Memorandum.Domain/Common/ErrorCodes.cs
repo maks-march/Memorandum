@@ -48,6 +48,9 @@ public static class ErrorCodes
     public const string ValidationFailed = "VALIDATION_FAILED";
     public const string XmlGenerationFailed = "XML_GENERATION_FAILED";
 
+    /// <summary>Проверено только то, что описано каталогом: часть разделов без полей.</summary>
+    public const string PartialCheck = "PARTIAL_CHECK";
+
     // версии схем
     public const string SchemaNotFound = "SCHEMA_NOT_FOUND";
     public const string SchemaInactive = "SCHEMA_INACTIVE";

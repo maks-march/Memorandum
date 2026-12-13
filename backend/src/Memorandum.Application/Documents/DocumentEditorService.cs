@@ -425,7 +425,7 @@ public sealed class DocumentEditorService(
                 continue;
             }
 
-            var sectionFilled = fields.Count(field => HasValue(data, code, field.FieldId));
+            var sectionFilled = fields.Count(field => DocumentFields.HasValue(data, code, field.FieldId));
             var required = fields.Count(field => field.Required);
 
             filled += sectionFilled;
@@ -464,70 +464,6 @@ public sealed class DocumentEditorService(
 
         return result;
     }
-
-    /// <summary>
-    /// Поле заполнено: значение есть и оно не пустое.
-    /// </summary>
-    /// <remarks>
-    /// Идентификатор поля в каталоге — «раздел.поле» (<c>tep.area</c>), а внутри
-    /// раздела значение лежит по короткому имени (<c>area</c>). Проверяются оба
-    /// написания и вложенный путь — редактор может писать поле и в подобъект.
-    /// </remarks>
-    private static bool HasValue(JsonElement? section, string sectionCode, string fieldId)
-    {
-        if (section is not { ValueKind: JsonValueKind.Object } data)
-            return false;
-
-        foreach (var path in FieldPaths(sectionCode, fieldId))
-        {
-            if (TryGet(data, path, out var value))
-                return IsFilled(value);
-        }
-
-        return false;
-    }
-
-    /// <summary>Пути, по которым ищется значение: полный, короткий и вложенный.</summary>
-    private static IEnumerable<string> FieldPaths(string sectionCode, string fieldId)
-    {
-        yield return fieldId;
-
-        var prefix = sectionCode + ".";
-
-        if (fieldId.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            yield return fieldId[prefix.Length..];
-
-        var dot = fieldId.LastIndexOf('.');
-
-        if (dot > 0 && dot < fieldId.Length - 1)
-            yield return fieldId[(dot + 1)..];
-    }
-
-    /// <summary>Значение по пути «группа.поле»: промежуточные узлы — объекты.</summary>
-    private static bool TryGet(JsonElement data, string path, out JsonElement value)
-    {
-        value = default;
-        var current = data;
-
-        foreach (var part in path.Split('.'))
-        {
-            if (current.ValueKind != JsonValueKind.Object || !current.TryGetProperty(part, out current))
-                return false;
-        }
-
-        value = current;
-        return true;
-    }
-
-    /// <summary>Заполненным считается непустое значение любого типа.</summary>
-    private static bool IsFilled(JsonElement value) => value.ValueKind switch
-    {
-        JsonValueKind.Null or JsonValueKind.Undefined => false,
-        JsonValueKind.String => !string.IsNullOrWhiteSpace(value.GetString()),
-        JsonValueKind.Array => value.GetArrayLength() > 0,
-        JsonValueKind.Object => value.EnumerateObject().Any(),
-        _ => true,
-    };
 
     /// <summary>Документ организации пользователя: для чтения или для изменения.</summary>
     private async Task<Result<(Document Document, ActiveMembership Membership)>> ResolveAsync(

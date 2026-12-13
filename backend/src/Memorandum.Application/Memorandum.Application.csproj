@@ -19,4 +19,9 @@
     <ProjectReference Include="../Memorandum.Domain/Memorandum.Domain.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Правила проверки документа проверяются тестами напрямую: через HTTP видны только их итоги. -->
+    <InternalsVisibleTo Include="Memorandum.Tests" />
+  </ItemGroup>
+
 </Project>
