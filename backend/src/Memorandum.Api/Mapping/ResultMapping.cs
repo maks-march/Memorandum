@@ -70,6 +70,8 @@ internal static class ResultMapping
         // Ссылка на справочник не разрешилась: версия схемы не найдена или не подходит.
         ErrorCodes.SchemaNotFound or ErrorCodes.SchemaInactive or ErrorCodes.SchemaMismatch
             or ErrorCodes.SchemaVersionInactive or ErrorCodes.ImportUnknownVersion
+            // Комплект схемы не читается или не компилируется: запрос понятен, файл — нет.
+            or ErrorCodes.SchemaCompileFailed
             => StatusCodes.Status422UnprocessableEntity,
         _ => StatusCodes.Status400BadRequest,
     };

@@ -1,0 +1,405 @@
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using System.Xml;
+using System.Xml.Schema;
+using Memorandum.Domain.Schemas;
+
+namespace Memorandum.Application.Schemas;
+
+/// <summary>Файл комплекта, прочитанный из архива.</summary>
+public sealed record SchemaPackageEntry(
+    SchemaFileKind Kind,
+    string Path,
+    string ContentType,
+    byte[] Content);
+
+/// <summary>
+/// Комплект схемы из архива: файлы, корневой XSD, пространство имён и ошибка компиляции.
+/// </summary>
+/// <param name="Entries">Файлы комплекта в порядке путей.</param>
+/// <param name="Fields">Каталог полей из <c>manifest.json</c>.</param>
+/// <param name="EntryPoint">Путь к корневому XSD внутри комплекта.</param>
+/// <param name="TargetNamespace">Целевое пространство имён корневого XSD.</param>
+/// <param name="CompileError">Текст ошибки компиляции; <c>null</c> — набор собрался.</param>
+public sealed record SchemaPackageArchive(
+    IReadOnlyList<SchemaPackageEntry> Entries,
+    IReadOnlyList<SchemaField> Fields,
+    string? EntryPoint,
+    string? TargetNamespace,
+    string? CompileError)
+{
+    public bool IsValid => CompileError is null;
+}
+
+/// <summary>
+/// Разбор архива комплекта схемы: распаковка, поиск корневого XSD, каталог полей
+/// и компиляция <see cref="XmlSchemaSet"/>.
+/// </summary>
+/// <remarks>
+/// Компиляция — единственная проверка, что комплект рабочий: XSD ссылаются друг
+/// на друга по <c>schemaLocation</c>, поэтому набор собирается по файлам архива,
+/// без обращения к сети (<see cref="XmlResolver"/> = <c>null</c>).
+/// </remarks>
+public static class SchemaPackage
+{
+    public const string ManifestName = "manifest.json";
+    public const int MaxArchiveBytes = 20 * 1024 * 1024;
+    public const int MaxFiles = 200;
+    public const int MaxArchiveMb = MaxArchiveBytes / (1024 * 1024);
+
+    private static readonly JsonSerializerOptions ManifestJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+    };
+
+    /// <summary>
+    /// Читает архив и компилирует набор схем. Исключения не пробрасываются:
+    /// битый архив и неработающая схема — это ответ 422, а не 500.
+    /// </summary>
+    public static SchemaPackageArchive Read(byte[] archive)
+    {
+        ArgumentNullException.ThrowIfNull(archive);
+
+        List<SchemaPackageEntry> entries;
+        SchemaField[] fields;
+
+        try
+        {
+            using var stream = new MemoryStream(archive);
+            using var zip = new ZipArchive(stream, ZipArchiveMode.Read);
+
+            entries = ReadEntries(zip, out var manifest);
+            fields = ReadManifest(manifest);
+        }
+        catch (InvalidDataException)
+        {
+            return Failed("Архив повреждён или это не zip.");
+        }
+        catch (SchemaPackageException exception)
+        {
+            return Failed(exception.Message);
+        }
+
+        if (entries.Count == 0)
+            return Failed("В архиве нет файлов схемы.");
+
+        if (entries.Count > MaxFiles)
+            return Failed($"В комплекте больше {MaxFiles} файлов: загрузите только схему и приложения.");
+
+        var entryPoint = FindEntryPoint(entries);
+
+        if (entryPoint is null)
+            return Failed("В комплекте нет корневого XSD: файла с xs:schema и без импорта.");
+
+        var compileError = Compile(entries, entryPoint, out var targetNamespace);
+
+        return new SchemaPackageArchive(entries, fields, entryPoint, targetNamespace, compileError);
+    }
+
+    /// <summary>Хеш комплекта: от упорядоченного списка «путь + содержимое».</summary>
+    public static string PackageHash(IReadOnlyList<SchemaPackageEntry> entries) =>
+        Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(string.Join(
+                "\n",
+                entries
+                    .OrderBy(entry => entry.Path, StringComparer.Ordinal)
+                    .Select(entry => $"{entry.Path}:{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(entry.Content))}")))));
+
+    private static List<SchemaPackageEntry> ReadEntries(ZipArchive zip, out string? manifest)
+    {
+        var entries = new List<SchemaPackageEntry>();
+        manifest = null;
+
+        foreach (var entry in zip.Entries)
+        {
+            // Каталоги архива не файлы: у них пустое имя после последнего слеша.
+            if (entry.FullName.EndsWith('/') || entry.Length == 0)
+                continue;
+
+            var path = NormalizePath(entry.FullName);
+
+            var isManifest = path.Equals(ManifestName, StringComparison.OrdinalIgnoreCase);
+            var kind = isManifest ? SchemaFileKind.Other : KindOf(path);
+
+            // Всё, что не схема и не представление, в комплект не попадает: приложения
+            // и справочники хранятся отдельно от каталога полей.
+            if (kind is null)
+                continue;
+
+            using var content = new MemoryStream();
+            using var source = entry.Open();
+            source.CopyTo(content);
+
+            var bytes = content.ToArray();
+
+            if (isManifest)
+                manifest = Encoding.UTF8.GetString(bytes);
+
+            // manifest.json остаётся в файлах комплекта: хеш версии должен описывать
+            // и каталог полей, иначе подмену каталога не видно.
+            entries.Add(new SchemaPackageEntry(
+                kind.Value,
+                path,
+                isManifest ? "application/json" : ContentTypeOf(kind.Value),
+                bytes));
+        }
+
+        return entries;
+    }
+
+    /// <summary>Каталог полей: обязателен, иначе проверять документы будет не по чему.</summary>
+    private static SchemaField[] ReadManifest(string? manifest)
+    {
+        if (string.IsNullOrWhiteSpace(manifest))
+            throw new SchemaPackageException($"В архиве нет {ManifestName}: без каталога полей схему нельзя опубликовать.");
+
+        SchemaManifestItem[]? items;
+
+        try
+        {
+            items = JsonSerializer.Deserialize<SchemaManifestItem[]>(manifest, ManifestJson);
+        }
+        catch (JsonException exception)
+        {
+            throw new SchemaPackageException($"{ManifestName} не разбирается как JSON: {exception.Message}");
+        }
+
+        if (items is not { Length: > 0 })
+            throw new SchemaPackageException($"{ManifestName} пуст: опишите хотя бы одно поле.");
+
+        var fields = new SchemaField[items.Length];
+
+        for (var index = 0; index < items.Length; index++)
+        {
+            var item = items[index];
+
+            if (!Enum.TryParse<FieldKind>(item.Kind, ignoreCase: true, out var kind))
+                throw new SchemaPackageException(
+                    $"Поле «{item.FieldId}»: неизвестный kind «{item.Kind}». Допустимо: {string.Join(", ", Enum.GetNames<FieldKind>())}.");
+
+            if (!Domain.Documents.DocumentSections.All.Contains(item.Section ?? string.Empty, StringComparer.OrdinalIgnoreCase))
+                throw new SchemaPackageException(
+                    $"Поле «{item.FieldId}»: неизвестный section «{item.Section}». Допустимо: {string.Join(", ", Domain.Documents.DocumentSections.All)}.");
+
+            try
+            {
+                fields[index] = SchemaField.Define(
+                    item.FieldId,
+                    item.Section,
+                    item.Label,
+                    kind,
+                    item.Required,
+                    item.SortOrder == 0 ? index + 1 : item.SortOrder,
+                    item.Dictionary,
+                    item.Format,
+                    item.Hint,
+                    item.Group,
+                    item.XmlPath);
+            }
+            catch (Domain.Common.DomainException exception)
+            {
+                throw new SchemaPackageException($"Поле «{item.FieldId}»: {exception.Message}");
+            }
+        }
+
+        return fields;
+    }
+
+    /// <summary>
+    /// Корневой XSD: схема, на которую не ссылаются другие файлы. Если таких несколько —
+    /// берётся первый по алфавиту, чтобы результат не зависел от порядка в архиве.
+    /// </summary>
+    private static string? FindEntryPoint(IReadOnlyList<SchemaPackageEntry> entries)
+    {
+        var xsd = entries.Where(entry => entry.Kind == SchemaFileKind.Xsd).ToArray();
+
+        if (xsd.Length == 0)
+            return null;
+
+        var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var entry in xsd)
+        {
+            foreach (var reference in References(entry.Content, entry.Path))
+                referenced.Add(reference);
+        }
+
+        var roots = xsd
+            .Where(entry => !referenced.Contains(entry.Path))
+            .OrderBy(entry => entry.Path, StringComparer.Ordinal)
+            .ToArray();
+
+        return roots.Length > 0 ? roots[0].Path : xsd[0].Path;
+    }
+
+    /// <summary>Пути, на которые ссылается XSD: import и include.</summary>
+    private static IEnumerable<string> References(byte[] content, string path)
+    {
+        XmlDocument document;
+
+        try
+        {
+            document = LoadXml(content);
+        }
+        catch (XmlException)
+        {
+            yield break;
+        }
+
+        var directory = Path.GetDirectoryName(path)?.Replace('\\', '/') ?? string.Empty;
+
+        foreach (XmlNode node in document.SelectNodes("//*[local-name()='import' or local-name()='include']")!)
+        {
+            var location = node.Attributes?["schemaLocation"]?.Value;
+
+            if (!string.IsNullOrWhiteSpace(location))
+                yield return ResolvePath(directory, location);
+        }
+    }
+
+    private static string? Compile(
+        IReadOnlyList<SchemaPackageEntry> entries,
+        string entryPoint,
+        out string? targetNamespace)
+    {
+        targetNamespace = null;
+        var errors = new List<string>();
+
+        try
+        {
+            var set = new XmlSchemaSet
+            {
+                // Ссылки на внешние ресурсы запрещены: комплект самодостаточен.
+                XmlResolver = null,
+            };
+
+            set.ValidationEventHandler += (_, args) => errors.Add($"{args.Severity}: {args.Message}");
+
+            foreach (var entry in entries.Where(entry => entry.Kind == SchemaFileKind.Xsd))
+            {
+                using var stream = new MemoryStream(entry.Content);
+                using var reader = XmlReader.Create(stream, new XmlReaderSettings
+                {
+                    DtdProcessing = DtdProcessing.Prohibit,
+                    XmlResolver = null,
+                });
+
+                set.Add(null, reader);
+            }
+
+            set.Compile();
+
+            var root = set.Schemas().Cast<XmlSchema>().FirstOrDefault(schema => schema.SourceUri == entryPoint);
+            targetNamespace = root?.TargetNamespace ?? set.Schemas().Cast<XmlSchema>().FirstOrDefault()?.TargetNamespace;
+
+            if (errors.Count > 0)
+                return Truncate(string.Join("; ", errors));
+
+            if (string.IsNullOrWhiteSpace(targetNamespace))
+                return "У корневого XSD нет targetNamespace: выгрузка XML без пространства имён невозможна.";
+        }
+        catch (Exception exception) when (exception is XmlSchemaException or XmlException)
+        {
+            return Truncate(exception.Message);
+        }
+
+        return null;
+    }
+
+    private static XmlDocument LoadXml(byte[] content)
+    {
+        var document = new XmlDocument { XmlResolver = null };
+
+        using var stream = new MemoryStream(content);
+        using var reader = XmlReader.Create(stream, new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+        });
+
+        document.Load(reader);
+        return document;
+    }
+
+    /// <summary>Путь внутри архива: прямой слеш и без «./» в начале.</summary>
+    private static string NormalizePath(string path) =>
+        path.Replace('\\', '/').TrimStart('/').TrimStart('.', '/');
+
+    /// <summary>Путь из <c>schemaLocation</c> относительно каталога объявляющего файла.</summary>
+    private static string ResolvePath(string directory, string location)
+    {
+        var combined = string.IsNullOrEmpty(directory) ? location : $"{directory}/{location}";
+        var parts = new List<string>();
+
+        foreach (var part in combined.Replace('\\', '/').Split('/'))
+        {
+            if (part is "" or ".")
+                continue;
+
+            if (part == "..")
+            {
+                if (parts.Count > 0)
+                    parts.RemoveAt(parts.Count - 1);
+
+                continue;
+            }
+
+            parts.Add(part);
+        }
+
+        return string.Join('/', parts);
+    }
+
+    private static SchemaFileKind? KindOf(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".xsd" => SchemaFileKind.Xsd,
+            ".xsl" or ".xslt" => SchemaFileKind.Xsl,
+            _ => null,
+        };
+
+    private static string ContentTypeOf(SchemaFileKind kind) => kind switch
+    {
+        SchemaFileKind.Xsd => "application/xml",
+        SchemaFileKind.Xsl => "application/xslt+xml",
+        _ => "application/octet-stream",
+    };
+
+    private static SchemaPackageArchive Failed(string message) =>
+        new([], [], null, null, Truncate(message));
+
+    private static string Truncate(string message) =>
+        message.Length <= SchemaVersion.CompileMessageMaxLength
+            ? message
+            : message[..SchemaVersion.CompileMessageMaxLength];
+
+    /// <summary>Ошибка разбора архива: сообщение показывается администратору сервиса.</summary>
+    private sealed class SchemaPackageException(string message) : Exception(message);
+}
+
+/// <summary>Строка <c>manifest.json</c>: поле каталога в объявлении схемы.</summary>
+/// <param name="FieldId">Идентификатор поля: «раздел.поле».</param>
+/// <param name="Section">Код раздела документа.</param>
+/// <param name="Label">Подпись поля в форме.</param>
+/// <param name="Kind">Виджет: String, Text, Number, Date, Boolean, Reference, Table.</param>
+/// <param name="Required">Поле обязательно для проверки.</param>
+/// <param name="SortOrder">Порядок в разделе; 0 — по порядку в файле.</param>
+/// <param name="Dictionary">Справочник для Reference и Table.</param>
+/// <param name="Format">Формат значения: digits, inn, snils, date.</param>
+/// <param name="Hint">Подсказка под полем.</param>
+/// <param name="Group">Группа полей внутри раздела.</param>
+/// <param name="XmlPath">Путь в XML, куда попадает значение.</param>
+public sealed record SchemaManifestItem(
+    string? FieldId,
+    string? Section,
+    string? Label,
+    string? Kind,
+    bool Required = false,
+    int SortOrder = 0,
+    string? Dictionary = null,
+    string? Format = null,
+    string? Hint = null,
+    string? Group = null,
+    string? XmlPath = null);

@@ -19,6 +19,7 @@ using Memorandum.Application.Documents;
 using Memorandum.Application.Documents.Models;
 using Memorandum.Application.Documents.Validators;
 using Memorandum.Application.Schemas;
+using Memorandum.Application.Schemas.Validators;
 
 namespace Memorandum.Application;
 
@@ -40,6 +41,7 @@ public static class DependencyInjection
         services.AddScoped<IDocumentEditorService, DocumentEditorService>();
         services.AddScoped<IDocumentValidationService, DocumentValidationService>();
         services.AddScoped<ISchemaVersionService, SchemaVersionService>();
+        services.AddScoped<ISchemaPackageService, SchemaPackageService>();
         services.AddScoped<IOrganizationService, OrganizationService>();
         services.AddScoped<IDictionaryService, DictionaryService>();
 
@@ -53,6 +55,7 @@ public static class DependencyInjection
         services.AddScoped<IValidator<ProjectEditRequestFields>, ProjectEditValidator>();
         services.AddScoped<IValidator<DocumentPageRequest>, DocumentPageRequestValidator>();
         services.AddScoped<IValidator<CreateDocumentRequest>, CreateDocumentRequestValidator>();
+        services.AddScoped<IValidator<UploadSchemaVersionRequest>, UploadSchemaVersionRequestValidator>();
 
         return services;
     }

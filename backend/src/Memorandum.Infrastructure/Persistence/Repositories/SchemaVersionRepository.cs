@@ -13,6 +13,12 @@ public sealed class SchemaVersionRepository(AppDbContext db)
         Set.Include(version => version.Fields)
             .FirstOrDefaultAsync(version => version.Code == code, cancellationToken);
 
+    public Task<SchemaVersion?> GetWithPackageAsync(
+        string code,
+        CancellationToken cancellationToken = default) =>
+        Set.Include(version => version.PackageFiles)
+            .FirstOrDefaultAsync(version => version.Code == code, cancellationToken);
+
     public async Task<IReadOnlyList<SchemaVersion>> GetActiveAsync(CancellationToken cancellationToken = default) =>
         await Set.AsNoTracking()
             .Where(version => version.IsActive)

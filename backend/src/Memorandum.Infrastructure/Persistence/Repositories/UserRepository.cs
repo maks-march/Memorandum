@@ -17,6 +17,10 @@ public sealed class UserRepository(AppDbContext db) : EfRepository<User>(db), IU
     public Task<User?> GetForUpdateAsync(long id, CancellationToken cancellationToken = default) =>
         Set.FirstOrDefaultAsync(user => user.Id == id, cancellationToken);
 
+    /// <summary>Отслеживаемый пользователь по идентификатору: админка сервиса меняет признак роли.</summary>
+    public Task<User?> GetTrackedAsync(long id, CancellationToken cancellationToken = default) =>
+        Set.FirstOrDefaultAsync(user => user.Id == id, cancellationToken);
+
     /// <summary>Профиль на показ: без попадания в change tracker.</summary>
     public async Task<IReadOnlyDictionary<long, string>> GetFullNamesAsync(
         IReadOnlyCollection<long> ids,

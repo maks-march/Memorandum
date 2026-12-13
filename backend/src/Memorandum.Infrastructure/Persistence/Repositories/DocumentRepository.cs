@@ -112,6 +112,12 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
                         && document.Title == title,
             cancellationToken);
 
+    public Task<int> CountBySchemaAsync(string schemaCode, CancellationToken cancellationToken = default) =>
+        Set.AsNoTracking()
+            .CountAsync(
+                document => document.SchemaVersion!.Code == schemaCode && document.DeletedAt == null,
+                cancellationToken);
+
     public Task<int> CountAsync(
         long projectId,
         DocumentStatus? status = null,

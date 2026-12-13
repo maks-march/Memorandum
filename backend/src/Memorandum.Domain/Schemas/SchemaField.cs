@@ -67,6 +67,24 @@ public sealed class SchemaField
         XmlPath = Guard.Optional(xmlPath, "Путь в XML", XmlPathMaxLength);
     }
 
+    /// <summary>
+    /// Поле из объявления схемы: строка каталога приходит в <c>manifest.json</c> комплекта.
+    /// </summary>
+    /// <remarks>Конструктор закрыт доменом: каталог публикуется только публикацией версии.</remarks>
+    public static SchemaField Define(
+        string? fieldId,
+        string? section,
+        string? label,
+        FieldKind kind,
+        bool required,
+        int sortOrder = 0,
+        string? dictionary = null,
+        string? format = null,
+        string? hint = null,
+        string? group = null,
+        string? xmlPath = null) =>
+        new(fieldId, section, label, kind, required, sortOrder, dictionary, format, hint, group, xmlPath);
+
     /// <summary>Стабильный идентификатор поля: по нему сохраняются значения и строится дифф.</summary>
     public string FieldId { get; private set; } = null!;
 

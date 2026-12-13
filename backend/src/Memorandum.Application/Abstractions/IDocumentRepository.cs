@@ -51,6 +51,12 @@ public interface IDocumentRepository : IRepository<Document>
     /// <summary>Есть ли у проекта документ с таким заголовком: заголовки в проекте уникальны.</summary>
     Task<bool> HasTitleAsync(long projectId, string title, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Сколько документов заполняется по версии схемы. Нужно при загрузке комплекта:
+    /// у опубликованной версии уже есть документы, её комплект неизменяем.
+    /// </summary>
+    Task<int> CountBySchemaAsync(string schemaCode, CancellationToken cancellationToken = default);
+
     /// <summary>Документы проекта в статусе архива — источник фильтра по умолчанию.</summary>
     Task<int> CountAsync(
         long projectId,

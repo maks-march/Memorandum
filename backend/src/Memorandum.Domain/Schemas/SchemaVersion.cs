@@ -133,7 +133,8 @@ public sealed class SchemaVersion : AuditableEntity
         if (files.Count == 0)
             throw new ValidationException(ErrorCodes.Validation, "В комплекте схемы нет файлов.");
 
-        if (PublishedAt is not null)
+        // Скомпилированный комплект неизменяем: по нему уже могли проверить документы.
+        if (PublishedAt is not null || CompiledAt is not null)
             throw new ConflictException(
                 ErrorCodes.SchemaInUse,
                 $"Версия {Code} опубликована: изменения оформляются новой версией схемы.");
@@ -141,17 +142,39 @@ public sealed class SchemaVersion : AuditableEntity
         _packageFiles.Clear();
         _packageFiles.AddRange(files);
 
-        Sha256 ??= ComputePackageHash(files);
+        // Хеш описывает именно эти файлы: при повторной загрузке до публикации
+        // прежнее значение относилось бы к другому комплекту.
+        Sha256 = ComputePackageHash(files);
         Touch(utcNow, updatedBy);
     }
 
-    /// <summary>Комплект компилируется: без этого проверять документы по версии нельзя.</summary>
-    public void MarkCompiled(string? entryPoint, string? targetNamespace, DateTime utcNow, string? updatedBy = null)
+    /// <summary>
+    /// Комплект компилируется: без этого проверять документы по версии нельзя.
+    /// Каталог полей публикуется здесь же — он приходит из того же архива, что XSD.
+    /// </summary>
+    public void MarkCompiled(
+        string? entryPoint,
+        string? targetNamespace,
+        IReadOnlyCollection<SchemaField>? fields,
+        DateTime utcNow,
+        string? updatedBy = null)
     {
+        ArgumentNullException.ThrowIfNull(fields);
+
+        if (fields.Count == 0)
+            throw new ValidationException(ErrorCodes.Validation, "В каталоге полей схемы нет полей.");
+
         EntryPoint = Guard.Required(entryPoint, "Корневой XSD", EntryPointMaxLength);
         TargetNamespace = Guard.Required(targetNamespace, "Пространство имён", NamespaceMaxLength);
         CompileMessage = null;
         CompiledAt = utcNow;
+
+        // Опубликована = скомпилирована и с каталогом полей: с этого момента комплект
+        // неизменяем, повторная загрузка того же кода — конфликт.
+        PublishedAt ??= utcNow;
+
+        _fields.Clear();
+        _fields.AddRange(fields);
 
         Touch(utcNow, updatedBy);
     }
