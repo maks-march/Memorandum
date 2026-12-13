@@ -97,6 +97,10 @@ internal static class DocumentFields
         _ => true,
     };
 
+    /// <summary>Значение поля для показа: пустая строка, если поля нет в содержимом.</summary>
+    public static string Text(JsonElement? section, string sectionCode, string fieldId) =>
+        TryGetText(section, sectionCode, fieldId, out var text) ? text : string.Empty;
+
     /// <summary>
     /// Значение поля непустым текстом: числа и флаги тоже нужно проверять по формату,
     /// поэтому они приводятся к строке без кавычек JSON.

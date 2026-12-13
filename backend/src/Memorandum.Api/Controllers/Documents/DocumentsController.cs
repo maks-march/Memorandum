@@ -24,7 +24,8 @@ public sealed class DocumentsController(
     IDocumentService documentService,
     IDocumentEditorService editorService,
     IDocumentValidationService validationService,
-    IDocumentXmlService xmlService) : ControllerBase
+    IDocumentXmlService xmlService,
+    IDocumentPreviewService previewService) : ControllerBase
 {
     /// <summary>Список документов с фильтрами таблицы «Все документы».</summary>
     /// <remarks>
@@ -516,6 +517,30 @@ public sealed class DocumentsController(
                 new MemoryStream(System.Text.Encoding.UTF8.GetBytes(result.Value.Content)),
                 "application/xml",
                 result.Value.FileName)
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Данные для предпросмотра пояснительной записки.</summary>
+    /// <remarks>
+    /// Шапка, участники и разделы по каталогу полей: подписи полей берутся из схемы,
+    /// значения — из содержимого документа. Пустое поле приходит с пустым значением.
+    /// XML для предпросмотра не нужен: документ может быть ещё не проверен.
+    /// </remarks>
+    /// <response code="200">Шапка, участники и разделы.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Пользователь не состоит в организации.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    [HttpGet("{id:long}/preview")]
+    [ProducesResponseType<DocumentPreviewHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Preview(long id, CancellationToken cancellationToken)
+    {
+        var result = await previewService.GetAsync(id, cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(DocumentPreviewHttpResponse.From(result.Value))
             : result.Error.ToProblem(this);
     }
 

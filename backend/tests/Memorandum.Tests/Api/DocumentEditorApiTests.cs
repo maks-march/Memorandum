@@ -610,6 +610,76 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
     }
 
     [Fact]
+    public async Task Preview_returns_header_participants_and_catalog_labels()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var filled = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"1200,5"}""")));
+        filled.EnsureSuccessStatusCode();
+
+        using var response = await session.GetAsync($"/api/v1/documents/{documentId}/preview");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var preview = await response.Content.ReadFromJsonAsync<DocumentPreviewHttpResponse>(Json);
+
+        Assert.Equal("Записка", preview!.Header.Title);
+        Assert.Equal("01.07", preview.Header.SchemaCode);
+        Assert.Equal("draft", preview.Header.Status);
+        Assert.Equal("Многоквартирный жилой дом", preview.Header.ObjectName);
+
+        // Десять разделов домена: пустые тоже приходят, чтобы форма показала весь документ.
+        Assert.Equal(10, preview.Sections.Count);
+
+        var tep = preview.Sections.Single(section => section.Code == "tep");
+
+        Assert.True(tep.Filled);
+        Assert.Equal(
+            ["Площадь", "Строительный объём"],
+            tep.Fields.Select(field => field.Label));
+        Assert.Equal("1200,5", tep.Fields[0].Value);
+        Assert.Equal(string.Empty, tep.Fields[1].Value);
+        Assert.Equal("/Документ/ТЭП/Площадь", tep.Fields[0].XmlPath);
+
+        var participants = preview.Sections.Single(section => section.Code == "participants");
+
+        Assert.False(participants.Filled);
+    }
+
+    [Fact]
+    public async Task Preview_is_available_for_unchecked_document()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var response = await session.GetAsync($"/api/v1/documents/{documentId}/preview");
+
+        var preview = await response.Content.ReadFromJsonAsync<DocumentPreviewHttpResponse>(Json);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.All(preview!.Sections, section => Assert.False(section.Filled));
+        Assert.Empty(preview.Participants);
+    }
+
+    [Fact]
+    public async Task Foreign_document_preview_is_hidden_behind_404()
+    {
+        var (owner, documentId) = await CreateDocumentAsync();
+        Assert.NotNull(owner);
+
+        var stranger = await Session.StartAsync(Client);
+        var email = $"stranger-preview-{Guid.NewGuid():N}@example.ru";
+        await stranger.RegisterAsync(email, "ООО Чужое");
+        await stranger.LoginAsync(email);
+
+        using var response = await stranger.GetAsync($"/api/v1/documents/{documentId}/preview");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Create_document_requires_antiforgery_token()
     {
         var (session, documentId) = await CreateDocumentAsync();
