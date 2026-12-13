@@ -680,6 +680,66 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
     }
 
     [Fact]
+    public async Task Preview_html_uses_server_template_without_xsl()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var filled = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"1200,5"}""")));
+        filled.EnsureSuccessStatusCode();
+
+        using var response = await session.GetAsync($"/api/v1/documents/{documentId}/preview.html");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("text/html", response.Content.Headers.ContentType?.MediaType);
+
+        var html = await response.Content.ReadAsStringAsync();
+
+        Assert.Contains("<h1>Записка</h1>", html);
+        Assert.Contains("Технико-экономические показатели", html);
+        Assert.Contains("1200,5", html);
+        Assert.Contains("Строительный объём", html);
+        Assert.Contains("не заполнено", html);
+    }
+
+    [Fact]
+    public async Task Preview_html_escapes_values()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var filled = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"volume":"<script>alert(1)</script>"}""")));
+        filled.EnsureSuccessStatusCode();
+
+        using var response = await session.GetAsync($"/api/v1/documents/{documentId}/preview.html");
+
+        var html = await response.Content.ReadAsStringAsync();
+
+        Assert.DoesNotContain("<script>alert", html);
+        Assert.Contains("&lt;script&gt;", html);
+    }
+
+    [Fact]
+    public async Task Foreign_document_preview_html_is_hidden_behind_404()
+    {
+        var (owner, documentId) = await CreateDocumentAsync();
+        Assert.NotNull(owner);
+
+        var stranger = await Session.StartAsync(Client);
+        var email = $"stranger-html-{Guid.NewGuid():N}@example.ru";
+        await stranger.RegisterAsync(email, "ООО Чужое");
+        await stranger.LoginAsync(email);
+
+        using var response = await stranger.GetAsync($"/api/v1/documents/{documentId}/preview.html");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Create_document_requires_antiforgery_token()
     {
         var (session, documentId) = await CreateDocumentAsync();

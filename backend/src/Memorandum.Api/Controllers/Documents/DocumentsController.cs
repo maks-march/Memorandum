@@ -544,6 +544,31 @@ public sealed class DocumentsController(
             : result.Error.ToProblem(this);
     }
 
+    /// <summary>HTML-предпросмотр документа.</summary>
+    /// <remarks>
+    /// Если в комплекте схемы есть XSL, страница строится по нему из XML проверки —
+    /// печатная форма совпадает с выгрузкой. Без XSL используется серверный шаблон
+    /// по каталогу полей. Внешние ресурсы не подключаются.
+    /// </remarks>
+    /// <response code="200">Готовая HTML-страница.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Пользователь не состоит в организации.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    [HttpGet("{id:long}/preview.html")]
+    [Produces("text/html")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> PreviewHtml(long id, CancellationToken cancellationToken)
+    {
+        var result = await previewService.GetHtmlAsync(id, cancellationToken);
+
+        return result.IsSuccess
+            ? Content(result.Value, "text/html; charset=utf-8")
+            : result.Error.ToProblem(this);
+    }
+
     /// <summary>История проверок документа.</summary>
     /// <remarks>
     /// Проверки append-only: правка содержимого не удаляет прежние результаты,

@@ -25,14 +25,40 @@ public sealed class DocumentPreviewService(
         long documentId,
         CancellationToken cancellationToken = default)
     {
+        var access = await ResolveAsync(documentId, cancellationToken);
+
+        return access.IsSuccess
+            ? Result<DocumentPreviewDto>.Success(ToDto(access.Value))
+            : Result<DocumentPreviewDto>.Failure(access.Error);
+    }
+
+    public async Task<Result<string>> GetHtmlAsync(
+        long documentId,
+        CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAsync(documentId, cancellationToken);
+
+        if (access.IsFailure)
+            return Result<string>.Failure(access.Error);
+
+        var document = access.Value;
+        var preview = ToDto(document);
+
+        return Result<string>.Success(
+            Xml.DocumentPreviewRenderer.Render(preview, document, document.SchemaVersion));
+    }
+
+    /// <summary>Документ организации пользователя: предпросмотр читают все роли.</summary>
+    private async Task<Result<Document>> ResolveAsync(long documentId, CancellationToken cancellationToken)
+    {
         if (currentUser.Id is not { } userId)
-            return Result<DocumentPreviewDto>.Failure(
+            return Result<Document>.Failure(
                 Error.Business(ErrorCodes.InvalidCredentials, "Требуется вход."));
 
         var membership = await organizations.GetActiveMembershipAsync(userId, cancellationToken);
 
         if (membership is null)
-            return Result<DocumentPreviewDto>.Failure(
+            return Result<Document>.Failure(
                 Error.Business(ErrorCodes.Forbidden, "Пользователь не состоит в организации."));
 
         Guard.PositiveId(documentId, "Документ");
@@ -41,30 +67,35 @@ public sealed class DocumentPreviewService(
         // Удалённый документ доступен в предпросмотре: он часть истории проекта,
         // но в списках его нет.
         if (document is null || document.OrganizationId != membership.OrganizationId)
-            return Result<DocumentPreviewDto>.Failure(Error.NotFound("Документ", documentId));
+            return Result<Document>.Failure(Error.NotFound("Документ", documentId));
 
+        return Result<Document>.Success(document);
+    }
+
+    /// <summary>Данные предпросмотра из документа и каталога полей его схемы.</summary>
+    private static DocumentPreviewDto ToDto(Document document)
+    {
         var schema = document.SchemaVersion;
         var sections = DocumentFields.Sections(document.DataJson);
 
-        return Result<DocumentPreviewDto>.Success(
-            new DocumentPreviewDto(
-                Header(document, schema),
-                document.Participants
-                    .OrderBy(participant => participant.Order)
-                    .Select(participant => new DocumentParticipantDto(
-                        participant.Kind,
-                        participant.Kind.ToString(),
-                        participant.PartyType,
-                        participant.PartyType.ToString(),
-                        participant.FullName,
-                        participant.Position,
-                        participant.Snils,
-                        participant.NrsNopriz,
-                        participant.Order))
-                    .ToArray(),
-                Enum.GetValues<DocumentSectionCode>()
-                    .Select(section => Section(section, sections, schema))
-                    .ToArray()));
+        return new DocumentPreviewDto(
+            Header(document, schema),
+            document.Participants
+                .OrderBy(participant => participant.Order)
+                .Select(participant => new DocumentParticipantDto(
+                    participant.Kind,
+                    participant.Kind.ToString(),
+                    participant.PartyType,
+                    participant.PartyType.ToString(),
+                    participant.FullName,
+                    participant.Position,
+                    participant.Snils,
+                    participant.NrsNopriz,
+                    participant.Order))
+                .ToArray(),
+            Enum.GetValues<DocumentSectionCode>()
+                .Select(section => Section(section, sections, schema))
+                .ToArray());
     }
 
     private static DocumentPreviewSectionDto Section(

@@ -70,4 +70,9 @@ public sealed record DocumentPreviewDto(
 public interface IDocumentPreviewService
 {
     Task<Result<DocumentPreviewDto>> GetAsync(long documentId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// HTML-предпросмотр: XSL из комплекта схемы, иначе серверный шаблон.
+    /// </summary>
+    Task<Result<string>> GetHtmlAsync(long documentId, CancellationToken cancellationToken = default);
 }
