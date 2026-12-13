@@ -33,9 +33,12 @@ public sealed class SchemasMockController : ControllerBase
     [HttpGet("{code}/fields")]
     [ProducesResponseType<IReadOnlyList<SchemaFieldHttpResponse>>(StatusCodes.Status200OK)]
     public ActionResult<IReadOnlyList<SchemaFieldHttpResponse>> Fields(string code) =>
-        Ok(new[]
-        {
-            new SchemaFieldHttpResponse("objectName", "object", "Наименование объекта", "String", true, null, "/object/name"),
-            new SchemaFieldHttpResponse("oktmoCode", "object", "Код ОКТМО", "Reference", true, "oktmo", "/object/oktmo"),
-        });
+        Ok(FormManifestHttpResponse.Mock(code).Fields);
+
+    /// <summary>Манифест формы: поля с оформлением и версией комплекта.</summary>
+    /// <response code="200">Каталог полей версии.</response>
+    [HttpGet("{code}/form-manifest")]
+    [ProducesResponseType<FormManifestHttpResponse>(StatusCodes.Status200OK)]
+    public ActionResult<FormManifestHttpResponse> FormManifest(string code) =>
+        Ok(FormManifestHttpResponse.Mock(code));
 }

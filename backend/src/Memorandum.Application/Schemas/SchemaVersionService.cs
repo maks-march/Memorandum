@@ -1,6 +1,7 @@
 using Memorandum.Application.Abstractions;
 using Memorandum.Application.Common;
 using Memorandum.Domain.Common;
+using Memorandum.Domain.Schemas;
 
 namespace Memorandum.Application.Schemas;
 
@@ -55,7 +56,30 @@ public sealed class SchemaVersionService(
         if (schema is null)
             return Result<IReadOnlyList<SchemaFieldDto>>.Failure(Error.NotFound("Версия схемы", code));
 
-        var fields = schema.Fields
+        return Result<IReadOnlyList<SchemaFieldDto>>.Success(Map(schema));
+    }
+
+    public async Task<Result<FormManifestDto>> GetFormManifestAsync(
+        string code,
+        CancellationToken cancellationToken = default)
+    {
+        if (currentUser.Id is null)
+            return Result<FormManifestDto>.Failure(
+                Error.Business(ErrorCodes.InvalidCredentials, "Требуется вход."));
+
+        var schema = await schemas.GetByCodeAsync(code, cancellationToken);
+
+        if (schema is null)
+            return Result<FormManifestDto>.Failure(Error.NotFound("Версия схемы", code));
+
+        // Версия комплекта — это хеш файлов: по нему клиент понимает, что форма устарела.
+        return Result<FormManifestDto>.Success(
+            new FormManifestDto(schema.Code, schema.Title, schema.Sha256, Map(schema)));
+    }
+
+    /// <summary>Поля каталога в порядке вывода: раздел, затем порядок в разделе.</summary>
+    private static IReadOnlyList<SchemaFieldDto> Map(SchemaVersion schema) =>
+        schema.Fields
             .OrderBy(field => field.Section, StringComparer.Ordinal)
             .ThenBy(field => field.SortOrder)
             .Select(field => new SchemaFieldDto(
@@ -65,9 +89,10 @@ public sealed class SchemaVersionService(
                 field.Kind.ToString(),
                 field.Required,
                 field.Dictionary,
-                field.XmlPath))
+                field.Format,
+                field.Hint,
+                field.Group,
+                field.XmlPath,
+                field.SortOrder))
             .ToArray();
-
-        return Result<IReadOnlyList<SchemaFieldDto>>.Success(fields);
-    }
 }

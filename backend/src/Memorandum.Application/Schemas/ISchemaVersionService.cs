@@ -14,7 +14,11 @@ public sealed record SchemaVersionDto(string Code, string Title, DateTime Effect
 /// <param name="Kind">Виджет: String, Text, Number, Date, Boolean, Reference, Table.</param>
 /// <param name="Required">Поле обязательно для проверки.</param>
 /// <param name="Dictionary">Справочник для Reference и Table.</param>
+/// <param name="Format">Формат значения: digits, inn, snils, date.</param>
+/// <param name="Hint">Подсказка под полем.</param>
+/// <param name="Group">Группа полей внутри раздела.</param>
 /// <param name="XmlPath">Путь в XML, куда попадает значение.</param>
+/// <param name="SortOrder">Порядок поля в разделе.</param>
 public sealed record SchemaFieldDto(
     string FieldId,
     string Section,
@@ -22,7 +26,24 @@ public sealed record SchemaFieldDto(
     string Kind,
     bool Required,
     string? Dictionary,
-    string? XmlPath);
+    string? Format,
+    string? Hint,
+    string? Group,
+    string? XmlPath,
+    int SortOrder);
+
+/// <summary>
+/// Манифест формы: версия схемы и её каталог полей.
+/// </summary>
+/// <param name="SchemaCode">Код версии схемы.</param>
+/// <param name="SchemaTitle">Название редакции.</param>
+/// <param name="Version">Версия комплекта (хеш), по которой читается форма.</param>
+/// <param name="Fields">Поля в порядке вывода.</param>
+public sealed record FormManifestDto(
+    string SchemaCode,
+    string SchemaTitle,
+    string? Version,
+    IReadOnlyList<SchemaFieldDto> Fields);
 
 /// <summary>Файл комплекта версии схемы.</summary>
 /// <param name="Kind">Xsd, Xsl или Other.</param>
@@ -70,6 +91,14 @@ public interface ISchemaVersionService
 
     /// <summary>Каталог полей версии: по нему редактор строит разделы и прогресс.</summary>
     Task<Result<IReadOnlyList<SchemaFieldDto>>> GetFieldsAsync(
+        string code,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Манифест формы: каталог полей вместе с версией комплекта. Версия нужна
+    /// клиенту для кеша: правка каталога меняет манифест.
+    /// </summary>
+    Task<Result<FormManifestDto>> GetFormManifestAsync(
         string code,
         CancellationToken cancellationToken = default);
 }

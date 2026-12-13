@@ -56,4 +56,39 @@ public sealed class SchemaVersionsController(ISchemaVersionService schemaService
             ? Ok(result.Value.Select(SchemaFieldHttpResponse.From).ToArray())
             : result.Error.ToProblem(this);
     }
+
+    /// <summary>Манифест формы по версии схемы: каталог полей для редактора.</summary>
+    /// <remarks>
+    /// Ответ кешируется по <c>ETag</c> — хешу комплекта схемы: комплект неизменяем,
+    /// поэтому повторный запрос возвращает <c>304</c> без тела. Форма строится
+    /// из манифеста: <c>kind</c> даёт виджет, <c>required</c> — обязательность,
+    /// <c>format</c>, <c>hint</c>, <c>group</c> и <c>dictionary</c> — оформление поля.
+    /// </remarks>
+    /// <response code="200">Манифест полей и версия комплекта.</response>
+    /// <response code="304">Манифест не менялся: клиент использует свою копию.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="404">Версии схемы нет.</response>
+    [HttpGet("{code}/form-manifest")]
+    [ProducesResponseType<FormManifestHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status304NotModified)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> FormManifest(string code, CancellationToken cancellationToken)
+    {
+        var result = await schemaService.GetFormManifestAsync(code, cancellationToken);
+
+        if (result.IsFailure)
+            return result.Error.ToProblem(this);
+
+        var manifest = FormManifestHttpResponse.From(result.Value);
+
+        // ETag — хеш комплекта: он меняется только вместе с самим каталогом полей.
+        if (manifest.Version is { Length: > 0 } version)
+        {
+            Response.Headers.ETag = $"\"{version}\"";
+            Response.Headers.CacheControl = "private, max-age=0, must-revalidate";
+        }
+
+        return Ok(manifest);
+    }
 }
