@@ -13,7 +13,9 @@ namespace Memorandum.Api.Controllers.Schemas;
 [Route("api/v{version:apiVersion}/schema-versions")]
 [Tags("Schemas")]
 [Authorize]
-public sealed class SchemaVersionsController(ISchemaVersionService schemaService) : ControllerBase
+public sealed class SchemaVersionsController(
+    ISchemaVersionService schemaService,
+    ISchemaAdminService adminService) : ControllerBase
 {
     /// <summary>Активные версии схем: свежая и версия по умолчанию — первыми.</summary>
     /// <remarks>
@@ -54,6 +56,28 @@ public sealed class SchemaVersionsController(ISchemaVersionService schemaService
 
         return result.IsSuccess
             ? Ok(result.Value.Select(SchemaFieldHttpResponse.From).ToArray())
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Манифест версии в формате загрузки: каталог полей для миграции и аудита.</summary>
+    /// <remarks>
+    /// Тот же манифест, что приходит в архиве комплекта, — им можно описать новую
+    /// редакцию и сверить, что перенеслось. Доступен всем ролям организации:
+    /// секретов в подписях полей нет, а разработке он нужен без админских прав.
+    /// </remarks>
+    /// <response code="200">Манифест: код версии, номер правки и поля каталога.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="404">Версии схемы нет.</response>
+    [HttpGet("{code}/manifest")]
+    [ProducesResponseType<SchemaManifestHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Manifest(string code, CancellationToken cancellationToken)
+    {
+        var result = await adminService.GetManifestAsync(code, cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(SchemaManifestHttpResponse.From(result.Value))
             : result.Error.ToProblem(this);
     }
 

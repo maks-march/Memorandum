@@ -235,6 +235,16 @@ public sealed class SchemaSetCache
         return entry.Value;
     }
 
+    /// <summary>
+    /// Сброс набора версии: пересборка комплекта в админке должна поменять
+    /// и то, что видит проверка документов, а не только запись версии.
+    /// </summary>
+    public void Invalidate(string code)
+    {
+        foreach (var key in _sets.Keys.Where(key => key.StartsWith($"{code}:", StringComparison.Ordinal)))
+            _sets.TryRemove(key, out _);
+    }
+
     private void Trim(string keep)
     {
         foreach (var key in _sets.Keys.Where(key => !string.Equals(key, keep, StringComparison.Ordinal)).Take(_sets.Count - Capacity))

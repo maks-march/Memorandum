@@ -45,24 +45,35 @@ public sealed class SchemaPackageService(
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var existing = await schemas.GetWithPackageAsync(code, cancellationToken);
 
-        // Повторная загрузка допустима, пока по версии не проверяли документы:
-        // иначе уже выгруженный XML перестал бы соответствовать каталогу полей.
-        if (existing is not null)
-        {
-            var used = await documents.CountBySchemaAsync(code, cancellationToken);
-
-            if (existing.CompiledAt is not null || used > 0)
-                return Result<SchemaPackageDto>.Failure(
-                    Error.Business(
-                        ErrorCodes.SchemaInUse,
-                        $"Версия {existing.Code} уже используется: изменения комплекта оформляются новой версией схемы."));
-        }
-
         var archive = SchemaPackage.Read(package.Content);
 
         if (!archive.IsValid)
             return Result<SchemaPackageDto>.Failure(
                 Error.Business(ErrorCodes.SchemaCompileFailed, archive.CompileError!));
+
+        // Тот же архив повторно: комплект не меняется, значит и ответ — «без изменений».
+        if (existing is not null && string.Equals(existing.Sha256, archive.PackageHash, StringComparison.Ordinal))
+            return Result<SchemaPackageDto>.Success(
+                new SchemaPackageDto(ToDto(existing), Existing: true, Changed: false, Warnings: []));
+
+        // Повторная загрузка другого комплекта допустима, пока по версии не проверяли
+        // документы: иначе уже выгруженный XML перестал бы соответствовать каталогу полей.
+        if (existing is not null)
+        {
+            var used = await documents.CountBySchemaAsync(code, cancellationToken);
+
+            if (existing.PublishedAt is not null || existing.CompiledAt is not null)
+                return Result<SchemaPackageDto>.Failure(
+                    Error.Business(
+                        ErrorCodes.SchemaImmutable,
+                        $"Версия {existing.Code} опубликована: изменения комплекта оформляются новой версией схемы."));
+
+            if (used > 0)
+                return Result<SchemaPackageDto>.Failure(
+                    Error.Business(
+                        ErrorCodes.SchemaInUse,
+                        $"По версии {existing.Code} уже заполняется документов: {used}. Изменения комплекта — новой версией."));
+        }
 
         // Манифест описывает конкретную версию: чужой манифест ломает каталог полей.
         if (archive.ManifestSchemaCode is { Length: > 0 } manifestCode
@@ -108,6 +119,9 @@ public sealed class SchemaPackageService(
                 currentUser.Name,
                 archive.ManifestSha256);
 
+            // Реестр и срок действия — часть публикации, а не отдельная правка.
+            version.Describe(request.RegistryCode, request.EffectiveTo, request.IsPublic ?? true, now, currentUser.Name);
+
             if (!request.IsActive)
                 version.Deactivate(now, currentUser.Name);
 
@@ -137,7 +151,7 @@ public sealed class SchemaPackageService(
         var created = existing is null;
 
         return Result<SchemaPackageDto>.Success(
-            new SchemaPackageDto(ToDto(version), Existing: !created, archive.WarningsOrEmpty));
+            new SchemaPackageDto(ToDto(version), Existing: !created, Changed: true, archive.WarningsOrEmpty));
     }
 
     /// <summary>Версия по умолчанию одна на сервис: прежнюю снимаем тем же сохранением.</summary>
@@ -174,21 +188,5 @@ public sealed class SchemaPackageService(
     }
 
     private static SchemaVersionDetailsDto ToDto(SchemaVersion version) =>
-        new(
-            version.Code,
-            version.Title,
-            version.EffectiveFrom,
-            version.PublishedAt,
-            version.IsActive,
-            version.IsDefault,
-            version.Sha256,
-            version.EntryPoint,
-            version.TargetNamespace,
-            version.CompileMessage,
-            version.CompiledAt,
-            version.PackageFiles
-                .OrderBy(file => file.Path, StringComparer.Ordinal)
-                .Select(file => new SchemaPackageFileDto(file.Kind.ToString(), file.Path, file.SizeBytes, file.Sha256))
-                .ToArray(),
-            version.Fields.Count);
+        SchemaVersionService.ToDetails(version);
 }

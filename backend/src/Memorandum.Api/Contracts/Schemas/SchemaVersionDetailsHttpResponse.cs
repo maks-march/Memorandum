@@ -16,6 +16,9 @@ namespace Memorandum.Api.Contracts.Schemas;
 /// <param name="CompiledAt">Когда компилировали.</param>
 /// <param name="Files">Файлы комплекта.</param>
 /// <param name="FieldCount">Сколько полей в каталоге версии.</param>
+/// <param name="RegistryCode">Код версии в реестре Минстроя (П9.5).</param>
+/// <param name="EffectiveTo">Последняя дата действия редакции.</param>
+/// <param name="IsPublic">Версия видна организациям.</param>
 public sealed record SchemaVersionDetailsHttpResponse(
     string Code,
     string Title,
@@ -29,7 +32,10 @@ public sealed record SchemaVersionDetailsHttpResponse(
     string? CompileMessage,
     DateTime? CompiledAt,
     IReadOnlyList<SchemaPackageFileHttpResponse> Files,
-    int FieldCount)
+    int FieldCount,
+    string? RegistryCode = null,
+    DateTime? EffectiveTo = null,
+    bool IsPublic = true)
 {
     public static SchemaVersionDetailsHttpResponse From(SchemaVersionDetailsDto dto) =>
         new(
@@ -45,7 +51,10 @@ public sealed record SchemaVersionDetailsHttpResponse(
             dto.CompileMessage,
             dto.CompiledAt,
             dto.Files.Select(SchemaPackageFileHttpResponse.From).ToArray(),
-            dto.FieldCount);
+            dto.FieldCount,
+            dto.RegistryCode,
+            dto.EffectiveTo,
+            dto.IsPublic);
 }
 
 /// <summary>Файл комплекта схемы.</summary>

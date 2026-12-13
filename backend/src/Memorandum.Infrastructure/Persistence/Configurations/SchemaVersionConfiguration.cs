@@ -64,6 +64,24 @@ public sealed class SchemaVersionConfiguration : IEntityTypeConfiguration<Schema
         builder.Property(version => version.CompiledAt)
             .HasColumnName("compiled_at");
 
+        // Реестр П9.5 и срок действия: служебные сведения публикации, могут быть пустыми.
+        builder.Property(version => version.RegistryCode)
+            .HasColumnName("registry_code")
+            .HasMaxLength(SchemaVersion.CodeMaxLength);
+
+        builder.Property(version => version.EffectiveTo)
+            .HasColumnName("effective_to");
+
+        builder.Property(version => version.IsPublic)
+            .HasColumnName("is_public")
+            .HasDefaultValue(true)
+            .IsRequired();
+
+        builder.Property(version => version.ManifestVersion)
+            .HasColumnName("manifest_version")
+            .HasDefaultValue(0)
+            .IsRequired();
+
         builder.Ignore(version => version.IsRunnable);
 
         // Версия по умолчанию одна: частичный уникальный индекс не даёт завести вторую.

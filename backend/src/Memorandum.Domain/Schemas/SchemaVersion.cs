@@ -53,6 +53,15 @@ public sealed class SchemaVersion : AuditableEntity
     /// <summary>Целевое пространство имён: должно совпадать с <c>targetNamespace</c> корневого XSD.</summary>
     public string? TargetNamespace { get; private set; }
 
+    /// <summary>Код версии в реестре Минстроя (П9.5): по нему версию находят в реестре.</summary>
+    public string? RegistryCode { get; private set; }
+
+    /// <summary>Последняя дата действия: с неё редакция заменяется следующей.</summary>
+    public DateTime? EffectiveTo { get; private set; }
+
+    /// <summary>Версия показывается организациям; служебные сборки остаются скрытыми.</summary>
+    public bool IsPublic { get; private set; } = true;
+
     /// <summary>Итог последней компиляции комплекта: текст ошибки или отметка об успехе.</summary>
     public string? CompileMessage { get; private set; }
 
@@ -93,6 +102,27 @@ public sealed class SchemaVersion : AuditableEntity
     {
         Title = Guard.Required(title, "Название версии", TitleMaxLength);
         EffectiveFrom = effectiveFrom;
+        Touch(utcNow, updatedBy);
+    }
+
+    /// <summary>Номер правки манифеста: растёт, когда каталог полей меняется.</summary>
+    public int ManifestVersion { get; private set; }
+
+    /// <summary>
+    /// Сведения реестра и срок действия: необязательные поля публикации.
+    /// </summary>
+    /// <remarks>
+    /// Пустой <c>registryCode</c> снимает значение: версия может быть служебной
+    /// и не иметь записи в реестре. Срок действия проверяется относительно начала:
+    /// окончание раньше начала — ошибка ввода.
+    /// </remarks>
+    public void Describe(string? registryCode, DateTime? effectiveTo, bool isPublic, DateTime utcNow, string? updatedBy = null)
+    {
+        RegistryCode = Guard.Optional(registryCode, "Код в реестре", CodeMaxLength);
+        Guard.DateRange(EffectiveFrom, effectiveTo, "Срок действия версии");
+
+        EffectiveTo = effectiveTo;
+        IsPublic = isPublic;
         Touch(utcNow, updatedBy);
     }
 
@@ -180,6 +210,9 @@ public sealed class SchemaVersion : AuditableEntity
 
         _fields.Clear();
         _fields.AddRange(fields);
+
+        // Манифест описан каталогом полей: номер правки меняется вместе с ним.
+        ManifestVersion++;
 
         Touch(utcNow, updatedBy);
     }

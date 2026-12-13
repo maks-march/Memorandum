@@ -13,15 +13,20 @@ public sealed record UploadSchemaVersionRequest(
     string? Title,
     DateTime? EffectiveFrom,
     bool IsActive,
-    bool IsDefault);
+    bool IsDefault,
+    string? RegistryCode = null,
+    DateTime? EffectiveTo = null,
+    bool? IsPublic = null);
 
 /// <summary>Итог загрузки комплекта: состояние версии и результат компиляции.</summary>
 /// <param name="Version">Версия схемы с метаданными и каталогом полей.</param>
 /// <param name="Existing">Комплект заменён у уже существовавшей версии.</param>
+/// <param name="Changed">Комплект изменён; <c>false</c> — загружен тот же архив.</param>
 /// <param name="Warnings">Замечания приёма манифеста: что не сохранилось и почему.</param>
 public sealed record SchemaPackageDto(
     SchemaVersionDetailsDto Version,
     bool Existing,
+    bool Changed,
     IReadOnlyList<string> Warnings);
 
 /// <summary>

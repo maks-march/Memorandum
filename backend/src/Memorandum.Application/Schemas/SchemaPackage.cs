@@ -41,6 +41,9 @@ public sealed record SchemaPackageArchive(
 {
     public bool IsValid => CompileError is null;
 
+    /// <summary>Хеш комплекта: по нему видно, что повторная загрузка ничего не меняет.</summary>
+    public string PackageHash => SchemaPackage.PackageHash(Entries);
+
     public IReadOnlyList<string> WarningsOrEmpty => Warnings ?? [];
 
     public IReadOnlyList<SchemaDictionaryValue> DictionariesOrEmpty => Dictionaries ?? [];
@@ -130,11 +133,61 @@ public static class SchemaPackage
     /// <summary>Хеш комплекта: от упорядоченного списка «путь + содержимое».</summary>
     public static string PackageHash(IReadOnlyList<SchemaPackageEntry> entries) =>
         Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes(string.Join(
+            Encoding.UTF8.GetBytes(string.Join(
                 "\n",
                 entries
                     .OrderBy(entry => entry.Path, StringComparer.Ordinal)
                     .Select(entry => $"{entry.Path}:{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(entry.Content))}")))));
+
+    /// <summary>
+    /// Читает комплект, уже разложенный по файлам (например, из БД), и собирает набор схем.
+    /// </summary>
+    /// <remarks>
+    /// Хранимый комплект не содержит лишних файлов, поэтому путь угадывать не нужно:
+    /// вид файла уже известен. Корневой XSD определяется так же, как при загрузке архива.
+    /// </remarks>
+    public static SchemaPackageArchive Read(IReadOnlyList<SchemaPackageEntry> entries)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+
+        if (entries.Count == 0)
+            return Failed("В архиве нет файлов схемы.");
+
+        var manifest = entries
+            .FirstOrDefault(entry => entry.Path.Equals(ManifestName, StringComparison.OrdinalIgnoreCase))
+            is { } manifestEntry
+                ? Encoding.UTF8.GetString(manifestEntry.Content)
+                : null;
+
+        SchemaManifest parsed;
+
+        try
+        {
+            parsed = ReadManifest(manifest);
+        }
+        catch (SchemaPackageException exception)
+        {
+            return Failed(exception.Message);
+        }
+
+        var entryPoint = FindEntryPoint(entries);
+
+        if (entryPoint is null)
+            return Failed("В комплекте нет корневого XSD: файла с xs:schema и без импорта.");
+
+        var compileError = Compile(entries, entryPoint, out var targetNamespace);
+
+        return new SchemaPackageArchive(
+            entries,
+            parsed.Fields,
+            entryPoint,
+            targetNamespace,
+            compileError,
+            parsed.SchemaCode,
+            parsed.Sha256,
+            parsed.Warnings,
+            compileError is null ? SchemaDictionaries.Extract(entries, parsed.Fields) : []);
+    }
 
     private static List<SchemaPackageEntry> ReadEntries(ZipArchive zip, out string? manifest)
     {

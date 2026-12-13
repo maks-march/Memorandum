@@ -27,4 +27,32 @@ public sealed class SchemaPackageUploadForm
 
     [FromForm(Name = "isDefault")]
     public bool IsDefault { get; init; }
+
+    /// <summary>Код версии в реестре Минстроя (П9.5).</summary>
+    [FromForm(Name = "registryCode")]
+    public string? RegistryCode { get; init; }
+
+    /// <summary>Последняя дата действия редакции.</summary>
+    [FromForm(Name = "effectiveTo")]
+    public DateTime? EffectiveTo { get; init; }
+
+    /// <summary>Версия видна организациям; необязательное поле, по умолчанию — видна.</summary>
+    [FromForm(Name = "isPublic")]
+    public bool? IsPublic { get; init; }
+}
+
+/// <summary>Форма правки сведений версии: код реестра, срок действия, публичность.</summary>
+/// <remarks>
+/// Пустые поля остаются прежними: правка частичная, комплект так не меняется.
+/// </remarks>
+public sealed class SchemaVersionEditForm
+{
+    [FromForm(Name = "registryCode")]
+    public string? RegistryCode { get; init; }
+
+    [FromForm(Name = "effectiveTo")]
+    public DateTime? EffectiveTo { get; init; }
+
+    [FromForm(Name = "isPublic")]
+    public bool? IsPublic { get; init; }
 }

@@ -102,7 +102,10 @@ public sealed record SchemaVersionDetailsDto(
     string? CompileMessage,
     DateTime? CompiledAt,
     IReadOnlyList<SchemaPackageFileDto> Files,
-    int FieldCount);
+    int FieldCount,
+    string? RegistryCode = null,
+    DateTime? EffectiveTo = null,
+    bool IsPublic = true);
 
 public interface ISchemaVersionService
 {
@@ -121,4 +124,22 @@ public interface ISchemaVersionService
     Task<Result<FormManifestDto>> GetFormManifestAsync(
         string code,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Правка сведений версии: код реестра, срок действия и публичность.
+    /// Комплект и каталог полей так не меняются — они приходят только архивом.
+    /// </summary>
+    Task<Result<SchemaVersionDetailsDto>> UpdateAsync(
+        string code,
+        UpdateSchemaVersionRequest request,
+        CancellationToken cancellationToken = default);
 }
+
+/// <summary>Сведения версии, которые правятся без перезагрузки комплекта.</summary>
+/// <param name="RegistryCode">Код в реестре Минстроя; пустая строка снимает значение.</param>
+/// <param name="EffectiveTo">Последняя дата действия; <c>null</c> — бессрочно.</param>
+/// <param name="IsPublic">Версия видна организациям.</param>
+public sealed record UpdateSchemaVersionRequest(
+    string? RegistryCode = null,
+    DateTime? EffectiveTo = null,
+    bool? IsPublic = null);

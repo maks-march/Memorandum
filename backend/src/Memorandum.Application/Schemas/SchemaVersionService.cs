@@ -3,6 +3,7 @@ using Memorandum.Application.Common;
 using Memorandum.Application.Documents.Xml;
 using Memorandum.Domain.Common;
 using Memorandum.Domain.Documents;
+using Memorandum.Domain.Interfaces;
 using Memorandum.Domain.Schemas;
 
 namespace Memorandum.Application.Schemas;
@@ -10,7 +11,10 @@ namespace Memorandum.Application.Schemas;
 public sealed class SchemaVersionService(
     ISchemaVersionRepository schemas,
     IOrganizationRepository organizations,
-    ICurrentUser currentUser) : ISchemaVersionService
+    IUserRepository users,
+    IUnitOfWork unitOfWork,
+    ICurrentUser currentUser,
+    TimeProvider timeProvider) : ISchemaVersionService
 {
     public async Task<Result<IReadOnlyList<SchemaVersionDto>>> GetActiveAsync(
         CancellationToken cancellationToken = default)
@@ -42,6 +46,79 @@ public sealed class SchemaVersionService(
 
         return Result<IReadOnlyList<SchemaVersionDto>>.Success(items);
     }
+
+    /// <summary>Сведения версии правит сервисный администратор: версия общая для организаций.</summary>
+    public async Task<Result<SchemaVersionDetailsDto>> UpdateAsync(
+        string code,
+        UpdateSchemaVersionRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (currentUser.Id is not { } userId)
+            return Result<SchemaVersionDetailsDto>.Failure(
+                Error.Business(ErrorCodes.InvalidCredentials, "Требуется вход."));
+
+        var user = await users.GetTrackedAsync(userId, cancellationToken);
+
+        if (user is null)
+            return Result<SchemaVersionDetailsDto>.Failure(Error.NotFound("Пользователь", userId));
+
+        if (!user.IsActive)
+            return Result<SchemaVersionDetailsDto>.Failure(
+                Error.Business(ErrorCodes.UserInactive, "Учётная запись заблокирована."));
+
+        if (!user.IsServiceAdmin)
+            return Result<SchemaVersionDetailsDto>.Failure(
+                Error.Forbidden("Правка версий схем доступна администратору сервиса."));
+
+        var version = await schemas.GetWithPackageAsync(code, cancellationToken);
+
+        if (version is null)
+            return Result<SchemaVersionDetailsDto>.Failure(Error.NotFound("Версия схемы", code));
+
+        try
+        {
+            // Незаданное поле остаётся прежним: PATCH, а не замена сведений целиком.
+            version.Describe(
+                request.RegistryCode is { } registryCode ? registryCode.Trim() : version.RegistryCode,
+                request.EffectiveTo ?? version.EffectiveTo,
+                request.IsPublic ?? version.IsPublic,
+                timeProvider.GetUtcNow().UtcDateTime,
+                currentUser.Name);
+        }
+        catch (DomainException exception)
+        {
+            return Result<SchemaVersionDetailsDto>.Failure(Error.FromDomainException(exception));
+        }
+
+        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+
+        return saved.IsFailure
+            ? Result<SchemaVersionDetailsDto>.Failure(saved.Error)
+            : Result<SchemaVersionDetailsDto>.Success(ToDetails(version));
+    }
+
+    /// <summary>Сведения версии с файлами комплекта: ответ админки после правки.</summary>
+    internal static SchemaVersionDetailsDto ToDetails(SchemaVersion version) =>
+        new(
+            version.Code,
+            version.Title,
+            version.EffectiveFrom,
+            version.PublishedAt,
+            version.IsActive,
+            version.IsDefault,
+            version.Sha256,
+            version.EntryPoint,
+            version.TargetNamespace,
+            version.CompileMessage,
+            version.CompiledAt,
+            version.PackageFiles
+                .OrderBy(file => file.Path, StringComparer.Ordinal)
+                .Select(file => new SchemaPackageFileDto(file.Kind.ToString(), file.Path, file.SizeBytes, file.Sha256))
+                .ToArray(),
+            version.Fields.Count,
+            version.RegistryCode,
+            version.EffectiveTo,
+            version.IsPublic);
 
     public async Task<Result<IReadOnlyList<SchemaFieldDto>>> GetFieldsAsync(
         string code,
@@ -102,7 +179,7 @@ public sealed class SchemaVersionService(
     }
 
     /// <summary>Поля каталога в порядке вывода: раздел, затем порядок в разделе.</summary>
-    private static IReadOnlyList<SchemaFieldDto> Map(SchemaVersion schema) =>
+    internal static IReadOnlyList<SchemaFieldDto> Map(SchemaVersion schema) =>
         schema.Fields
             .OrderBy(field => field.Section, StringComparer.Ordinal)
             .ThenBy(field => field.SortOrder)

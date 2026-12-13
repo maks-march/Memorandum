@@ -179,6 +179,12 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
         using var fixedPackage = await UploadAsync(session, Package(), "01.12", "Редакция 01.12", isActive: false);
 
         Assert.Equal(HttpStatusCode.Created, fixedPackage.StatusCode);
+
+        await using var context = _fixture.NewContext();
+        var version = await context.SchemaVersions.SingleAsync(item => item.Code == "01.12");
+
+        Assert.NotNull(version.CompiledAt);
+        Assert.Null(version.CompileMessage);
     }
 
     [Fact]
@@ -204,17 +210,42 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
     }
 
     [Fact]
-    public async Task Published_version_cannot_be_replaced()
+    public async Task Published_version_is_not_replaced_by_another_package()
     {
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
 
         using var first = await UploadAsync(session, Package(), "01.11", "Редакция 01.11");
         Assert.Equal(HttpStatusCode.Created, first.StatusCode);
 
-        using var second = await UploadAsync(session, Package(), "01.11", "Редакция 01.11 (правка)");
+        // Другой комплект под тем же кодом: опубликованная версия неизменяема.
+        var other = Package(rootXsd: RootXsd.Replace("name=\"Площадь\"", "name=\"Площадь2\"", StringComparison.Ordinal));
+        using var second = await UploadAsync(session, other, "01.11", "Редакция 01.11 (правка)");
 
         Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
-        Assert.Contains("SCHEMA_IN_USE", await second.Content.ReadAsStringAsync());
+        Assert.Contains("SCHEMA_IMMUTABLE", await second.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Upload_of_same_archive_reports_no_change()
+    {
+        var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
+
+        using var first = await UploadAsync(session, Package(), "01.13", "Редакция 01.13");
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+
+        using var before = _fixture.NewContext();
+        var published = await before.SchemaVersions.SingleAsync(item => item.Code == "01.13");
+        var compiledAt = published.CompiledAt;
+
+        // Тот же архив: комплект не переписывается, ответ — 200 с прежней версией.
+        using var second = await UploadAsync(session, Package(), "01.13", "Редакция 01.13");
+        Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+
+        await using var after = _fixture.NewContext();
+        var version = await after.SchemaVersions.SingleAsync(item => item.Code == "01.13");
+
+        Assert.Equal(compiledAt, version.CompiledAt);
+        Assert.Equal(3, await after.SchemaPackageFiles.CountAsync(file => file.SchemaVersion!.Code == "01.13"));
     }
 
     [Fact]

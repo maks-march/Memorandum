@@ -39,6 +39,21 @@ public sealed class DictionaryRepository(AppDbContext db) : IDictionaryRepositor
             .ThenBy(item => item.SortOrder)
             .ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<Dictionary>> GetReferencesAsync(
+        string? version = null,
+        CancellationToken cancellationToken = default)
+    {
+        var items = db.Dictionaries.Where(item => item.ReferenceCode != null);
+
+        if (!string.IsNullOrWhiteSpace(version))
+            items = items.Where(item => item.Version == version);
+
+        return await items
+            .OrderBy(item => item.ReferenceCode)
+            .ThenBy(item => item.SortOrder)
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task<IReadOnlyList<Dictionary>> GetByReferenceAsync(
         string referenceCode,
         string? version = null,

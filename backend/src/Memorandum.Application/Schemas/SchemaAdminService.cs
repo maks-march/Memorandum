@@ -1,0 +1,268 @@
+using Memorandum.Application.Abstractions;
+using Memorandum.Application.Common;
+using Memorandum.Application.Documents.Xml;
+using Memorandum.Domain.Common;
+using Memorandum.Domain.Interfaces;
+using Memorandum.Domain.Schemas;
+
+namespace Memorandum.Application.Schemas;
+
+/// <summary>
+/// Админка схем: пересборка комплекта, каталог, файлы, дифф манифестов и выгрузка манифеста.
+/// </summary>
+/// <remarks>
+/// Комплект уже лежит в версии байтами: пересборка разбирает его заново, поэтому
+/// результатом проверяется и то, что архив читается после хранения в БД. Публикация
+/// не отменяется неудачной пересборкой: документы по версии продолжают проверяться
+/// прежним каталогом, а ошибка видна в <c>compileMessage</c>.
+/// </remarks>
+public sealed class SchemaAdminService(
+    ISchemaVersionRepository schemas,
+    IUserRepository users,
+    IDictionaryRepository dictionaries,
+    ICurrentUser currentUser,
+    IUnitOfWork unitOfWork,
+    TimeProvider timeProvider,
+    SchemaSetCache schemaSets) : ISchemaAdminService
+{
+    public async Task<Result<SchemaCompileDto>> CompileAsync(
+        string code,
+        CancellationToken cancellationToken = default)
+    {
+        var forbidden = await EnsureServiceAdminAsync(cancellationToken);
+
+        if (forbidden is not null)
+            return Result<SchemaCompileDto>.Failure(forbidden);
+
+        var version = await schemas.GetWithPackageAsync(code, cancellationToken);
+
+        if (version is null)
+            return Result<SchemaCompileDto>.Failure(Error.NotFound("Версия схемы", code));
+
+        if (version.PackageFiles.Count == 0)
+            return Result<SchemaCompileDto>.Failure(
+                Error.Business(ErrorCodes.SchemaNoXsd, $"У версии {version.Code} нет загруженного комплекта."));
+
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var archive = ReadArchive(version);
+
+        if (!archive.IsValid)
+            return Result<SchemaCompileDto>.Failure(
+                Error.Business(
+                    ErrorCodes.SchemaCompileFailed,
+                    archive.CompileError ?? $"Комплект версии {version.Code} не читается."));
+
+        // Собранный набор заменяет прежний в кэше: пересборка нужна именно затем,
+        // чтобы проверка увидела текущий комплект, а не прошлый.
+        schemaSets.Invalidate(version.Code);
+
+        var compiled = CompiledSchema.Compile(version);
+
+        if (compiled is null)
+            return Result<SchemaCompileDto>.Failure(
+                Error.Business(
+                    ErrorCodes.SchemaCompileFailed,
+                    $"Набор схем версии {version.Code} не компилируется: проверьте xs:import и типы элементов."));
+
+        try
+        {
+            version.MarkCompiled(
+                archive.EntryPoint,
+                archive.TargetNamespace,
+                archive.Fields,
+                now,
+                currentUser.Name,
+                archive.ManifestSha256);
+        }
+        catch (DomainException exception)
+        {
+            return Result<SchemaCompileDto>.Failure(Error.FromDomainException(exception));
+        }
+
+        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+
+        if (saved.IsFailure)
+            return Result<SchemaCompileDto>.Failure(saved.Error);
+
+        return Result<SchemaCompileDto>.Success(
+            new SchemaCompileDto(
+                Ok: true,
+                CompileMessage: null,
+                CompiledAt: version.CompiledAt,
+                SerializerVersion: DocumentXmlBuilder.SerializerVersion));
+    }
+
+    public async Task<Result<SchemaCatalogDto>> GetCatalogAsync(
+        string code,
+        CancellationToken cancellationToken = default)
+    {
+        var forbidden = await EnsureServiceAdminAsync(cancellationToken);
+
+        if (forbidden is not null)
+            return Result<SchemaCatalogDto>.Failure(forbidden);
+
+        var version = await schemas.GetWithPackageAsync(code, cancellationToken);
+
+        if (version is null)
+            return Result<SchemaCatalogDto>.Failure(Error.NotFound("Версия схемы", code));
+
+        if (version.PackageFiles.Count == 0)
+            return Result<SchemaCatalogDto>.Failure(
+                Error.Business(ErrorCodes.SchemaNoXsd, $"У версии {version.Code} нет загруженного комплекта."));
+
+        var compiled = CompiledSchema.Compile(version);
+
+        if (compiled is null)
+            return Result<SchemaCatalogDto>.Failure(
+                Error.Business(
+                    ErrorCodes.SchemaCompileFailed,
+                    version.CompileMessage ?? $"Набор схем версии {version.Code} не компилируется."));
+
+        var values = await dictionaries.GetReferencesAsync(version.Code, cancellationToken);
+
+        return Result<SchemaCatalogDto>.Success(SchemaCatalog.Read(version, compiled.Set, values));
+    }
+
+    public async Task<Result<SchemaPackageContentDto>> GetFileAsync(
+        string code,
+        string path,
+        CancellationToken cancellationToken = default)
+    {
+        var forbidden = await EnsureServiceAdminAsync(cancellationToken);
+
+        if (forbidden is not null)
+            return Result<SchemaPackageContentDto>.Failure(forbidden);
+
+        var version = await schemas.GetWithPackageAsync(code, cancellationToken);
+
+        if (version is null)
+            return Result<SchemaPackageContentDto>.Failure(Error.NotFound("Версия схемы", code));
+
+        var file = version.PackageFiles.FirstOrDefault(
+            item => string.Equals(item.Path, path?.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        return file is null
+            ? Result<SchemaPackageContentDto>.Failure(Error.NotFound("Файл комплекта", path ?? string.Empty))
+            : Result<SchemaPackageContentDto>.Success(
+                new SchemaPackageContentDto(
+                    file.Kind.ToString(),
+                    file.Path,
+                    file.ContentType,
+                    file.Sha256,
+                    file.Content));
+    }
+
+    public async Task<Result<IReadOnlyList<SchemaManifestDiffDto>>> GetManifestDiffAsync(
+        string code,
+        string from,
+        CancellationToken cancellationToken = default)
+    {
+        var forbidden = await EnsureServiceAdminAsync(cancellationToken);
+
+        if (forbidden is not null)
+            return Result<IReadOnlyList<SchemaManifestDiffDto>>.Failure(forbidden);
+
+        var target = await schemas.GetByCodeAsync(code, cancellationToken);
+
+        if (target is null)
+            return Result<IReadOnlyList<SchemaManifestDiffDto>>.Failure(Error.NotFound("Версия схемы", code));
+
+        var source = await schemas.GetByCodeAsync(from, cancellationToken);
+
+        if (source is null)
+            return Result<IReadOnlyList<SchemaManifestDiffDto>>.Failure(Error.NotFound("Версия схемы", from));
+
+        return Result<IReadOnlyList<SchemaManifestDiffDto>>.Success(Diff(source, target));
+    }
+
+    public async Task<Result<SchemaManifestDto>> GetManifestAsync(
+        string code,
+        CancellationToken cancellationToken = default)
+    {
+        var version = await schemas.GetByCodeAsync(code, cancellationToken);
+
+        if (version is null)
+            return Result<SchemaManifestDto>.Failure(Error.NotFound("Версия схемы", code));
+
+        return Result<SchemaManifestDto>.Success(
+            new SchemaManifestDto(
+                version.Code,
+                version.ManifestVersion,
+                version.CompiledAt,
+                SchemaVersionService.Map(version)));
+    }
+
+    /// <summary>Разница каталогов: появившиеся, исчезнувшие и изменённые поля.</summary>
+    private static IReadOnlyList<SchemaManifestDiffDto> Diff(SchemaVersion source, SchemaVersion target)
+    {
+        var before = source.Fields.ToDictionary(field => field.FieldId, StringComparer.OrdinalIgnoreCase);
+        var after = target.Fields.ToDictionary(field => field.FieldId, StringComparer.OrdinalIgnoreCase);
+
+        var result = new List<SchemaManifestDiffDto>();
+
+        foreach (var (fieldId, field) in after)
+        {
+            if (!before.TryGetValue(fieldId, out var previous))
+            {
+                result.Add(new SchemaManifestDiffDto(fieldId, "added", From: null, Describe(field)));
+                continue;
+            }
+
+            var from = Describe(previous);
+            var to = Describe(field);
+
+            if (!string.Equals(from, to, StringComparison.Ordinal))
+                result.Add(new SchemaManifestDiffDto(fieldId, "changed", from, to));
+        }
+
+        foreach (var (fieldId, field) in before.Where(pair => !after.ContainsKey(pair.Key)))
+            result.Add(new SchemaManifestDiffDto(fieldId, "removed", Describe(field), To: null));
+
+        return result
+            .OrderBy(item => item.FieldId, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    /// <summary>Описание поля строкой: дифф показывает, что именно поменялось.</summary>
+    private static string Describe(SchemaField field) =>
+        string.Join(
+            " | ",
+            $"section={field.Section}",
+            $"label={field.Label}",
+            $"kind={field.Kind}",
+            $"required={field.Required}",
+            $"dictionary={field.Dictionary}",
+            $"format={field.Format}",
+            $"xmlPath={field.XmlPath}",
+            $"sortOrder={field.SortOrder}",
+            $"min={field.Min}",
+            $"max={field.Max}",
+            $"maxLength={field.MaxLength}",
+            $"rules={field.Rules}");
+
+    /// <summary>Комплект версии теми же файлами, что лежат в БД: архив заново не нужен.</summary>
+    private static SchemaPackageArchive ReadArchive(SchemaVersion version) =>
+        SchemaPackage.Read(
+            version.PackageFiles
+                .OrderBy(file => file.Path, StringComparer.Ordinal)
+                .Select(file => new SchemaPackageEntry(file.Kind, file.Path, file.ContentType, file.Content))
+                .ToArray());
+
+    private async Task<Error?> EnsureServiceAdminAsync(CancellationToken cancellationToken)
+    {
+        if (currentUser.Id is not { } userId)
+            return Error.Business(ErrorCodes.InvalidCredentials, "Требуется вход.");
+
+        var user = await users.GetTrackedAsync(userId, cancellationToken);
+
+        if (user is null)
+            return Error.NotFound("Пользователь", userId);
+
+        if (!user.IsActive)
+            return Error.Business(ErrorCodes.UserInactive, "Учётная запись заблокирована.");
+
+        return user.IsServiceAdmin
+            ? null
+            : Error.Forbidden("Админка схем доступна администратору сервиса.");
+    }
+}
