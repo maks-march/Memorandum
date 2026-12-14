@@ -1,9 +1,11 @@
 // frontend/src/pages/NewDocumentPage/NewDocumentPage.tsx
-import React, { useEffect, useId, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   createDocument,
+  getSchemaFields,
   getSchemaVersions,
+  DEFAULT_DOCUMENT_KIND,
   documentKindLabel,
   schemaKindOf,
   type SchemaVersionItem,
@@ -13,6 +15,8 @@ import styles from './NewDocumentPage.module.css';
 
 type LocationState = {
   projectName?: string;
+  /** Вид документа, выбранный на предыдущем экране. */
+  kind?: string;
 } | null;
 
 /**
@@ -37,14 +41,20 @@ export const NewDocumentPage: React.FC = () => {
     locationState?.projectName
   );
 
-  const [title, setTitle] = useState('Пояснительная записка');
-  // Заголовок подставляется по виду: записка, заключение, задание.
+  // Вид документа можно передать ссылкой: /documents/new?kind=conclusion.
+  const [searchParams] = useSearchParams();
+  const requestedKind = searchParams.get('kind') ?? locationState?.kind ?? null;
+
   const [schemas, setSchemas] = useState<SchemaVersionItem[]>([]);
-  // Вид документа по умолчанию — пояснительная записка: из неё и создаётся документ.
-  const [kind, setKind] = useState<string>('explanatory-note');
+  const [kind, setKind] = useState<string>(requestedKind ?? DEFAULT_DOCUMENT_KIND);
+  // Заголовок заполняется по виду документа и остаётся правимым.
+  const [title, setTitle] = useState(documentKindLabel(requestedKind ?? DEFAULT_DOCUMENT_KIND));
+  const [titleTouched, setTitleTouched] = useState(false);
   const [schemasLoading, setSchemasLoading] = useState(true);
   const [schemaCode, setSchemaCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  /** Число полей в каталоге версии: null — ещё не знаем, -1 — комплект не прочитан. */
+  const [schemasReady, setSchemasReady] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const titleInputId = useId();
@@ -55,40 +65,87 @@ export const NewDocumentPage: React.FC = () => {
     document.title = `Создание: ${documentKindLabel(kind).toLowerCase()} | Memorandum`;
   }, [kind]);
 
+  // Схемы загружаются один раз, все виды сразу: список видов строится по ним.
   useEffect(() => {
     let isMounted = true;
     getSchemaVersions().then((res) => {
       if (!isMounted) return;
       setSchemasLoading(false);
 
-      if (res.ok) {
-        // Версия принадлежит виду документа: чужую схему в форму не подставляем.
-        const own = res.data.filter((schema) => schemaKindOf(schema) === kind);
-        setSchemas(res.data);
-        // Код версии уникален внутри вида: у заключения своя «01.07».
-        const defaultSchema = own.find((s) => s.isDefault) ?? own[0];
-        if (defaultSchema) {
-          setSchemaCode(defaultSchema.code);
-        }
-      } else {
-        setError(res.error);
-      }
+      if (res.ok) setSchemas(res.data);
+      else setError(res.error);
     });
 
     return () => {
       isMounted = false;
     };
-    // kind в зависимостях: смена вида документа пересобирает список версий.
-  }, [kind]);
+  }, []);
 
-  // Версии, относящиеся к выбранному виду документа.
-  const kindSchemas = schemas.filter((schema) => schemaKindOf(schema) === kind);
-  const kinds = Array.from(new Set(schemas.map((schema) => schemaKindOf(schema))));
+  // Виды, под которые в сервисе есть действующие схемы. Список — из ответа сервера:
+  // если комплект заключения не загружен, вид не предлагается, а не падает в 422.
+  const kinds = useMemo(
+    () => Array.from(new Set(schemas.map((schema) => schemaKindOf(schema)))),
+    [schemas]
+  );
+
+  // Схемы выбранного вида: коды версий у видов совпадают, поэтому фильтр обязателен.
+  const kindSchemas = useMemo(
+    () => schemas.filter((schema) => schemaKindOf(schema) === kind),
+    [schemas, kind]
+  );
+
+  // Схема под видом: версия по умолчанию вида, иначе первая активная. Уже выбранную
+  // версию не сбрасываем — иначе смена вида обнуляла бы выбор пользователя.
+  useEffect(() => {
+    const own = schemas.filter((schema) => schemaKindOf(schema) === kind);
+
+    if (own.length === 0) {
+      setSchemaCode('');
+      return;
+    }
+
+    setSchemaCode((prev) => {
+      if (prev && own.some((schema) => schema.code === prev)) return prev;
+
+      const next = own.find((schema) => schema.isDefault) ?? own[0];
+      return next.code;
+    });
+  }, [schemas, kind]);
+
+  useEffect(() => {
+    if (!titleTouched) setTitle(documentKindLabel(kind));
+  }, [kind, titleTouched]);
+
+  // Если запрошенного ссылкой вида в сервисе нет — берём первый доступный.
+  useEffect(() => {
+    if (kinds.length === 0 || kinds.includes(kind)) return;
+    setKind(kinds.includes(requestedKind ?? '') ? (requestedKind as string) : kinds[0]);
+  }, [kinds, kind, requestedKind]);
 
   const projectDocsUrl =
     !Number.isNaN(numericProjectId) && numericProjectId > 0
       ? `/projects/${numericProjectId}/documents`
       : '/documents';
+
+  // Комплект выбранной версии проверяем заранее: пустой каталог полей означает,
+  // что форма редактора не построится, — лучше сказать это до создания документа.
+  useEffect(() => {
+    if (!schemaCode) {
+      setSchemasReady(null);
+      return;
+    }
+
+    let isMounted = true;
+    setSchemasReady(null);
+
+    getSchemaFields(schemaCode, kind).then((res) => {
+      if (isMounted) setSchemasReady(res.ok ? res.data.length : -1);
+    });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [schemaCode, kind]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -122,7 +179,7 @@ export const NewDocumentPage: React.FC = () => {
     if (result.ok) {
       navigate(projectDocsUrl, { state: { projectName: projectTitle } });
     } else {
-      setError(result.error || 'Не удалось создать пояснительную записку');
+      setError(result.error || 'Не удалось создать документ');
     }
   };
 
@@ -165,52 +222,61 @@ export const NewDocumentPage: React.FC = () => {
               aria-invalid={Boolean(error && !title.trim())}
               aria-describedby={error ? errorId : undefined}
               className={styles.input}
-              placeholder="Пояснительная записка"
+              placeholder={documentKindLabel(kind)}
               value={title}
               onChange={(e) => {
                 setTitle(e.target.value);
+                setTitleTouched(true);
                 if (error) setError(null);
               }}
             />
           </div>
 
-          {/* Вид документа: схем много, и версии нумеруются независимо */}
+          {/* Вид документа: от него зависит, какие версии схемы доступны */}
           <fieldset className={styles.fieldset}>
             <legend className={styles.legend}>Вид документа</legend>
 
-            {kinds.length <= 1 ? (
+            {schemasLoading ? (
+              <div className={styles.schemaLoading}>Загрузка видов документа...</div>
+            ) : kinds.length === 0 ? (
               <div className={styles.schemaLoading}>
-                {documentKindLabel(kinds[0] ?? kind)}
+                Нет ни одной действующей версии схемы: администратор сервиса загружает комплект.
               </div>
             ) : (
-              <div className={styles.radioList}>
-                {kinds.map((code) => (
-                  <label
-                    key={code}
-                    htmlFor={`kind-${code}`}
-                    className={kind === code ? styles.radioCardActive : styles.radioCard}
-                  >
-                    <input
-                      id={`kind-${code}`}
-                      type="radio"
-                      name="documentKind"
-                      value={code}
-                      checked={kind === code}
-                      onChange={() => {
-                        setKind(code);
-                        setSchemaCode('');
-                      }}
-                      className={styles.radioInput}
-                    />
-                    <span className={styles.radioText}>{documentKindLabel(code)}</span>
-                  </label>
-                ))}
-              </div>
+              <>
+                <div className={styles.radioList}>
+                  {kinds.map((code) => (
+                    <label
+                      key={code}
+                      htmlFor={`kind-${code}`}
+                      className={kind === code ? styles.radioCardActive : styles.radioCard}
+                    >
+                      <input
+                        id={`kind-${code}`}
+                        type="radio"
+                        name="documentKind"
+                        value={code}
+                        checked={kind === code}
+                        onChange={() => setKind(code)}
+                        className={styles.radioInput}
+                      />
+                      <span className={styles.radioText}>{documentKindLabel(code)}</span>
+                    </label>
+                  ))}
+                </div>
+
+                {kinds.length === 1 && (
+                  <p className={styles.kindHint}>
+                    Других видов документа в сервисе пока нет: администратор сервиса загружает их
+                    на странице «XML-схемы» — вид указывается при загрузке схемы.
+                  </p>
+                )}
+              </>
             )}
           </fieldset>
 
           <fieldset className={styles.fieldset}>
-            <legend className={styles.legend}>Версия XML-схемы</legend>
+            <legend className={styles.legend}>Версия XML-схемы · {documentKindLabel(kind)}</legend>
 
             {schemasLoading ? (
               <div className={styles.schemaLoading}>Загрузка доступных версий схем...</div>
@@ -251,6 +317,18 @@ export const NewDocumentPage: React.FC = () => {
             )}
           </fieldset>
 
+          {!schemasLoading && kindSchemas.length > 0 && (
+            <p className={schemasReady !== null && schemasReady <= 0 ? styles.kindWarning : styles.kindHint}>
+              {schemasReady === null
+                ? 'Проверяем каталог полей комплекта...'
+                : schemasReady > 0
+                ? `В комплекте ${schemaCode}: полей ${schemasReady}.`
+                : schemasReady === 0
+                  ? 'Каталог полей этой версии пуст: редактор не построит форму. Администратор сервиса пересобирает комплект на странице «XML-схемы».'
+                  : 'Каталог полей версии не прочитан, но документ создать можно: разделы появятся после того, как администратор сервиса пересоберёт комплект.'}
+            </p>
+          )}
+
           <div className={styles.actions}>
             <Link
               to={projectDocsUrl}
@@ -262,9 +340,9 @@ export const NewDocumentPage: React.FC = () => {
             <button
               type="submit"
               className={styles.submitButton}
-              disabled={submitting}
+              disabled={submitting || kindSchemas.length === 0}
             >
-              {submitting ? 'Создание...' : 'Создать документ'}
+              {submitting ? 'Создание...' : `Создать: ${documentKindLabel(kind).toLowerCase()}`}
             </button>
           </div>
         </form>

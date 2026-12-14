@@ -184,6 +184,14 @@
   padding: 10px 0;
 }
 
+/* Пояснение под списком видов: одного вида мало, комплект второго загружает админ. */
+.kindHint {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
 .errorMessage {
   font-size: 13px;
   color: var(--color-status-error);
@@ -263,4 +271,16 @@
   .submitButton {
     width: 100%;
   }
+}
+
+/* Предупреждение о комплекте схемы: каталог полей пуст или не собран. */
+.kindWarning {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #8a5a00;
+  background: #fff8e6;
+  border: 1px solid #f2dfae;
+  border-radius: 8px;
 }

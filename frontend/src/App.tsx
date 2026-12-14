@@ -51,7 +51,7 @@ export default function App() {
           <Route path="/admin/schemas" element={<AdminSchemasPage />} />
           <Route path="/admin/schemas/new" element={<AdminSchemasPage />} />
           {/* Прямые адреса разделов админки: вкладка открывается через ?tab= */}
-          <Route path="/admin/users" element={<Navigate to="/admin?tab=users" replace />} />
+          <Route path="/admin/users" element={<Navigate to="/admin" replace />} />
         </Route>
 
         {/* Фоллбек для любых других путей */}

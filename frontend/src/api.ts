@@ -32,6 +32,28 @@ export type HealthResult =
   | { ok: true; data: Health; ms: number; url: string }
   | { ok: false; error: string; status?: number; ms: number; url: string };
 
+/**
+ * Роль в организации. Сервер отдаёт её **числом** в `/me` и при входе
+ * (перечисление `OrganizationRole`: 1 — OrgAdmin, 2 — Editor, 3 — Viewer)
+ * и **строкой** в списке участников организации. Приводим к строке на входе.
+ */
+export type OrganizationRoleName = 'OrgAdmin' | 'Editor' | 'Viewer';
+
+const ROLE_BY_NUMBER: Record<number, OrganizationRoleName> = {
+  1: 'OrgAdmin',
+  2: 'Editor',
+  3: 'Viewer',
+};
+
+const ROLE_NAMES = new Set<string>(['OrgAdmin', 'Editor', 'Viewer']);
+
+/** Роль из ответа: число или строка — всегда строка домена либо null. */
+export function normalizeRole(role: unknown): string | null {
+  if (typeof role === 'number') return ROLE_BY_NUMBER[role] ?? null;
+  if (typeof role === 'string' && ROLE_NAMES.has(role)) return role;
+  return null;
+}
+
 export type UserProfile = {
   id: number;
   email: string;
@@ -40,9 +62,15 @@ export type UserProfile = {
   position: string | null;
   organizationId: number | null;
   organizationName: string | null;
+  /** Роль в организации: всегда строка (`OrgAdmin` / `Editor` / `Viewer`). */
   role: string | null;
   isServiceAdmin?: boolean;
 };
+
+/** Профиль с приведённой ролью: сервер присылает число. */
+function normalizeProfile(raw: Partial<UserProfile> & { role?: unknown }): UserProfile {
+  return { ...(raw as UserProfile), role: normalizeRole(raw.role) };
+}
 
 export type LoginResponse = {
   user: UserProfile;
@@ -351,14 +379,21 @@ export async function loginUser(email: string, password: string): Promise<ApiRes
     jsonBody: { email, password },
   });
 
-  if (result.ok) {
-    const nextToken = result.data.xsrfToken || result.data.csrfToken;
-    if (nextToken) {
-      cachedCsrfToken = nextToken;
-    }
+  if (!result.ok) return result;
+
+  const nextToken = result.data.xsrfToken || result.data.csrfToken;
+  if (nextToken) {
+    cachedCsrfToken = nextToken;
   }
 
-  return result;
+  // Роль при входе приходит числом: приводим к строке домена.
+  return {
+    ok: true,
+    data: {
+      ...result.data,
+      user: result.data.user ? normalizeProfile(result.data.user) : result.data.user,
+    },
+  };
 }
 
 export async function registerWithOrg(params: {
@@ -367,7 +402,8 @@ export async function registerWithOrg(params: {
   fullName: string;
   orgName: string;
 }): Promise<ApiResult<UserProfile>> {
-  return sendMutation<UserProfile>('/api/v1/auth/register', { jsonBody: params });
+  const result = await sendMutation<UserProfile>('/api/v1/auth/register', { jsonBody: params });
+  return result.ok ? { ok: true, data: normalizeProfile(result.data) } : result;
 }
 
 export async function registerWithInvite(params: {
@@ -434,7 +470,7 @@ export async function requestInviteCode(role: 'Editor' | 'Viewer'): Promise<ApiR
 /** Текущий пользователь строго из бэкенда (GET /api/v1/me). */
 export async function getCurrentUser(): Promise<UserProfile | null> {
   const result = await getJson<UserProfile>('/api/v1/me');
-  return result.ok ? result.data : null;
+  return result.ok ? normalizeProfile(result.data) : null;
 }
 
 // -------------------------------------------------------------
@@ -652,6 +688,16 @@ export async function getProjects(params?: ProjectListParams): Promise<ApiResult
 /** Карточка проекта и счётчики его документов. */
 export async function getProjectDetails(projectId: number): Promise<ApiResult<ProjectDetails>> {
   return getJson<ProjectDetails>(`/api/v1/projects/${projectId}`);
+}
+
+/**
+ * Счётчики документов проекта по статусам: GET /projects/{id}/documents/count.
+ * Нужны экрану документов: карточка проекта грузится не всегда.
+ */
+export async function getProjectDocumentsCount(
+  projectId: number
+): Promise<ApiResult<ProjectDocumentsCount>> {
+  return getJson<ProjectDocumentsCount>(`/api/v1/projects/${projectId}/documents/count`);
 }
 
 /** Карточка проекта без счётчиков — для хлебных крошек. */
@@ -942,6 +988,9 @@ export type DocumentListParams = {
  * Список документов: без projectId — все документы организации (GET /documents),
  * с projectId — документы проекта (GET /projects/{id}/documents).
  * Фильтры, сортировка и страница считаются на сервере.
+ *
+ * Сервер отдаёт страницу (по умолчанию 20 строк) и общее число `total`:
+ * без явной страницы список молча обрывается на первой двадцатке.
  */
 export async function getDocuments(params?: DocumentListParams): Promise<ApiResult<Paged<DocumentItem>>> {
   const query = new URLSearchParams();
@@ -952,8 +1001,8 @@ export async function getDocuments(params?: DocumentListParams): Promise<ApiResu
   if (params?.authorId !== undefined) query.set('authorId', String(params.authorId));
   if (params?.archived !== undefined) query.set('archived', String(params.archived));
   if (params?.sort) query.set('sort', params.sort);
-  if (params?.page !== undefined) query.set('page', String(params.page));
-  if (params?.pageSize !== undefined) query.set('pageSize', String(params.pageSize));
+  query.set('page', String(params?.page ?? 1));
+  query.set('pageSize', String(params?.pageSize ?? 20));
 
   const qs = query.toString();
   const path =
@@ -962,6 +1011,28 @@ export async function getDocuments(params?: DocumentListParams): Promise<ApiResu
       : `/api/v1/documents${qs ? `?${qs}` : ''}`;
 
   return getJson<Paged<DocumentItem>>(path);
+}
+
+/**
+ * Проверка одного раздела: POST /documents/{id}/sections/{section}/validate.
+ * Вызывается после автосохранения: гонять весь документ и XSD незачем.
+ * Код раздела — из манифеста версии (у заключения разделы свои).
+ */
+export async function validateDocumentSection(
+  documentId: number,
+  section: string,
+  options?: { force?: boolean }
+): Promise<ApiResult<ValidationResult>> {
+  const result = await sendMutation<ValidationDto>(
+    `/api/v1/documents/${documentId}/sections/${encodeURIComponent(section)}/validate`,
+    {
+      method: 'POST',
+      jsonBody: { force: options?.force ?? false },
+      timeoutMs: VALIDATION_TIMEOUT_MS,
+    }
+  );
+
+  return result.ok ? { ok: true, data: normalizeValidation(result.data ?? {}) } : result;
 }
 
 /** Карточка документа: метаданные, объект, разделы, прогресс, участники. */
@@ -1063,6 +1134,14 @@ export async function restoreDocumentVersion(
   return sendMutation<DocumentDetails>(`/api/v1/documents/${documentId}/versions/${number}/restore`, {});
 }
 
+/**
+ * Восстановление мягко удалённого документа: POST /documents/{id}/restore.
+ * Ответ — 204; документ снова появляется в списках.
+ */
+export async function restoreDocument(documentId: number): Promise<ApiResult<void>> {
+  return sendMutation<void>(`/api/v1/documents/${documentId}/restore`, { method: 'POST' });
+}
+
 /** История проверок: сейчас сервер возвращает пустой список — экран это учитывает. */
 export async function getDocumentChecks(documentId: number): Promise<ApiResult<DocumentCheck[]>> {
   return getJson<DocumentCheck[]>(`/api/v1/documents/${documentId}/checks`);
@@ -1103,10 +1182,25 @@ export const DOCUMENT_KIND_LABELS: Record<string, string> = {
   assignment: 'Задание на проектирование',
 };
 
-/** Подпись вида документа: известный код — по-русски, незнакомый — как есть. */
+/**
+ * Подписи видов, загруженных администратором: сервер отдаёт их вместе с версией
+ * схемы (`kindTitle`), поэтому новый вид не нужно пересобирать в клиенте.
+ */
+const remoteKindTitles = new Map<string, string>();
+
+/** Запомнить подписи видов из ответа сервера. */
+export function rememberKindTitles(
+  items: { kind?: string | null; kindTitle?: string | null }[]
+): void {
+  for (const item of items) {
+    if (item.kind && item.kindTitle) remoteKindTitles.set(item.kind, item.kindTitle);
+  }
+}
+
+/** Подпись вида документа: сервер, затем встроенный список, затем сам код. */
 export function documentKindLabel(kind: string | null | undefined): string {
   if (!kind) return DOCUMENT_KIND_LABELS[DEFAULT_DOCUMENT_KIND];
-  return DOCUMENT_KIND_LABELS[kind] ?? kind;
+  return remoteKindTitles.get(kind) ?? DOCUMENT_KIND_LABELS[kind] ?? kind;
 }
 
 export type SchemaVersionItem = {
@@ -1171,6 +1265,9 @@ export async function getSchemaVersions(
 ): Promise<ApiResult<SchemaVersionItem[]>> {
   const query = kind ? `?kind=${encodeURIComponent(kind)}` : '';
   const result = await getJson<SchemaVersionItem[]>(`/api/v1/schema-versions${query}`);
+
+  // Подписи видов приходят с сервера: вид, загруженный администратором, тоже назван.
+  if (result.ok) rememberKindTitles(result.data);
 
   if (!result.ok || !kind) return result;
 
@@ -1334,6 +1431,9 @@ export type ValidationResult = {
   summary?: Partial<Record<CheckContour, number>>;
   /** Счётчики сервера как есть: истина для бейджа, даже если список замечаний урезан. */
   counts?: { errors: number; warnings: number };
+  /** Счётчики последней проверки раздела: полную проверку не запускали. */
+  sectionErrors?: Record<string, number>;
+  sectionWarnings?: Record<string, number>;
 };
 
 /** Ответ проверки терпит оба написания: issues[] (continue) и errors[] (api.md). */
@@ -1666,6 +1766,29 @@ export type FormManifest = {
 };
 
 /**
+ * Манифест версии схемы: код, номер правки, дата сборки и каталог полей —
+ * тот же набор, что читает загрузка архива комплекта.
+ */
+export type SchemaManifest = {
+  schemaCode: string;
+  version: number;
+  generatedAt?: string | null;
+  fields: SchemaFieldItem[];
+};
+
+/** `GET /schema-versions/{code}/manifest`; `kind` уточняет комплект при общем коде. */
+export async function getSchemaManifest(
+  schemaCode: string,
+  kind?: string
+): Promise<ApiResult<SchemaManifest>> {
+  const query = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+
+  return getJson<SchemaManifest>(
+    `/api/v1/schema-versions/${encodeURIComponent(schemaCode)}/manifest${query}`
+  );
+}
+
+/**
  * Манифест формы: при отсутствии эндпоинта собирается из каталога полей.
  * `kind` уточняет комплект, когда код версии есть у нескольких видов документа.
  */
@@ -1896,6 +2019,7 @@ export async function getSchemaVersionsAdmin(
   kind?: DocumentKindCode
 ): Promise<ApiResult<SchemaVersionAdminItem[]>> {
   const result = await getJson<SchemaVersionAdminItem[]>('/api/v1/admin/schema-versions');
+  if (result.ok) rememberKindTitles(result.data);
   if (!result.ok || !kind) return result;
 
   // Сервер фильтр по виду не принимает: отбираем на клиенте.
@@ -1943,6 +2067,7 @@ export async function getSchemaCatalog(
 }
 
 export type SchemaUploadInput = {
+  /** Файл XSD: единственный источник схемы — шаблон и каталог собираются из него. */
   file: File;
   code: string;
   title: string;
@@ -1953,26 +2078,35 @@ export type SchemaUploadInput = {
   isPublic?: boolean;
   /**
    * Вид документа. Код версии уникален внутри вида, поэтому без него сервер
-   * считает комплект пояснительной запиской.
+   * считает схему пояснительной запиской.
    */
   kind?: DocumentKindCode;
+  /** Название вида: сервер использует его для видов, которых ещё не знал. */
+  kindTitle?: string;
+  /** Раздел каталога, в который попадут поля из XSD. */
+  rootSection?: string;
 };
 
 /**
- * Загрузка комплекта схемы: POST /admin/schema-versions.
- * Тело — multipart: zip с XSD и manifest.json плюс метаданные версии.
+ * Загрузка схемы: POST /admin/schema-versions.
+ *
+ * Тело — multipart: файл XSD (`xsd`), вид документа и сведения о версии.
+ * Каталог полей и шаблон документа сервер собирает из самой схемы, поэтому
+ * архив не нужен: `manifest.json` больше не загружается.
  */
 export async function uploadSchemaVersion(
   input: SchemaUploadInput
 ): Promise<ApiResult<SchemaVersionAdminItem>> {
   const form = new FormData();
-  form.append('zip', input.file);
+  form.append('xsd', input.file);
   form.append('code', input.code.trim());
   form.append('title', input.title.trim());
   form.append('effectiveFrom', input.effectiveFrom);
   if (input.publishedAt) form.append('publishedAt', input.publishedAt);
   if (input.registryCode) form.append('registryCode', input.registryCode);
   if (input.kind) form.append('kind', input.kind);
+  if (input.kindTitle) form.append('kindTitle', input.kindTitle);
+  if (input.rootSection) form.append('rootSection', input.rootSection);
   form.append('isActive', 'true');
   form.append('isDefault', String(input.isDefault ?? false));
   form.append('isPublic', String(input.isPublic ?? true));
@@ -2000,41 +2134,6 @@ export async function compileSchemaVersion(
   });
 }
 
-export type AdminUserItem = {
-  id: number;
-  fullName: string;
-  email: string;
-  organizationId: number | null;
-  organizationName: string | null;
-  role: string | null;
-  isActive: boolean;
-};
-
-export async function getAdminUsers(params?: {
-  q?: string;
-  orgId?: number;
-  isActive?: boolean;
-}): Promise<ApiResult<AdminUserItem[]>> {
-  const query = new URLSearchParams();
-  if (params?.q?.trim()) query.set('q', params.q.trim());
-  if (params?.orgId !== undefined) query.set('orgId', String(params.orgId));
-  if (params?.isActive !== undefined) query.set('isActive', String(params.isActive));
-
-  const qs = query.toString();
-  return getJson<AdminUserItem[]>(`/api/v1/admin/users${qs ? `?${qs}` : ''}`);
-}
-
-/** Блокировка и разблокировка: PATCH /admin/users/{id} { isActive }. */
-export async function setUserActive(
-  userId: number,
-  isActive: boolean
-): Promise<ApiResult<AdminUserItem>> {
-  return sendMutation<AdminUserItem>(`/api/v1/admin/users/${userId}`, {
-    method: 'PATCH',
-    jsonBody: { isActive },
-  });
-}
-
 export type AdminOrganizationItem = {
   id: number;
   name: string;
@@ -2056,20 +2155,22 @@ export async function getAdminOrganizations(): Promise<ApiResult<AdminOrganizati
  */
 export async function getAdminDocuments(params?: {
   q?: string;
-  orgId?: number;
-  authorId?: number;
+  /** Проект: сервер фильтрует по `projectId`. */
+  projectId?: number;
   status?: DocumentStatusCode;
-  schemaCode?: string;
-  sort?: string;
+  /** Вид документа: сервер фильтрует по нему, кода версии в фильтрах нет. */
+  kind?: DocumentKindCode;
+  page?: number;
+  pageSize?: number;
 }): Promise<ApiResult<Paged<DocumentItem>>> {
   const query = new URLSearchParams();
 
   if (params?.q?.trim()) query.set('q', params.q.trim());
-  if (params?.orgId !== undefined) query.set('orgId', String(params.orgId));
-  if (params?.authorId !== undefined) query.set('authorId', String(params.authorId));
+  if (params?.projectId !== undefined) query.set('projectId', String(params.projectId));
   if (params?.status) query.set('status', params.status);
-  if (params?.schemaCode) query.set('schemaCode', params.schemaCode);
-  if (params?.sort) query.set('sort', params.sort);
+  if (params?.kind) query.set('kind', params.kind);
+  if (params?.page !== undefined) query.set('page', String(params.page));
+  if (params?.pageSize !== undefined) query.set('pageSize', String(params.pageSize));
 
   const qs = query.toString();
   return getJson<Paged<DocumentItem>>(`/api/v1/admin/documents${qs ? `?${qs}` : ''}`);

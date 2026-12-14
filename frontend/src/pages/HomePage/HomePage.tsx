@@ -54,7 +54,7 @@ export const HomePage: React.FC = () => {
       <div className={styles.heroContainer}>
         {/* Заголовок H1 (64px в Figma) */}
         <h1 className={styles.title}>
-          Пояснительная записка<br />в формате XML
+          Документы экспертизы<br />в формате XML
         </h1>
 
         {/* Подзаголовок (18px в Figma) */}

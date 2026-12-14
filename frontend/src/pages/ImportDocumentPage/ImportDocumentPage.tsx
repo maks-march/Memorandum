@@ -29,6 +29,7 @@ type ImportViewState =
       fileName: string;
       documentId: number;
       detectedSchema: string;
+      importedFields: number;
       warnings: ImportWarningItem[];
     }
   | {
@@ -111,7 +112,7 @@ export const ImportDocumentPage: React.FC = () => {
         status: 'error',
         fileName: file.name,
         title: 'Неподдерживаемый формат файла',
-        detail: 'Загрузите файл пояснительной записки в формате XML (.xml).',
+        detail: 'Загрузите файл документа в формате XML (.xml).',
       });
       return;
     }
@@ -127,13 +128,18 @@ export const ImportDocumentPage: React.FC = () => {
         fileName: file.name,
         documentId: res.data.documentId,
         detectedSchema: res.data.detectedSchema,
+        importedFields: res.data.importedFields,
         warnings: res.data.warnings,
       });
       return;
     }
 
-    // Неоднозначный вид документа: сервер перечисляет виды в тексте ошибки.
-    if (res.status === 422 && res.error === 'INVALID_XML' && /вид/i.test(res.detail ?? '')) {
+    // Неоднозначный вид документа: сервер просит уточнить вид (422 INVALID_XML
+    // или 409 SCHEMA_AMBIGUOUS у остальных ручек схем).
+    if (
+      res.error === 'SCHEMA_AMBIGUOUS' ||
+      (res.status === 422 && res.error === 'INVALID_XML' && /вид/i.test(res.detail ?? ''))
+    ) {
       setViewState({
         status: 'choose-kind',
         fileName: file.name,
@@ -266,7 +272,7 @@ export const ImportDocumentPage: React.FC = () => {
 
           <p className={styles.errorTitle}>Уточните вид документа</p>
           <p className={styles.errorDetail}>
-            {viewState.detail ??
+            Файл ещё не импортирован. {viewState.detail ??
               'Пространство имён файла подходит нескольким видам документа: выберите вид, чтобы импорт продолжился.'}
           </p>
 
@@ -331,7 +337,13 @@ export const ImportDocumentPage: React.FC = () => {
             )}
           </div>
 
-          <p className={styles.successText}>Все данные перенесены в формы</p>
+          {/* Сервер различает импорт целиком и частичный: при замечаниях
+              часть узлов осталась за каталогом полей. */}
+          <p className={styles.successText}>
+            {viewState.warnings.length > 0
+              ? `Импорт выполнен частично: перенесено полей ${viewState.importedFields}, без переноса — ${viewState.warnings.length}.`
+              : `Все данные перенесены в формы: полей ${viewState.importedFields}.`}
+          </p>
 
           {viewState.warnings.length > 0 && (
             <ul className={styles.warningsList}>

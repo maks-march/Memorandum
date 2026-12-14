@@ -1,8 +1,8 @@
 // frontend/src/pages/AdminPage/AdminSchemasTab.tsx
 //
-// Вкладка «XML-схемы» (макет 14). Версия схемы — комплект XSD + XSL +
-// manifest.json: документ фиксирует версию при создании, поэтому правка
-// комплекта — это новая версия, а не изменение старой.
+// Вкладка «XML-схемы» (макет 14). Версия схемы — загруженный XSD и каталог
+// полей, собранный из него: документ фиксирует версию при создании, поэтому
+// правка схемы — это новая версия, а не изменение старой.
 //
 // «Изменить» открывает карточку версии: код реестра, срок действия, публичность.
 // Версии идут отдельными группами по виду документа: код версии уникален внутри вида,
@@ -12,6 +12,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import clsx from 'clsx';
 import {
+  compileSchemaVersion,
+  getSchemaManifest,
   getSchemaVersionsAdmin,
   updateSchemaVersion,
   documentKindLabel,
@@ -58,7 +60,7 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
   const [form, setForm] = useState<EditForm | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const [busyCode] = useState<string | null>(null);
+  const [busyCode, setBusyCode] = useState<string | null>(null);
 
   const canManage = currentUser?.isServiceAdmin === true;
 
@@ -84,14 +86,55 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
     return () => clearTimeout(timeoutId);
   }, [notice]);
 
+  /** Пересборка комплекта: набор XSD и каталог полей собираются заново. */
+  const recompile = async (version: SchemaVersionAdminItem) => {
+    setBusyCode(version.code);
+    const result = await compileSchemaVersion(version.code, schemaKindOf(version));
+    setBusyCode(null);
+
+    if (!result.ok) {
+      setFailure(toFailure(result));
+      return;
+    }
+
+    setNotice(`Комплект ${version.code} собран`);
+    void load();
+  };
+
   /**
-   * Снять версию с публикации сервер позволяет только загрузкой комплекта
-   * с `isActive = false`: в PATCH этого поля нет. Кнопка ведёт на форму загрузки.
+   * Состав комплекта: манифест версии для скачивания. Поля приходят тем же
+   * набором, что читает загрузка XSD, — по нему видно, что распознается.
    */
-  const withdraw = (version: SchemaVersionAdminItem) => {
+  const downloadManifest = async (version: SchemaVersionAdminItem) => {
+    setBusyCode(version.code);
+    const result = await getSchemaManifest(version.code, schemaKindOf(version));
+    setBusyCode(null);
+
+    if (!result.ok) {
+      setFailure(toFailure(result));
+      return;
+    }
+
+    const blob = new Blob([JSON.stringify(result.data, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `manifest-${schemaKindOf(version)}-${version.code}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+
+    setNotice(`Манифест ${version.code} выгружен: полей ${result.data.fields.length}`);
+  };
+
+  /**
+   * Снятие версии с публикации: отдельной ручки в API нет — снимают повторной
+   * загрузкой комплекта с выключенной доступностью.
+   */
+  const explainWithdraw = (version: SchemaVersionAdminItem) => {
     setNotice(
-      `Версию ${version.code} снимают повторной загрузкой комплекта с выключенной ` +
-        'доступностью: отдельной ручки снятия в API нет.'
+      `Версия ${version.code} снимается повторной загрузкой комплекта с выключенной доступностью.`
     );
   };
 
@@ -108,7 +151,7 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
     if (!editing || !form) return;
 
     setSaving(true);
-    // Сервер меняет только эти три поля; комплект приходит лишь архивом.
+    // Сервер меняет только эти три поля; схема приходит загрузкой XSD.
     const result = await updateSchemaVersion(editing.code, {
       registryCode: form.registryCode.trim() || null,
       effectiveTo: form.effectiveTo || null,
@@ -189,6 +232,7 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
                     <th title="Дата начала действия">Начало действия</th>
                     <th title="Последняя дата действия редакции">Действует до</th>
                     <th>Доступность</th>
+                    <th title="Версия предлагается по умолчанию при создании документа">Актуальная</th>
                     <th title="Код версии в реестре Минстроя">Реестр</th>
                     <th aria-label="Действие" />
                   </tr>
@@ -212,6 +256,7 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
                             <span>Для пользователей</span>
                           )}
                         </td>
+                        <td>{version.isDefault ? 'да' : '—'}</td>
                         <td>{version.registryCode ?? '—'}</td>
                         <td className={styles.actionsCell}>
                           <button
@@ -224,10 +269,28 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
                           </button>
                           <button
                             type="button"
+                            className={styles.pillAction}
+                            disabled={!canManage || busyCode === version.code}
+                            title="Заново собрать набор XSD и каталог полей по загруженному комплекту"
+                            onClick={() => void recompile(version)}
+                          >
+                            Пересобрать
+                          </button>
+                          <button
+                            type="button"
+                            className={styles.pillAction}
+                            disabled={busyCode === version.code}
+                            title="Скачать манифест комплекта: код версии и каталог полей"
+                            onClick={() => void downloadManifest(version)}
+                          >
+                            Скачать манифест
+                          </button>
+                          <button
+                            type="button"
                             className={clsx(styles.pillAction, styles.pillDanger)}
                             disabled={!canManage || busyCode === version.code || inactive}
                             title="Версия снимается с публикации и перестаёт предлагаться при создании документа"
-                            onClick={() => void withdraw(version)}
+                            onClick={() => explainWithdraw(version)}
                           >
                             Снять
                           </button>

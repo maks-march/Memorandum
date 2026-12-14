@@ -64,9 +64,9 @@ export const AuthLayout: React.FC = () => {
           <p className={styles.tagline}>
             Готовьте
             <br />
-            пояснительную
+            документы
             <br />
-            записку спокойно
+            экспертизы
           </p>
         </div>
       </aside>

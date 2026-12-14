@@ -182,3 +182,115 @@
     width: 100%;
   }
 }
+
+/* Переключатель «версия по умолчанию»: одна на вид документа. */
+.defaultRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  font-size: 14px;
+  color: #1f2733;
+  cursor: pointer;
+}
+
+/* Каталог полей, собранный из XSD: видно, что попадёт в форму. */
+.catalogBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  background: #F7F8FA;
+  border: 1px solid #E5E5EA;
+  border-radius: 12px;
+}
+
+.catalogHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.catalogTitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.catalogSection {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #48484A;
+}
+
+.catalogSelect {
+  height: 34px;
+  padding: 0 10px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--color-text-primary);
+  background: #FFFFFF;
+  border: 1px solid #D2D2D7;
+  border-radius: 8px;
+}
+
+.catalogList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.catalogItem {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  background: #FFFFFF;
+  border: 1px solid #EDEDF2;
+  border-radius: 8px;
+}
+
+.catalogLabel {
+  font-size: 13px;
+  color: var(--color-text-primary);
+}
+
+.catalogPath {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  color: #6B7480;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 55%;
+}
+
+.catalogMore {
+  font-size: 12.5px;
+  color: #6B7480;
+  padding-left: 10px;
+}
+
+.catalogNotes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #8A5A00;
+}
+
+.catalogRequired {
+  margin-left: 2px;
+  color: #C2410C;
+}

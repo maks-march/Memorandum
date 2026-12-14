@@ -168,6 +168,34 @@ export const DocumentPage: React.FC = () => {
     void load();
   };
 
+  /**
+   * Раздел проверен после автосохранения: замечания этого раздела заменяют
+   * прежние, чужие разделы не трогаются — полную проверку не запускаем.
+   */
+  const applySectionCheck = useCallback((section: string, result: ValidationResult) => {
+    setValidation((prev) => {
+      // Проверка раздела не видит остальные разделы: общий `ok` и счётчики
+      // оставляем прежние, подменяем только замечания проверенного раздела.
+      const kept = (prev?.issues ?? []).filter((issue) => issue.section !== section);
+      const issues = [...kept, ...result.issues];
+      const sectionErrors = result.errorCount;
+      const sectionWarnings = result.warningCount;
+
+      if (!prev) {
+        return { ...result, issues };
+      }
+
+      return {
+        ...prev,
+        issues,
+        errorCount: prev.errorCount,
+        warningCount: prev.warningCount,
+        sectionErrors: { ...prev.sectionErrors, [section]: sectionErrors },
+        sectionWarnings: { ...prev.sectionWarnings, [section]: sectionWarnings },
+      };
+    });
+  }, []);
+
   /** Ошибки полей для редактора: «section::fieldId» → текст замечания. */
   const fieldErrors = useMemo(() => {
     const map: Record<string, string> = {};
@@ -470,6 +498,7 @@ export const DocumentPage: React.FC = () => {
           focusField={focus.fieldId}
           onRunCheck={() => void runCheck()}
           checking={checking}
+          onSectionChecked={applySectionCheck}
         />
       )}
 

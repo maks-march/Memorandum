@@ -14,12 +14,12 @@ import {
   archiveDocument,
   deleteDocument,
   getAdminDocuments,
-  getAdminOrganizations,
   unarchiveDocument,
   DOCUMENT_STATUS_LABELS,
+  DOCUMENT_KIND_LABELS,
   documentKindLabel,
-  type AdminOrganizationItem,
   type DocumentItem,
+  type DocumentKindCode,
   type DocumentStatusCode,
 } from '@/api';
 import {
@@ -39,15 +39,17 @@ export const AdminDocumentsTab: React.FC = () => {
   const navigate = useNavigate();
 
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
-  const [organizations, setOrganizations] = useState<AdminOrganizationItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const [query, setQuery] = useState('');
-  const [orgId, setOrgId] = useState('all');
   const [status, setStatus] = useState<'all' | DocumentStatusCode>('all');
-  const [schemaCode, setSchemaCode] = useState('all');
+  const [kindFilter, setKindFilter] = useState('all');
+  // Сервер отдаёт страницу: без «всего» и номера страницы список обрывается молча.
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const pageSize = 20;
 
   const [openMenuId, setOpenMenuId] = useState<number | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -58,33 +60,35 @@ export const AdminDocumentsTab: React.FC = () => {
 
     const result = await getAdminDocuments({
       q: query,
-      orgId: orgId === 'all' ? undefined : Number(orgId),
+      // Сервер фильтрует документы по проекту; организация в запросе не участвует.
       status: status === 'all' ? undefined : status,
-      // Ключ фильтра — «вид:код»; сервер принимает только код версии.
-      schemaCode: schemaCode === 'all' ? undefined : schemaCode.split(':').slice(1).join(':'),
+      kind: kindFilter === 'all' ? undefined : (kindFilter as DocumentKindCode),
+      page,
+      pageSize,
     });
 
     if (result.ok) {
       setDocuments(result.data.items);
+      setTotal(result.data.total);
       setFailure(null);
     } else {
       setDocuments([]);
+      setTotal(0);
       setFailure(toFailure(result));
     }
 
     setLoading(false);
-  }, [query, orgId, status, schemaCode]);
+  }, [query, status, kindFilter, page]);
+
+  // Смена фильтра возвращает на первую страницу: иначе выборка «съезжает».
+  useEffect(() => {
+    setPage(1);
+  }, [query, status, kindFilter]);
 
   useEffect(() => {
     const timeoutId = setTimeout(() => void load(), 150);
     return () => clearTimeout(timeoutId);
   }, [load]);
-
-  useEffect(() => {
-    void getAdminOrganizations().then((result) => {
-      if (result.ok) setOrganizations(result.data);
-    });
-  }, []);
 
   useEffect(() => {
     if (!notice) return;
@@ -131,20 +135,8 @@ export const AdminDocumentsTab: React.FC = () => {
     void load();
   };
 
-  // Коды версий повторяются у разных видов документа: ключ фильтра — пара «вид + код».
-  const schemaOptions = Array.from(
-    new Map(
-      documents.map((document) => [
-        `${document.kind ?? ''}:${document.schemaCode}`,
-        {
-          value: document.schemaCode,
-          label: document.kind
-            ? `${document.schemaCode} · ${document.kindTitle ?? documentKindLabel(document.kind)}`
-            : document.schemaCode,
-        },
-      ])
-    ).entries()
-  ).map(([key, option]) => ({ key, ...option }));
+  const kindOptions = Object.entries(DOCUMENT_KIND_LABELS);
+  const lastPage = Math.max(1, Math.ceil(total / pageSize));
 
   return (
     <>
@@ -171,20 +163,6 @@ export const AdminDocumentsTab: React.FC = () => {
 
         <select
           className={styles.filterSelect}
-          value={orgId}
-          onChange={(event) => setOrgId(event.target.value)}
-          aria-label="Организация"
-        >
-          <option value="all">Организация</option>
-          {organizations.map((organization) => (
-            <option key={organization.id} value={organization.id}>
-              {organization.name}
-            </option>
-          ))}
-        </select>
-
-        <select
-          className={styles.filterSelect}
           value={status}
           onChange={(event) => setStatus(event.target.value as 'all' | DocumentStatusCode)}
           aria-label="Статус"
@@ -199,14 +177,14 @@ export const AdminDocumentsTab: React.FC = () => {
 
         <select
           className={styles.filterSelect}
-          value={schemaCode}
-          onChange={(event) => setSchemaCode(event.target.value)}
-          aria-label="Схема XML"
+          value={kindFilter}
+          onChange={(event) => setKindFilter(event.target.value)}
+          aria-label="Вид документа"
         >
-          <option value="all">Схема XML</option>
-          {schemaOptions.map((option) => (
-            <option key={option.key} value={option.key}>
-              {option.label}
+          <option value="all">Вид документа</option>
+          {kindOptions.map(([code, label]) => (
+            <option key={code} value={code}>
+              {label}
             </option>
           ))}
         </select>
@@ -317,6 +295,30 @@ export const AdminDocumentsTab: React.FC = () => {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {!loading && documents.length > 0 && lastPage > 1 && (
+        <div className={styles.pager}>
+          <button
+            type="button"
+            className={styles.pagerButton}
+            disabled={page <= 1}
+            onClick={() => setPage((prev) => Math.max(1, prev - 1))}
+          >
+            Назад
+          </button>
+          <span className={styles.pagerInfo}>
+            Страница {page} из {lastPage} · всего {total}
+          </span>
+          <button
+            type="button"
+            className={styles.pagerButton}
+            disabled={page >= lastPage}
+            onClick={() => setPage((prev) => Math.min(lastPage, prev + 1))}
+          >
+            Вперёд
+          </button>
         </div>
       )}
 

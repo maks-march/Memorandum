@@ -272,7 +272,7 @@ export const ProjectsPage: React.FC = () => {
           hint={
             searchQuery.trim() || workTypeFilter !== 'all' || objectFilter !== 'all' || archivedFilter !== 'all'
               ? 'Под выбранные условия ничего не подходит — измените поиск или фильтры.'
-              : 'Создайте первый проект: в нём появятся пояснительные записки.'
+              : 'Создайте первый проект: в нём появятся документы.'
           }
         />
       ) : (

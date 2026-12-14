@@ -17,11 +17,13 @@ import clsx from 'clsx';
 import {
   getFormManifest,
   saveDocumentSection,
+  validateDocumentSection,
   ROOT_SECTION,
   type DocumentDetails,
   type FormField,
   type FormManifest,
   type FormSection,
+  type ValidationResult,
 } from '@/api';
 import { Button, EmptyState, ErrorAlert, InfoAlert, LoadingSkeleton } from '@/components/ui/Ui';
 import ui from '@/components/ui/ui.module.css';
@@ -73,6 +75,8 @@ type EditorTabProps = {
   /** «Проверить» в шапке редактора — тот же запуск, что на вкладке проверки. */
   onRunCheck?: () => void;
   checking?: boolean;
+  /** Результат проверки раздела после автосохранения: подсветка без полной проверки. */
+  onSectionChecked?: (section: string, result: ValidationResult) => void;
 };
 
 export const EditorTab: React.FC<EditorTabProps> = ({
@@ -84,6 +88,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
   onDirtyChange,
   onRunCheck,
   checking = false,
+  onSectionChecked,
 }) => {
   const documentId = details.document.id;
   const schemaCode = details.document.schemaCode;
@@ -166,8 +171,13 @@ export const EditorTab: React.FC<EditorTabProps> = ({
       setDirty((prev) => ({ ...prev, [section]: false }));
       setSaveState('saved');
       setSavedAt(new Date());
+
+      // Сохранённый раздел проверяем сразу: полный документ с XSD гонять незачем.
+      const check = await validateDocumentSection(documentId, section);
+
+      if (check.ok) onSectionChecked?.(section, check.data);
     },
-    [documentId]
+    [documentId, onSectionChecked]
   );
 
   const scheduleSave = useCallback(

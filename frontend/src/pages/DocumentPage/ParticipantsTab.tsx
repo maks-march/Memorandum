@@ -254,7 +254,7 @@ export const ParticipantsTab: React.FC<ParticipantsTabProps> = ({
       {sorted.length === 0 ? (
         <EmptyState
           title="Участники не указаны"
-          hint="Добавьте застройщика, проектировщика и ГИП — они попадут в пояснительную записку."
+          hint="Добавьте застройщика, проектировщика и ГИП — они попадут в документ."
         />
       ) : (
         <table className={styles.participantTable}>

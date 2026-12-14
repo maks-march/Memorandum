@@ -1,62 +1,45 @@
 // frontend/src/pages/AdminPage/AdminPage.tsx
 //
-// Администрирование (/admin) — экраны 14–18: одна страница с вкладками
-// «Пользователи», «Организации», «Документы», «XML-схемы».
+// Администрирование (/admin) — экраны 14–17: одна страница с вкладками
+// «Организации», «Документы», «XML-схемы».
 //
 // Почему вкладки, а не отдельные разделы сайдбара: в макете это один пункт
 // «Администрирование», внутри — переключатель слева от кнопки действия.
-// Схемы и пользователи остаются доступны и прямыми адресами (/admin/schemas,
-// /admin/users) — на них ведут ссылки из карточек и писем.
+// Схемы остаются доступны и прямым адресом /admin/schemas — на него ведут
+// ссылки из карточки версии.
 //
 // Роли: SA видит все организации, OA — только свою (сервер отвечает 403
 // на чужие разделы, экран показывает текст, а не пустой список).
 
 import React, { useCallback, useEffect, useState } from 'react';
 import clsx from 'clsx';
-import { Link, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import {
   getAdminOrganizations,
-  getAdminUsers,
   getCurrentUser,
-  setUserActive,
   type AdminOrganizationItem,
-  type AdminUserItem,
   type UserProfile,
 } from '@/api';
-import {
-  Button,
-  ConfirmDialog,
-  EmptyState,
-  ErrorAlert,
-  InfoAlert,
-  LoadingSkeleton,
-  SuccessAlert,
-} from '@/components/ui/Ui';
+import { EmptyState, ErrorAlert, InfoAlert, LoadingSkeleton } from '@/components/ui/Ui';
 import { toFailure, type Failure } from '@/lib/errors';
 import { AdminDocumentsTab } from './AdminDocumentsTab';
 import { AdminSchemasTab } from './AdminSchemasTab';
 import styles from './AdminPage.module.css';
 
-type TabCode = 'users' | 'organizations' | 'documents' | 'schemas';
+type TabCode = 'organizations' | 'documents' | 'schemas';
 
+// «Пользователей» в перечне нет: глобального списка сотрудников всех организаций
+// в API не существует, а сотрудники организации живут на её собственной странице.
 const TABS: { code: TabCode; label: string }[] = [
-  { code: 'users', label: 'Пользователи' },
   { code: 'organizations', label: 'Организации' },
   { code: 'documents', label: 'Документы' },
   { code: 'schemas', label: 'XML-схемы' },
 ];
 
-const ROLE_LABELS: Record<string, string> = {
-  ServiceAdmin: 'Администратор сервиса',
-  OrgAdmin: 'Администратор',
-  Editor: 'Редактор',
-  Viewer: 'Наблюдатель',
-};
-
 /** Вкладка из адреса: ссылки на схемы и пользователей приходят с других экранов. */
 function initialTab(): TabCode {
   const requested = new URLSearchParams(window.location.search).get('tab');
-  return TABS.some((tab) => tab.code === requested) ? (requested as TabCode) : 'users';
+  return TABS.some((tab) => tab.code === requested) ? (requested as TabCode) : 'organizations';
 }
 
 export const AdminPage: React.FC = () => {
@@ -98,190 +81,10 @@ export const AdminPage: React.FC = () => {
         </div>
       </div>
 
-      {tab === 'users' && <UsersTab currentUser={user} />}
       {tab === 'organizations' && <OrganizationsTab />}
       {tab === 'documents' && <AdminDocumentsTab />}
       {tab === 'schemas' && <AdminSchemasTab currentUser={user} />}
     </div>
-  );
-};
-
-/* ------------------------------------------------------------------ */
-/* Пользователи (макет 18)                                            */
-/* ------------------------------------------------------------------ */
-
-const UsersTab: React.FC<{ currentUser: UserProfile | null }> = ({ currentUser }) => {
-  const [users, setUsers] = useState<AdminUserItem[]>([]);
-  const [organizations, setOrganizations] = useState<AdminOrganizationItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [failure, setFailure] = useState<Failure | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [query, setQuery] = useState('');
-  const [pending, setPending] = useState<AdminUserItem | null>(null);
-  const [busyId, setBusyId] = useState<number | null>(null);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setFailure(null);
-
-    const result = await getAdminUsers();
-
-    if (result.ok) setUsers(result.data);
-    else setFailure(toFailure(result));
-
-    setLoading(false);
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  useEffect(() => {
-    // Список организаций нужен только для колонки «Организация» — грузим отдельно.
-    void getAdminOrganizations().then((result) => {
-      if (result.ok) setOrganizations(result.data);
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!notice) return;
-    const timeoutId = setTimeout(() => setNotice(null), 4000);
-    return () => clearTimeout(timeoutId);
-  }, [notice]);
-
-  const toggle = async () => {
-    if (!pending) return;
-
-    setBusyId(pending.id);
-    const result = await setUserActive(pending.id, !pending.isActive);
-    setBusyId(null);
-    setPending(null);
-
-    if (!result.ok) {
-      setFailure(toFailure(result));
-      return;
-    }
-
-    setUsers((prev) =>
-      prev.map((user) => (user.id === result.data.id ? { ...user, ...result.data } : user))
-    );
-    setNotice(
-      `${pending.fullName}: ${result.data.isActive ? 'доступ открыт' : 'доступ закрыт'}`
-    );
-  };
-
-  const visible = users.filter((user) => {
-    const needle = query.trim().toLowerCase();
-    if (!needle) return true;
-    return (
-      user.fullName.toLowerCase().includes(needle) ||
-      user.email.toLowerCase().includes(needle) ||
-      (user.organizationName ?? '').toLowerCase().includes(needle)
-    );
-  });
-
-  return (
-    <>
-      {failure && (
-        <ErrorAlert
-          message={failure.message}
-          hint={
-            failure.action === 'forbidden'
-              ? 'Раздел доступен администратору организации или сервиса.'
-              : undefined
-          }
-        />
-      )}
-      {notice && <SuccessAlert message={notice} />}
-
-      <div className={styles.filters}>
-        <input
-          className={styles.searchInput}
-          placeholder="Поиск"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          aria-label="Поиск пользователей"
-        />
-        <Button variant="ghost" onClick={() => void load()}>
-          Обновить
-        </Button>
-      </div>
-
-      {loading ? (
-        <LoadingSkeleton blocks={2} />
-      ) : visible.length === 0 ? (
-        <EmptyState title="Пользователей нет" hint="Измените поисковый запрос." />
-      ) : (
-        <div className={styles.tableCard}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th>Имя</th>
-                <th>Почта</th>
-                <th>Организация</th>
-                <th>Роль</th>
-                <th>Статус</th>
-                <th aria-label="Действие" />
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((item) => {
-                const isMe = item.id === currentUser?.id;
-                const orgName =
-                  item.organizationName ??
-                  organizations.find((org) => org.id === item.organizationId)?.name ??
-                  '—';
-
-                return (
-                  <tr key={item.id}>
-                    <td className={styles.nameCell}>{item.fullName}</td>
-                    <td>{item.email}</td>
-                    <td>{orgName}</td>
-                    <td>{item.role ? (ROLE_LABELS[item.role] ?? item.role) : '—'}</td>
-                    <td>
-                      <span className={item.isActive ? styles.statusActive : styles.statusBlocked}>
-                        {item.isActive ? 'Активен' : 'Заблокирован'}
-                      </span>
-                    </td>
-                    <td className={styles.actionsCell}>
-                      {isMe ? (
-                        <span className={styles.meBadge}>Это Вы</span>
-                      ) : (
-                        <button
-                          type="button"
-                          className={styles.pillAction}
-                          disabled={busyId === item.id}
-                          onClick={() => setPending(item)}
-                        >
-                          {item.isActive ? 'Заблокировать' : 'Разблокировать'}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      <ConfirmDialog
-        open={pending !== null}
-        title={pending?.isActive ? 'Заблокировать доступ?' : 'Открыть доступ?'}
-        text={
-          pending
-            ? pending.isActive
-              ? `${pending.fullName} больше не сможет войти. Документы, которые он вёл, останутся на месте.`
-              : `${pending.fullName} снова сможет войти в систему.`
-            : ''
-        }
-        confirmLabel={pending?.isActive ? 'Заблокировать' : 'Разблокировать'}
-        variant={pending?.isActive ? 'danger' : 'primary'}
-        busy={busyId !== null}
-        onConfirm={() => void toggle()}
-        onCancel={() => setPending(null)}
-      />
-    </>
   );
 };
 
@@ -339,8 +142,9 @@ const OrganizationsTab: React.FC = () => {
                 <th>id</th>
                 <th>Название</th>
                 <th>Администратор</th>
-                <th>Количество участников</th>
-                <th aria-label="Действие" />
+                <th>Участники</th>
+                <th title="Проекты организации">Проекты</th>
+                <th title="Документы организации">Документы</th>
               </tr>
             </thead>
             <tbody>
@@ -350,14 +154,8 @@ const OrganizationsTab: React.FC = () => {
                   <td className={styles.nameCell}>{organization.name}</td>
                   <td>{organization.adminName ?? '—'}</td>
                   <td>{organization.membersCount}</td>
-                  <td className={styles.actionsCell}>
-                    <Link
-                      className={styles.pillLink}
-                      to={`/admin?tab=users&orgId=${organization.id}`}
-                    >
-                      Сотрудники
-                    </Link>
-                  </td>
+                  <td>{organization.projectsCount}</td>
+                  <td>{organization.documentsCount}</td>
                 </tr>
               ))}
             </tbody>
@@ -366,8 +164,8 @@ const OrganizationsTab: React.FC = () => {
       )}
 
       <InfoAlert
-        message="Сотрудники организации"
-        hint="Список открывается на вкладке «Пользователи» с фильтром по организации."
+        message="Сотрудники"
+        hint="Сотрудники ведутся на странице своей организации: чужой состав через админку не открывается."
       />
     </>
   );

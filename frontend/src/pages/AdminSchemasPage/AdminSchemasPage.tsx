@@ -1,75 +1,162 @@
 // frontend/src/pages/AdminSchemasPage/AdminSchemasPage.tsx
 //
-// «Добавление XML-схемы» — макет 15. Один экран: номер версии, даты
-// публикации и начала действия, доступность и файлы XSD.
+// «Добавление XML-схемы» — макет 15. Один экран: вид документа, номер версии
+// и файл XSD.
 //
-// Комплект загружается архивом: XSD, XSL и manifest.json вместе. По отдельности
-// их нельзя — форма и проверка разъедутся с каталогом полей.
-// Список версий живёт на /admin?tab=schemas: после сохранения возвращаемся туда.
+// Источник схемы — сам XSD: архив не нужен. Каталог полей (путь в XML, тип,
+// обязательность, maxLength) собирается из структуры схемы здесь, в браузере,
+// чтобы администратор увидел шаблон до сохранения, и ещё раз на сервере при
+// загрузке — уже как данные версии. Подписи и разделы формы правятся после:
+// это предварительный шаблон, а не ручной маппинг 2000 полей.
 
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   DEFAULT_DOCUMENT_KIND,
   DOCUMENT_KIND_LABELS,
   uploadSchemaVersion,
+  type DocumentKindCode,
   type SchemaUploadInput,
 } from '@/api';
 import { Button, ErrorAlert, Field, InfoAlert, SuccessAlert } from '@/components/ui/Ui';
 import ui from '@/components/ui/ui.module.css';
 import { formatBytes } from '@/lib/format';
 import { toFailure, type Failure } from '@/lib/errors';
+import {
+  generateManifest,
+  SECTION_CHOICES,
+  validateManifest,
+  type GeneratedManifest,
+} from '@/lib/xsd/manifest';
 import styles from './AdminSchemasPage.module.css';
 
 type UploadForm = {
-  code: string;
+  /** Код вида документа: либо из списка сервера, либо свой ярлык. */
   kind: string;
+  /** Свой вид: код латиницей, подпись по-русски. */
+  kindCode: string;
+  kindTitle: string;
+  code: string;
   title: string;
   publishedAt: string;
   effectiveFrom: string;
   registryCode: string;
   isPublic: boolean;
+  isDefault: boolean;
 };
 
 const EMPTY_FORM: UploadForm = {
-  code: '',
   kind: DEFAULT_DOCUMENT_KIND,
+  kindCode: '',
+  kindTitle: '',
+  code: '',
   title: '',
   publishedAt: '',
   effectiveFrom: '',
   registryCode: '',
   isPublic: true,
+  isDefault: false,
 };
 
-/** Виды документов, для которых в сервисе бывают схемы. */
-const KIND_OPTIONS = Object.entries(DOCUMENT_KIND_LABELS);
+/** Виды документов, которые сервер знает по коду. */
+const KIND_OPTIONS = Object.entries(DOCUMENT_KIND_LABELS) as [DocumentKindCode, string][];
+
+/** Код вида: латиница, цифры и дефис — таким он приходит в запросах. */
+const KIND_CODE_PATTERN = /^[a-z][a-z0-9-]{2,29}$/;
+
+/** Свой вид документа: код латиницей, подпись по-русски. */
+const CUSTOM_KIND = '__custom';
+
+type ParsedFile = {
+  file: File;
+  /** Текст схемы: из него собирается шаблон и уходит файл на сервер. */
+  xsd: string;
+  manifest: GeneratedManifest | null;
+  error: string | null;
+};
 
 export const AdminSchemasPage: React.FC = () => {
   const navigate = useNavigate();
 
   const [form, setForm] = useState<UploadForm>(EMPTY_FORM);
-  const [file, setFile] = useState<File | null>(null);
+  const [file, setFile] = useState<ParsedFile | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  /** Раздел, в который попадут поля собранного каталога. */
+  const [rootSection, setRootSection] = useState('object');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepth = useRef(0);
+  /** Текущий вид: свой код или известный серверу. */
+  const isCustomKind = form.kind === CUSTOM_KIND;
+  const kindCode = isCustomKind ? form.kindCode.trim() : form.kind;
+  const kindTitle = isCustomKind
+    ? form.kindTitle.trim()
+    : (DOCUMENT_KIND_LABELS[form.kind] ?? form.kind);
 
   const setField = <K extends keyof UploadForm>(key: K, value: UploadForm[K]) =>
     setForm((prev) => ({ ...prev, [key]: value }));
 
-  const pickFile = (next: File | null) => {
-    setFile(next);
-    setFormError(null);
+  /** Каталог по прочитанной схеме: пересобирается при смене раздела. */
+  const applySchema = (source: File, xsd: string, section: string) => {
+    try {
+      const manifest = generateManifest(xsd, { rootSection: section, schemaCode: form.code.trim() });
 
-    // Версию удобно не набирать руками: 01.07 из имени комплекта.
-    if (next && !form.code.trim()) {
+      setFile({ file: source, xsd, manifest, error: null });
+    } catch (error) {
+      setFile({
+        file: source,
+        xsd,
+        manifest: null,
+        error: error instanceof Error ? error.message : 'Схема не разбирается.',
+      });
+    }
+  };
+
+  /** Разбор выбранного файла: каталог полей собирается из XSD. */
+  const readFile = async (next: File) => {
+    if (!next.name.toLowerCase().endsWith('.xsd')) {
+      setFile({
+        file: next,
+        xsd: '',
+        manifest: null,
+        error: 'Нужен файл XSD: из него собирается шаблон документа.',
+      });
+      return;
+    }
+
+    const xsd = await next.text();
+
+    applySchema(next, xsd, rootSection);
+  };
+
+  const pickFile = (next: File | null) => {
+    setFormError(null);
+    setFailure(null);
+
+    if (!next) {
+      setFile(null);
+      return;
+    }
+
+    // Версию удобно не набирать руками: 01.07 из имени схемы.
+    if (!form.code.trim()) {
       const match = next.name.match(/(\d{1,2}[.-]\d{1,2})/);
+
       if (match?.[1]) setField('code', match[1].replace('-', '.'));
     }
+
+    void readFile(next);
+  };
+
+  /** Смена раздела: каталог пересобирается по уже прочитанной схеме. */
+  const changeSection = (section: string) => {
+    setRootSection(section);
+
+    if (file?.xsd) applySchema(file.file, file.xsd, section);
   };
 
   const onDrop = (event: React.DragEvent<HTMLDivElement>) => {
@@ -81,31 +168,47 @@ export const AdminSchemasPage: React.FC = () => {
     if (dropped) pickFile(dropped);
   };
 
+  const manifest = file?.manifest ?? null;
+  const manifestProblems = useMemo(
+    () => (manifest ? validateManifest(manifest) : []),
+    [manifest]
+  );
+
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     setFormError(null);
     setFailure(null);
 
-    if (!form.code.trim()) return setFormError('Укажите номер версии, например 1.07');
-    if (!form.title.trim()) return setFormError('Укажите название редакции: оно видно в списке');
-    if (!form.effectiveFrom) return setFormError('Укажите дату начала действия');
-    if (!file) return setFormError('Выберите файл схемы');
-
-    if (!file.name.toLowerCase().endsWith('.zip')) {
-      return setFormError('Комплект загружается одним zip-архивом: XSD, XSL и manifest.json');
+    if (isCustomKind && !KIND_CODE_PATTERN.test(form.kindCode.trim())) {
+      return setFormError(
+        'Код вида документа: латиница, цифры и дефис, от 3 до 30 символов — например conclusion или expert-opinion.'
+      );
     }
 
+    if (isCustomKind && !form.kindTitle.trim()) {
+      return setFormError('Укажите название вида документа: оно видно в списке и при создании документа.');
+    }
+
+    if (!form.code.trim()) return setFormError('Укажите номер версии, например 1.08');
+    if (!form.title.trim()) return setFormError('Укажите название редакции: оно видно в списке');
+    if (!form.effectiveFrom) return setFormError('Укажите дату начала действия');
+    if (!file) return setFormError('Выберите файл схемы в формате XSD');
+    if (file.error) return setFormError(file.error);
+    if (manifestProblems.length > 0) return setFormError(manifestProblems[0]);
+
     const input: SchemaUploadInput = {
-      file,
-      code: form.code,
-      title: form.title,
+      file: file.file,
+      code: form.code.trim(),
+      title: form.title.trim(),
       effectiveFrom: form.effectiveFrom,
       publishedAt: form.publishedAt || undefined,
       registryCode: form.registryCode || undefined,
       isPublic: form.isPublic,
-      // Код версии уникален внутри вида: сервер без поля считает комплект
-      // пояснительной запиской, поэтому вид передаётся всегда.
-      kind: form.kind,
+      isDefault: form.isDefault,
+      kind: kindCode,
+      kindTitle: isCustomKind ? kindTitle : undefined,
+      // Раздел, в который сервер положит поля схемы.
+      rootSection,
     };
 
     setUploading(true);
@@ -124,8 +227,8 @@ export const AdminSchemasPage: React.FC = () => {
     return (
       <div className={styles.container}>
         <SuccessAlert
-          message={`Версия ${saved} (${DOCUMENT_KIND_LABELS[form.kind] ?? form.kind}) сохранена`}
-          hint="XSD компилируется при первом сохранении: если схема не собралась, в списке будет отметка «не собрана»."
+          message={`Версия ${saved} (${kindTitle}) сохранена`}
+          hint="Схема скомпилирована: вид появится в списке при создании документа. Документы создаются по этой версии и проверяются по её каталогу полей."
         />
         <div className={ui.buttonRow}>
           <Button variant="primary" onClick={() => navigate('/admin?tab=schemas')}>
@@ -146,6 +249,9 @@ export const AdminSchemasPage: React.FC = () => {
     );
   }
 
+  const fields = file?.manifest?.fields ?? [];
+  const preview = fields.slice(0, 8);
+
   return (
     <div className={styles.container}>
       <div className={styles.headerRow}>
@@ -160,10 +266,12 @@ export const AdminSchemasPage: React.FC = () => {
           message={failure.message}
           hint={
             failure.action === 'forbidden'
-              ? 'Загружать комплекты может администратор сервиса.'
+              ? 'Загружать схемы может администратор сервиса.'
               : failure.action === 'conflict'
-                ? 'Версия с таким номером уже есть: измените её или загрузите схему под новым номером.'
-                : undefined
+                ? 'Версия с таким номером уже есть у этого вида: измените номер или выберите другой вид документа.'
+                : failure.status === 422
+                  ? 'Сервер не собрал схему: проверьте, что файл — XSD нужной редакции и компилируется целиком.'
+                  : undefined
           }
         />
       )}
@@ -173,7 +281,7 @@ export const AdminSchemasPage: React.FC = () => {
           <Field
             label="Вид документа"
             required
-            hint="Схем много: версия принадлежит одному виду документа"
+            hint="Версия схемы принадлежит одному виду; код вида — латиницей"
           >
             {(id) => (
               <select
@@ -187,6 +295,7 @@ export const AdminSchemasPage: React.FC = () => {
                     {label}
                   </option>
                 ))}
+                <option value={CUSTOM_KIND}>Другой вид документа…</option>
               </select>
             )}
           </Field>
@@ -204,12 +313,44 @@ export const AdminSchemasPage: React.FC = () => {
           </Field>
         </div>
 
+        {isCustomKind && (
+          <div className={styles.grid2}>
+            <Field
+              label="Код вида"
+              required
+              hint="Латиница, цифры и дефис: conclusion, expert-opinion"
+            >
+              {(id) => (
+                <input
+                  id={id}
+                  className={styles.input}
+                  placeholder="expert-opinion"
+                  value={form.kindCode}
+                  onChange={(event) => setField('kindCode', event.target.value.toLowerCase())}
+                />
+              )}
+            </Field>
+
+            <Field label="Название вида" required hint="Как вид называется в интерфейсе">
+              {(id) => (
+                <input
+                  id={id}
+                  className={styles.input}
+                  placeholder="Заключение экспертизы"
+                  value={form.kindTitle}
+                  onChange={(event) => setField('kindTitle', event.target.value)}
+                />
+              )}
+            </Field>
+          </div>
+        )}
+
         <Field label="Название редакции" required hint="Подпись в списке версий и в форме создания">
           {(id) => (
             <input
               id={id}
               className={styles.input}
-              placeholder="Пояснительная записка, редакция 1.08"
+              placeholder={`${kindTitle}, редакция ${form.code || '1.08'}`}
               value={form.title}
               onChange={(event) => setField('title', event.target.value)}
             />
@@ -229,7 +370,7 @@ export const AdminSchemasPage: React.FC = () => {
             )}
           </Field>
 
-          <Field label="Код в реестре Минстроя" hint="Необязательно: П9.5 для ПЗ">
+          <Field label="Код в реестре Минстроя" hint="Необязательно: например П9.5">
             {(id) => (
               <input
                 id={id}
@@ -240,26 +381,6 @@ export const AdminSchemasPage: React.FC = () => {
               />
             )}
           </Field>
-        </div>
-
-        <div className={styles.availabilityRow}>
-          <span className={styles.availabilityLabel}>Доступность:</span>
-          <div className={styles.segmented} role="group" aria-label="Доступность версии">
-            <button
-              type="button"
-              className={!form.isPublic ? styles.segmentActive : styles.segment}
-              onClick={() => setField('isPublic', false)}
-            >
-              Приватно
-            </button>
-            <button
-              type="button"
-              className={form.isPublic ? styles.segmentActive : styles.segment}
-              onClick={() => setField('isPublic', true)}
-            >
-              Для всех пользователей
-            </button>
-          </div>
         </div>
 
         <div
@@ -288,8 +409,8 @@ export const AdminSchemasPage: React.FC = () => {
         >
           <p className={styles.dropzoneText}>
             {file
-              ? `${file.name} · ${formatBytes(file.size)}`
-              : 'Выберите XSD-файлы на компьютере или перетащите в это окно'}
+              ? `${file.file.name} · ${formatBytes(file.file.size)}`
+              : 'Выберите XSD-файл на компьютере или перетащите в это окно — шаблон соберём из него'}
           </p>
           <span className={styles.dropzoneButton}>
             {file ? 'Выбрать другой файл' : 'Выбрать файл'}
@@ -297,16 +418,100 @@ export const AdminSchemasPage: React.FC = () => {
           <input
             ref={fileInputRef}
             type="file"
-            accept=".zip,application/zip"
+            accept=".xsd,application/xml,text/xml"
             className={ui.visuallyHidden}
             onChange={(event) => pickFile(event.target.files?.[0] ?? null)}
           />
         </div>
 
-        <InfoAlert
-          message="Внутри архива"
-          hint="XSD, XSL и manifest.json. Обход путей, ссылки наружу и внешние сущности отклоняются при разборе: DtdProcessing = Prohibit."
-        />
+        {file?.error && <ErrorAlert message={file.error} />}
+
+        {/* Каталог полей собирается из XSD: администратор видит, что попадёт в форму. */}
+        {file?.xsd && (
+          <div className={styles.catalogBlock}>
+            <div className={styles.catalogHeader}>
+              <span className={styles.catalogTitle}>
+                Каталог полей: {fields.length}
+                {fields.length > 0 ? ` · раздел «${rootSection}»` : ''}
+              </span>
+
+              <label className={styles.catalogSection}>
+                <span>Раздел формы</span>
+                <select
+                  className={styles.catalogSelect}
+                  value={rootSection}
+                  onChange={(event) => changeSection(event.target.value)}
+                >
+                  {SECTION_CHOICES.map((section) => (
+                    <option key={section.code} value={section.code}>
+                      {section.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            {preview.length > 0 && (
+              <ul className={styles.catalogList}>
+                {preview.map((field) => (
+                  <li key={field.fieldId} className={styles.catalogItem}>
+                    <span className={styles.catalogLabel}>
+                      {field.label}
+                      {field.required && <span className={styles.catalogRequired}>*</span>}
+                    </span>
+                    <code className={styles.catalogPath}>{field.xmlPath}</code>
+                  </li>
+                ))}
+                {fields.length > preview.length && (
+                  <li className={styles.catalogMore}>и ещё {fields.length - preview.length} полей</li>
+                )}
+              </ul>
+            )}
+
+            {file.manifest && file.manifest.notes.length > 0 && (
+              <ul className={styles.catalogNotes}>
+                {file.manifest.notes.slice(0, 4).map((note) => (
+                  <li key={note}>{note}</li>
+                ))}
+              </ul>
+            )}
+
+            <InfoAlert
+              message="Откуда берётся каталог"
+              hint="Поля выведены из структуры XSD: путь в XML, обязательность и тип. Из них сервер собирает шаблон документа и проверку. Раздел выбран выше; подписи полей берутся из xs:documentation, а уточнить их можно новой редакцией схемы."
+            />
+          </div>
+        )}
+
+        <div className={styles.availabilityRow}>
+          <span className={styles.availabilityLabel}>Доступность:</span>
+          <div className={styles.segmented} role="group" aria-label="Доступность версии">
+            <button
+              type="button"
+              className={!form.isPublic ? styles.segmentActive : styles.segment}
+              onClick={() => setField('isPublic', false)}
+            >
+              Приватно
+            </button>
+            <button
+              type="button"
+              className={form.isPublic ? styles.segmentActive : styles.segment}
+              onClick={() => setField('isPublic', true)}
+            >
+              Для всех пользователей
+            </button>
+          </div>
+        </div>
+
+        {/* Версия по умолчанию — одна на вид документа: её подставляет форма создания. */}
+        <label className={styles.defaultRow}>
+          <input
+            type="checkbox"
+            checked={form.isDefault}
+            onChange={(event) => setField('isDefault', event.target.checked)}
+          />
+          <span>Сделать версией по умолчанию для этого вида документа</span>
+        </label>
 
         {formError && <ErrorAlert message={formError} />}
 
@@ -319,7 +524,7 @@ export const AdminSchemasPage: React.FC = () => {
             Отмена
           </Button>
           <Button variant="primary" type="submit" disabled={uploading}>
-            {uploading ? 'Загружаем…' : 'Сохранить'}
+            {uploading ? 'Загружаем…' : 'Сохранить схему'}
           </Button>
         </div>
       </form>

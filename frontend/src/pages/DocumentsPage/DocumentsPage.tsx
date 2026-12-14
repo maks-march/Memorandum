@@ -5,6 +5,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   archiveDocument,
   deleteDocument,
+  DEFAULT_DOCUMENT_KIND,
   documentKindLabel,
   schemaKindOf,
   getDocuments,
@@ -38,14 +39,18 @@ type LocationState = {
 } | null;
 
 /**
- * Экран списка пояснительных записок:
+ * Экран списка документов (записки, заключения, задания):
  * - без projectId — «Все документы» (/documents);
  * - с projectId — «Документы проекта» (/projects/:projectId/documents)
- *   с хлебными крошками и кнопками «Импорт XML» / «Создать записку».
+ *   с хлебными крошками и кнопками «Импорт XML» / «Создать документ».
  *
- * Фильтры, сортировка и страница считаются на сервере: клиент только
- * отправляет коды домена и рисует ответ.
+ * Поиск, статус, автор, сортировка и страница считаются на сервере. Вид документа
+ * сервер не фильтрует (только точный код версии), поэтому выбор вида сужает уже
+ * полученную страницу — она запрашивается с увеличенным размером.
  */
+/** Сколько строк запрашивать, когда вид документа отбирается уже на клиенте. */
+const KIND_FILTER_PAGE_SIZE = 100;
+
 export const DocumentsPage: React.FC = () => {
   const { projectId: projectIdParam } = useParams<{ projectId?: string }>();
   const location = useLocation();
@@ -61,11 +66,18 @@ export const DocumentsPage: React.FC = () => {
   );
 
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
+  // Сервер отдаёт страницу: «всего» и номер нужны, иначе список обрывается молча.
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const pageSize = 20;
   const [loading, setLoading] = useState(true);
   // Схем много: фильтр хранит и версию, и вид документа.
   const [schemaOptions, setSchemaOptions] = useState<
     { code: string; kind: string; title: string }[]
   >([]);
+  // Виды документа, под которые загружены схемы: из них строится меню «Создать».
+  const [availableKinds, setAvailableKinds] = useState<string[]>([]);
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [actionError, setActionError] = useState<Failure | null>(null);
   const [busyDocId, setBusyDocId] = useState<number | null>(null);
   const [pendingDelete, setPendingDelete] = useState<DocumentItem | null>(null);
@@ -89,13 +101,21 @@ export const DocumentsPage: React.FC = () => {
   // Загрузка списка: поиск с задержкой, чтобы не бить по серверу на каждую букву.
   const loadDocuments = useCallback(
     async (signal?: { cancelled: boolean }) => {
+      // Отбор по виду сервер не умеет: он идёт по пришедшей странице.
+      const filtersByKind = schemaFilter.startsWith('kind:') || schemaFilter.startsWith('schema:');
+
       const result = await getDocuments({
         projectId: isProjectView ? numericProjectId : undefined,
         q: searchQuery,
         status: statusFilter === 'all' ? undefined : statusFilter,
-        schemaCode: schemaFilter === 'all' ? undefined : schemaFilter,
+        // Сервер умеет фильтровать только по коду версии; вид отбираем на клиенте.
+        schemaCode:
+          schemaFilter.startsWith('schema:') ? (schemaFilter.split(':')[2] ?? undefined) : undefined,
         authorId: authorFilter === 'all' ? undefined : Number(authorFilter),
         sort: sortBy,
+        page: filtersByKind ? 1 : page,
+        // При отборе по виду страница сервера иначе обрезала бы выборку.
+        pageSize: filtersByKind ? KIND_FILTER_PAGE_SIZE : pageSize,
       });
 
       if (signal?.cancelled) return;
@@ -105,7 +125,20 @@ export const DocumentsPage: React.FC = () => {
         fail(result);
       } else {
         clear();
-        setDocuments(result.data.items);
+
+        const filterKind = schemaFilter.startsWith('kind:')
+          ? schemaFilter.slice('kind:'.length)
+          : schemaFilter.startsWith('schema:')
+            ? schemaFilter.split(':')[1]
+            : null;
+
+        const items = filterKind
+          ? result.data.items.filter((doc) => (doc.kind ?? DEFAULT_DOCUMENT_KIND) === filterKind)
+          : result.data.items;
+
+        setDocuments(items);
+        // При отборе по виду «всего» считаем по отобранным строкам.
+        setTotal(filtersByKind ? items.length : result.data.total);
       }
 
       setLoading(false);
@@ -118,10 +151,16 @@ export const DocumentsPage: React.FC = () => {
       schemaFilter,
       authorFilter,
       sortBy,
+      page,
       fail,
       clear,
     ]
   );
+
+  // Фильтры и поиск меняют выборку: возвращаемся на первую страницу.
+  useEffect(() => {
+    setPage(1);
+  }, [searchQuery, statusFilter, schemaFilter, authorFilter, isProjectView, numericProjectId]);
 
   useEffect(() => {
     const signal = { cancelled: false };
@@ -169,12 +208,36 @@ export const DocumentsPage: React.FC = () => {
             title: schema.title,
           }))
         );
+        setAvailableKinds(
+          Array.from(new Set(result.data.map((schema) => schemaKindOf(schema))))
+        );
       }
     });
     return () => {
       isMounted = false;
     };
   }, []);
+
+  // Закрытие меню «Создать документ» по клику вне меню и по Escape.
+  useEffect(() => {
+    if (!createMenuOpen) return;
+
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setCreateMenuOpen(false);
+    };
+
+    const handleAnyClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target?.closest('[data-create-menu]')) setCreateMenuOpen(false);
+    };
+
+    document.addEventListener('keydown', handleEscape);
+    document.addEventListener('mousedown', handleAnyClick);
+    return () => {
+      document.removeEventListener('keydown', handleEscape);
+      document.removeEventListener('mousedown', handleAnyClick);
+    };
+  }, [createMenuOpen]);
 
   // Закрытие меню строки по клику вне меню и по Escape.
   useEffect(() => {
@@ -244,6 +307,16 @@ export const DocumentsPage: React.FC = () => {
 
   const sortOptions = useMemo(() => SORT_OPTIONS, []);
 
+  // Виды для фильтра: из активных схем, иначе — из уже пришедших документов.
+  const availableKindsForFilter = useMemo(() => {
+    const fromSchemas = Array.from(new Set(schemaOptions.map((option) => option.kind)));
+    if (fromSchemas.length > 0) return fromSchemas;
+
+    return Array.from(
+      new Set(documents.map((doc) => doc.kind).filter((kind): kind is string => Boolean(kind)))
+    );
+  }, [schemaOptions, documents]);
+
   return (
     <div className={styles.container}>
       {isProjectView && (
@@ -274,13 +347,43 @@ export const DocumentsPage: React.FC = () => {
             >
               Импорт XML
             </Link>
-            <Link
-              to={`/projects/${numericProjectId}/documents/new`}
-              state={{ projectName: projectTitle }}
-              className={styles.primaryPillButton}
-            >
-              Создать записку
-            </Link>
+            <div className={styles.createWrap} data-create-menu>
+              <button
+                type="button"
+                className={styles.primaryPillButton}
+                aria-haspopup="menu"
+                aria-expanded={createMenuOpen}
+                onClick={() => setCreateMenuOpen((prev) => !prev)}
+              >
+                Создать документ
+              </button>
+
+              {createMenuOpen && (
+                <div className={styles.createMenu} role="menu">
+                  {(availableKinds.length > 0 ? availableKinds : [DEFAULT_DOCUMENT_KIND]).map(
+                    (kind) => (
+                      <Link
+                        key={kind}
+                        to={`/projects/${numericProjectId}/documents/new?kind=${encodeURIComponent(kind)}`}
+                        state={{ projectName: projectTitle, kind }}
+                        role="menuitem"
+                        className={styles.createMenuItem}
+                        onClick={() => setCreateMenuOpen(false)}
+                      >
+                        {documentKindLabel(kind)}
+                      </Link>
+                    )
+                  )}
+
+                  {availableKinds.length <= 1 && (
+                    <p className={styles.createMenuHint}>
+                      Другие виды появятся, когда администратор сервиса загрузит для них комплект
+                      схемы.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -348,14 +451,23 @@ export const DocumentsPage: React.FC = () => {
           className={styles.select}
           value={schemaFilter}
           onChange={(e) => setSchemaFilter(e.target.value)}
-          aria-label="Схема XML"
+          aria-label="Вид документа и схема"
         >
-          <option value="all">Схема XML</option>
-          {schemaOptions.map((option) => (
-            <option key={`${option.kind}-${option.code}`} value={option.code}>
-              {/* Версия и вид рядом: «01.07» у разных документов — разные комплекты */}
-              {option.code} · {documentKindLabel(option.kind)}
-            </option>
+          <option value="all">Вид документа</option>
+          {/* Вид — отдельной строкой, его версии — вложенными: сервер фильтрует
+              только по коду схемы и не знает вида, поэтому отбор идёт на клиенте. */}
+          {availableKindsForFilter.map((kind) => (
+            <optgroup key={kind} label={documentKindLabel(kind)}>
+              <option value={`kind:${kind}`}>Все версии · {documentKindLabel(kind)}</option>
+              {schemaOptions
+                .filter((option) => option.kind === kind)
+                .map((option) => (
+                  <option key={`${option.kind}-${option.code}`} value={`schema:${option.kind}:${option.code}`}>
+                    {option.code}
+                    {option.title ? ` — ${option.title}` : ''}
+                  </option>
+                ))}
+            </optgroup>
           ))}
         </select>
       </search>
@@ -407,8 +519,8 @@ export const DocumentsPage: React.FC = () => {
             authorFilter !== 'all'
               ? 'Под выбранные фильтры ничего не подходит — измените условия поиска.'
               : isProjectView
-                ? 'Создайте записку или импортируйте XML в проект.'
-                : 'Документы появятся, когда вы создадите первую пояснительную записку.'
+                ? 'Создайте документ или импортируйте XML в проект.'
+                : 'Документы появятся, когда вы создадите первый документ проекта.'
           }
         />
       ) : (
@@ -474,6 +586,10 @@ export const DocumentsPage: React.FC = () => {
                       >
                         {doc.title}
                       </Link>
+                      {/* Вид документа: в одной таблице лежат записки, заключения и задания. */}
+                      <span className={styles.kindTag}>
+                        {doc.kindTitle ?? documentKindLabel(doc.kind ?? DEFAULT_DOCUMENT_KIND)}
+                      </span>
                     </td>
 
                     {!isProjectView && (
@@ -590,6 +706,32 @@ export const DocumentsPage: React.FC = () => {
               })}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {!loading && documents.length > 0 && Math.ceil(total / pageSize) > 1 && (
+        <div className={styles.pager}>
+          <button
+            type="button"
+            className={styles.pagerButton}
+            disabled={page <= 1}
+            onClick={() => setPage((prev) => Math.max(1, prev - 1))}
+          >
+            Назад
+          </button>
+          <span className={styles.pagerInfo}>
+            {schemaFilter.startsWith('kind:') || schemaFilter.startsWith('schema:')
+              ? `Найдено документов: ${total}`
+              : `Страница ${page} из ${Math.max(1, Math.ceil(total / pageSize))} · всего ${total}`}
+          </span>
+          <button
+            type="button"
+            className={styles.pagerButton}
+            disabled={page >= Math.ceil(total / pageSize)}
+            onClick={() => setPage((prev) => Math.min(Math.ceil(total / pageSize), prev + 1))}
+          >
+            Вперёд
+          </button>
         </div>
       )}
 

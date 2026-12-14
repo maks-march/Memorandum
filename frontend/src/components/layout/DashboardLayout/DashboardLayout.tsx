@@ -35,7 +35,7 @@ export const DashboardLayout: React.FC = () => {
   const isDocumentsRoute =
     pathname.startsWith('/documents') || /^\/projects\/[^/]+\/documents/.test(pathname);
   const isProjectsRoute = pathname.startsWith('/projects') && !isDocumentsRoute;
-  // «Администрирование» остаётся активным и в подразделах /admin/schemas, /admin/users.
+  // «Администрирование» остаётся активным и в подразделе /admin/schemas.
   const isAdminRoute = pathname.startsWith('/admin');
 
   useEffect(() => {
