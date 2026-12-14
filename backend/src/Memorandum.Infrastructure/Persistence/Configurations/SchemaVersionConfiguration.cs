@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using Memorandum.Domain.Documents;
 using Memorandum.Domain.Schemas;
 
 namespace Memorandum.Infrastructure.Persistence.Configurations;
@@ -11,14 +12,25 @@ public sealed class SchemaVersionConfiguration : IEntityTypeConfiguration<Schema
         builder.ToTable("schema_versions");
         AuditColumns.Configure(builder);
 
-        // Код версии — идентификатор в API («01.07»), поэтому он и уникальный ключ.
+        // Вид документа — часть идентификатора версии: код «01.07» бывает у ПЗ и у заключения.
+        builder.Property(version => version.Kind)
+            .HasColumnName("kind")
+            .HasMaxLength(DocumentKinds.CodeMaxLength)
+            .IsRequired();
+
+        // Название вида задаёт администратор при загрузке: у встроенных видов
+        // оно берётся из домена, поэтому колонка необязательна.
+        builder.Property(version => version.KindTitle)
+            .HasColumnName("kind_title")
+            .HasMaxLength(DocumentKinds.TitleMaxLength);
+
         builder.Property(version => version.Code)
             .HasColumnName("code")
             .HasMaxLength(SchemaVersion.CodeMaxLength)
             .IsRequired();
 
-        builder.HasIndex(version => version.Code)
-            .HasDatabaseName("ux_schema_versions_code")
+        builder.HasIndex(version => new { version.Kind, version.Code })
+            .HasDatabaseName("ux_schema_versions_kind_code")
             .IsUnique();
 
         builder.Property(version => version.Title)
@@ -45,6 +57,10 @@ public sealed class SchemaVersionConfiguration : IEntityTypeConfiguration<Schema
             .HasColumnName("sha256")
             .HasMaxLength(SchemaVersion.Sha256Length);
 
+        builder.Property(version => version.ManifestSha256)
+            .HasColumnName("manifest_sha256")
+            .HasMaxLength(SchemaVersion.Sha256Length);
+
         builder.Property(version => version.EntryPoint)
             .HasColumnName("entry_point")
             .HasMaxLength(SchemaVersion.EntryPointMaxLength);
@@ -60,13 +76,48 @@ public sealed class SchemaVersionConfiguration : IEntityTypeConfiguration<Schema
         builder.Property(version => version.CompiledAt)
             .HasColumnName("compiled_at");
 
+        // Реестр П9.5 и срок действия: служебные сведения публикации, могут быть пустыми.
+        builder.Property(version => version.RegistryCode)
+            .HasColumnName("registry_code")
+            .HasMaxLength(SchemaVersion.CodeMaxLength);
+
+        builder.Property(version => version.EffectiveTo)
+            .HasColumnName("effective_to");
+
+        builder.Property(version => version.IsPublic)
+            .HasColumnName("is_public")
+            .HasDefaultValue(true)
+            .IsRequired();
+
+        builder.Property(version => version.ManifestVersion)
+            .HasColumnName("manifest_version")
+            .HasDefaultValue(0)
+            .IsRequired();
+
         builder.Ignore(version => version.IsRunnable);
 
-        // Версия по умолчанию одна: частичный уникальный индекс не даёт завести вторую.
-        builder.HasIndex(version => version.IsDefault)
-            .HasDatabaseName("ux_schema_versions_is_default")
+        // Версия по умолчанию — одна на вид документа: у заключения своя.
+        builder.HasIndex(version => new { version.Kind, version.IsDefault })
+            .HasDatabaseName("ux_schema_versions_kind_default")
             .IsUnique()
             .HasFilter("is_default");
+
+        // Разделы формы из манифеста: у второго вида документа свои, у ПЗ таблица пуста.
+        builder.OwnsMany(version => version.Sections, sections =>
+        {
+            sections.ToTable("schema_sections");
+            sections.WithOwner().HasForeignKey("schema_version_id");
+            sections.Property(section => section.Code)
+                .HasColumnName("code")
+                .HasMaxLength(SchemaSection.CodeMaxLength)
+                .IsRequired();
+            sections.Property(section => section.Title)
+                .HasColumnName("title")
+                .HasMaxLength(SchemaSection.TitleMaxLength)
+                .IsRequired();
+            sections.Property(section => section.Order).HasColumnName("sort_order").IsRequired();
+            sections.HasKey("schema_version_id", nameof(SchemaSection.Code));
+        });
 
         // Файлы комплекта — значение-объекты версии: своя таблица, но без отдельного ключа.
         builder.OwnsMany(version => version.Files, files =>
@@ -135,6 +186,12 @@ public sealed class SchemaVersionConfiguration : IEntityTypeConfiguration<Schema
                 .HasColumnName("xml_path")
                 .HasMaxLength(SchemaField.XmlPathMaxLength);
             fields.Property(field => field.SortOrder).HasColumnName("sort_order").IsRequired();
+            fields.Property(field => field.Rules)
+                .HasColumnName("rules")
+                .HasMaxLength(SchemaField.RulesMaxLength);
+            fields.Property(field => field.Min).HasColumnName("min_value");
+            fields.Property(field => field.Max).HasColumnName("max_value");
+            fields.Property(field => field.MaxLength).HasColumnName("max_length");
             fields.HasKey("schema_version_id", nameof(SchemaField.FieldId));
         });
     }

@@ -44,10 +44,28 @@ public sealed class DictionaryConfiguration : IEntityTypeConfiguration<Dictionar
             .HasColumnName("sort_order")
             .IsRequired();
 
+        // Значения XSD-справочников: код справочника отличает их от общих видов.
+        builder.Property(item => item.ReferenceCode)
+            .HasColumnName("reference_code")
+            .HasMaxLength(Dictionary.ReferenceCodeMaxLength);
+
+        // Один и тот же код значения живёт в каждой редакции схемы: уникальность
+        // считается вместе с версией, иначе 01.07 не смогла бы завести свой список.
+        builder.HasIndex(item => new { item.ReferenceCode, item.Version, item.Code })
+            .HasDatabaseName("ux_dictionaries_reference_code_version_code")
+            .IsUnique()
+            .HasFilter("reference_code IS NOT NULL");
+
+        builder.HasIndex(item => item.ReferenceCode)
+            .HasDatabaseName("ix_dictionaries_reference_code");
+
         // Код уникален внутри вида справочника: поиск идёт по паре.
+        // Значения справочников схемы живут по другому ключу (версия + справочник),
+        // поэтому у них этот индекс не действует.
         builder.HasIndex(item => new { item.Kind, item.Code })
             .HasDatabaseName("ux_dictionaries_kind_code")
-            .IsUnique();
+            .IsUnique()
+            .HasFilter("reference_code IS NULL");
 
         // Выборка элементов справочника: вид, активность, порядок.
         builder.HasIndex(item => new { item.Kind, item.IsActive, item.SortOrder })

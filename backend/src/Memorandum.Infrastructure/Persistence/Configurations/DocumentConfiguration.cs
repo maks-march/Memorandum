@@ -30,6 +30,12 @@ public sealed class DocumentConfiguration : IEntityTypeConfiguration<Document>
             .HasColumnName("schema_version_id")
             .IsRequired();
 
+        // Вид документа — код в открытом перечне: подпись хранится у версии схемы.
+        builder.Property(document => document.Kind)
+            .HasColumnName("kind")
+            .HasMaxLength(DocumentKinds.CodeMaxLength)
+            .IsRequired();
+
         builder.Property(document => document.Status)
             .HasColumnName("status")
             .HasMaxLength(16)
@@ -46,6 +52,15 @@ public sealed class DocumentConfiguration : IEntityTypeConfiguration<Document>
 
         builder.Property(document => document.DeletedAt)
             .HasColumnName("deleted_at");
+
+        // Номер правки содержимого: растёт при каждом изменении, по нему видно,
+        // относится ли результат проверки к текущим данным.
+        builder.Property(document => document.DataVersion)
+            .HasColumnName("data_version")
+            .IsRequired();
+
+        builder.Property(document => document.VerifiedDataVersion)
+            .HasColumnName("verified_data_version");
 
         // Статус до архивации: восстановление возвращает именно его.
         builder.Property(document => document.StatusBeforeArchiving)
@@ -153,6 +168,10 @@ public sealed class DocumentConfiguration : IEntityTypeConfiguration<Document>
         // Список документов проекта и организации — самые частые запросы.
         builder.HasIndex(document => new { document.ProjectId, document.Status })
             .HasDatabaseName("ix_documents_project_id_status");
+
+        // Фильтр списка по виду документа: без него каждая строка тянет версию схемы.
+        builder.HasIndex(document => new { document.Kind, document.Status })
+            .HasDatabaseName("ix_documents_kind_status");
 
         builder.HasIndex(document => new { document.OrganizationId, document.DeletedAt })
             .HasDatabaseName("ix_documents_organization_id_deleted_at");

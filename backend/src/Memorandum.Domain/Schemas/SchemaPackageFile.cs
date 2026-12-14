@@ -18,6 +18,23 @@ public sealed class SchemaPackageFile : AuditableEntity
     {
     }
 
+    /// <summary>Файл комплекта версии: владелец задаётся при создании, ключ не меняется.</summary>
+    public SchemaPackageFile(
+        SchemaVersion version,
+        SchemaFileKind kind,
+        string? path,
+        string? contentType,
+        byte[] content,
+        DateTime utcNow,
+        string? createdBy = null)
+        : this(kind, path, contentType, content, utcNow, createdBy)
+    {
+        ArgumentNullException.ThrowIfNull(version);
+
+        SchemaVersion = version;
+        SchemaVersionId = version.Id;
+    }
+
     public SchemaPackageFile(
         SchemaFileKind kind,
         string? path,

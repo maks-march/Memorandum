@@ -1,15 +1,23 @@
 using Memorandum.Application.Abstractions;
 using Memorandum.Application.Common;
+using Memorandum.Application.Documents.Xml;
 using Memorandum.Domain.Common;
+using Memorandum.Domain.Documents;
+using Memorandum.Domain.Interfaces;
+using Memorandum.Domain.Schemas;
 
 namespace Memorandum.Application.Schemas;
 
 public sealed class SchemaVersionService(
     ISchemaVersionRepository schemas,
     IOrganizationRepository organizations,
-    ICurrentUser currentUser) : ISchemaVersionService
+    IUserRepository users,
+    IUnitOfWork unitOfWork,
+    ICurrentUser currentUser,
+    TimeProvider timeProvider) : ISchemaVersionService
 {
     public async Task<Result<IReadOnlyList<SchemaVersionDto>>> GetActiveAsync(
+        string? kind = null,
         CancellationToken cancellationToken = default)
     {
         if (currentUser.Id is not { } userId)
@@ -24,7 +32,19 @@ public sealed class SchemaVersionService(
             return Result<IReadOnlyList<SchemaVersionDto>>.Failure(
                 Error.Business(ErrorCodes.Forbidden, "Пользователь не состоит в организации."));
 
-        var versions = await schemas.GetActiveAsync(cancellationToken);
+        // Вид неверной формы — ошибка ввода, а не пустой список.
+        string? filter;
+
+        try
+        {
+            filter = string.IsNullOrWhiteSpace(kind) ? null : DocumentKinds.ParseOrThrow(kind);
+        }
+        catch (DomainException exception)
+        {
+            return Result<IReadOnlyList<SchemaVersionDto>>.Failure(Error.FromDomainException(exception));
+        }
+
+        var versions = await schemas.GetActiveAsync(filter, cancellationToken);
 
         // Версия по умолчанию — первая в списке: интерфейс подписывает её «актуальная».
         var items = versions
@@ -34,14 +54,99 @@ public sealed class SchemaVersionService(
                 version.Code,
                 version.Title,
                 version.EffectiveFrom,
-                version.IsDefault))
+                version.IsDefault,
+                version.Kind,
+                version.TitleOfKind,
+                version.EffectiveTo))
             .ToArray();
 
         return Result<IReadOnlyList<SchemaVersionDto>>.Success(items);
     }
 
+    /// <summary>Сведения версии правит сервисный администратор: версия общая для организаций.</summary>
+    public async Task<Result<SchemaVersionDetailsDto>> UpdateAsync(
+        string code,
+        UpdateSchemaVersionRequest request,
+        string? kind = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (currentUser.Id is not { } userId)
+            return Result<SchemaVersionDetailsDto>.Failure(
+                Error.Business(ErrorCodes.InvalidCredentials, "Требуется вход."));
+
+        var user = await users.GetTrackedAsync(userId, cancellationToken);
+
+        if (user is null)
+            return Result<SchemaVersionDetailsDto>.Failure(Error.NotFound("Пользователь", userId));
+
+        if (!user.IsActive)
+            return Result<SchemaVersionDetailsDto>.Failure(
+                Error.Business(ErrorCodes.UserInactive, "Учётная запись заблокирована."));
+
+        if (!user.IsServiceAdmin)
+            return Result<SchemaVersionDetailsDto>.Failure(
+                Error.Forbidden("Правка версий схем доступна администратору сервиса."));
+
+        var found = await ResolveAsync(code, kind, withPackage: true, cancellationToken);
+
+        if (found.IsFailure)
+            return Result<SchemaVersionDetailsDto>.Failure(found.Error);
+
+        var version = found.Value!;
+
+        if (version is null)
+            return Result<SchemaVersionDetailsDto>.Failure(Error.NotFound("Версия схемы", code));
+
+        try
+        {
+            // Незаданное поле остаётся прежним: PATCH, а не замена сведений целиком.
+            version.Describe(
+                request.RegistryCode is { } registryCode ? registryCode.Trim() : version.RegistryCode,
+                request.EffectiveTo ?? version.EffectiveTo,
+                request.IsPublic ?? version.IsPublic,
+                timeProvider.GetUtcNow().UtcDateTime,
+                currentUser.Name);
+        }
+        catch (DomainException exception)
+        {
+            return Result<SchemaVersionDetailsDto>.Failure(Error.FromDomainException(exception));
+        }
+
+        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+
+        return saved.IsFailure
+            ? Result<SchemaVersionDetailsDto>.Failure(saved.Error)
+            : Result<SchemaVersionDetailsDto>.Success(ToDetails(version));
+    }
+
+    /// <summary>Сведения версии с файлами комплекта: ответ админки после правки.</summary>
+    internal static SchemaVersionDetailsDto ToDetails(SchemaVersion version) =>
+        new(
+            version.Code,
+            version.Title,
+            version.Kind,
+            version.TitleOfKind,
+            version.EffectiveFrom,
+            version.PublishedAt,
+            version.IsActive,
+            version.IsDefault,
+            version.Sha256,
+            version.EntryPoint,
+            version.TargetNamespace,
+            version.CompileMessage,
+            version.CompiledAt,
+            version.PackageFiles
+                .OrderBy(file => file.Path, StringComparer.Ordinal)
+                .Select(file => new SchemaPackageFileDto(file.Kind.ToString(), file.Path, file.SizeBytes, file.Sha256))
+                .ToArray(),
+            version.Fields.Count,
+            version.RegistryCode,
+            version.EffectiveTo,
+            version.IsPublic);
+
     public async Task<Result<IReadOnlyList<SchemaFieldDto>>> GetFieldsAsync(
         string code,
+        string? kind = null,
         CancellationToken cancellationToken = default)
     {
         // Каталог не секрет, но и анонимно не отдаётся: список версий тоже виден
@@ -50,12 +155,191 @@ public sealed class SchemaVersionService(
             return Result<IReadOnlyList<SchemaFieldDto>>.Failure(
                 Error.Business(ErrorCodes.InvalidCredentials, "Требуется вход."));
 
-        var schema = await schemas.GetByCodeAsync(code, cancellationToken);
+        var found = await ResolveAsync(code, kind, withPackage: false, cancellationToken);
 
-        if (schema is null)
-            return Result<IReadOnlyList<SchemaFieldDto>>.Failure(Error.NotFound("Версия схемы", code));
+        if (found.IsFailure)
+            return Result<IReadOnlyList<SchemaFieldDto>>.Failure(found.Error);
 
-        var fields = schema.Fields
+        var schema = found.Value!;
+
+        return Result<IReadOnlyList<SchemaFieldDto>>.Success(Map(schema));
+    }
+
+    public async Task<Result<IReadOnlyList<SchemaSectionDto>>> GetSectionsAsync(
+        string code,
+        string? kind = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (currentUser.Id is null)
+            return Result<IReadOnlyList<SchemaSectionDto>>.Failure(
+                Error.Business(ErrorCodes.InvalidCredentials, "Требуется вход."));
+
+        var found = await ResolveAsync(code, kind, withPackage: false, cancellationToken);
+
+        if (found.IsFailure)
+            return Result<IReadOnlyList<SchemaSectionDto>>.Failure(found.Error);
+
+        return Result<IReadOnlyList<SchemaSectionDto>>.Success(
+            Sections(found.Value!, []).Select(section => new SchemaSectionDto(
+                section.Code,
+                section.Title,
+                section.Order)).ToArray());
+    }
+
+    public async Task<Result<FormManifestDto>> GetFormManifestAsync(
+        string code,
+        string? kind = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (currentUser.Id is null)
+            return Result<FormManifestDto>.Failure(
+                Error.Business(ErrorCodes.InvalidCredentials, "Требуется вход."));
+
+        var found = await ResolveAsync(code, kind, withPackage: false, cancellationToken);
+
+        if (found.IsFailure)
+            return Result<FormManifestDto>.Failure(found.Error);
+
+        var schema = found.Value!;
+
+        var fields = Map(schema);
+        var sections = Sections(schema, fields);
+
+        // ETag манифеста — хеш manifest.json; без манифеста остаётся хеш комплекта.
+        return Result<FormManifestDto>.Success(
+            new FormManifestDto(
+                schema.Code,
+                schema.Title,
+                schema.Sha256,
+                schema.ManifestSha256 ?? schema.Sha256,
+                sections,
+                fields));
+    }
+
+    /// <summary>
+    /// Виды документа с активными версиями: форма создания документа предлагает их
+    /// администратору и вместе с ними — название вида для подписи.
+    /// </summary>
+    public async Task<Result<IReadOnlyList<DocumentKindDto>>> GetKindsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        if (currentUser.Id is null)
+            return Result<IReadOnlyList<DocumentKindDto>>.Failure(
+                Error.Business(ErrorCodes.InvalidCredentials, "Требуется вход."));
+
+        var kinds = await schemas.GetKindsAsync(cancellationToken);
+
+        return Result<IReadOnlyList<DocumentKindDto>>.Success(
+            kinds.Select(item => new DocumentKindDto(item.Code, item.Title)).ToArray());
+    }
+
+    /// <summary>Поля каталога в порядке вывода: раздел, затем порядок в разделе.</summary>
+    /// <summary>
+    /// Разделы формы: из манифеста комплекта, а без них — десять разделов ПЗ домена.
+    /// </summary>
+    /// <remarks>
+    /// Пустые разделы тоже приходят: форма показывает и незаполненные. Подписи у комплекта
+    /// без разделов берутся из <see cref="FormSectionTitles"/> — это единственный их источник
+    /// до появления второго вида документа.
+    /// </remarks>
+    private static IReadOnlyList<FormManifestSectionDto> Sections(
+        SchemaVersion schema,
+        IReadOnlyList<SchemaFieldDto> fields)
+    {
+        if (schema.Sections.Count > 0)
+            return schema.Sections
+                .OrderBy(section => section.Order)
+                .ThenBy(section => section.Code, StringComparer.Ordinal)
+                .Select((section, index) => new FormManifestSectionDto(
+                    section.Code,
+                    section.Title,
+                    index + 1,
+                    fields.Where(field => string.Equals(
+                            field.Section,
+                            section.Code,
+                            StringComparison.OrdinalIgnoreCase))
+                        .ToArray()))
+                .ToArray();
+
+#pragma warning disable CS0618 // Подписи разделов ПЗ: комплект без манифеста разделов.
+        return Enum.GetValues<DocumentSectionCode>()
+            .Select((section, index) => new FormManifestSectionDto(
+                DocumentSections.ToCode(section),
+                FormSectionTitles.Of(section),
+                index + 1,
+                fields.Where(field => string.Equals(
+                        field.Section,
+                        DocumentSections.ToCode(section),
+                        StringComparison.OrdinalIgnoreCase))
+                    .ToArray()))
+            .ToArray();
+#pragma warning restore CS0618
+    }
+
+    /// <summary>
+    /// Версия по коду: вид уточняет поиск, без вида код ищется среди всех видов.
+    /// </summary>
+    /// <remarks>
+    /// Код «01.07» бывает у пояснительной записки и у заключения. Старые ссылки без вида
+    /// должны продолжать работать, поэтому при двух совпадениях ответ — 409 с перечнем
+    /// видов: угадывать, какой комплект имел в виду клиент, нельзя.
+    /// </remarks>
+    private async Task<Result<SchemaVersion?>> ResolveAsync(
+        string code,
+        string? kind,
+        bool withPackage,
+        CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(kind))
+        {
+            string parsed;
+
+            try
+            {
+                parsed = DocumentKinds.ParseOrThrow(kind);
+            }
+            catch (DomainException exception)
+            {
+                return Result<SchemaVersion?>.Failure(Error.FromDomainException(exception));
+            }
+
+            var exact = withPackage
+                ? await schemas.GetWithPackageAsync(parsed, code, cancellationToken)
+                : await schemas.GetByCodeAsync(parsed, code, cancellationToken);
+
+            return exact is null
+                ? Result<SchemaVersion?>.Failure(Error.NotFound("Версия схемы", code))
+                : Result<SchemaVersion?>.Success(exact);
+        }
+
+        var active = await schemas.GetActiveAsync(cancellationToken: cancellationToken);
+        var matches = active
+            .Where(version => string.Equals(version.Code, code, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        if (matches.Length > 1)
+            return Result<SchemaVersion?>.Failure(Error.Business(
+                ErrorCodes.SchemaAmbiguous,
+                $"Комплект {code} есть у нескольких видов документа: " +
+                string.Join(", ", matches.Select(version => version.Kind)) +
+                ". Укажите вид документа параметром kind."));
+
+        if (matches.Length == 0)
+            return Result<SchemaVersion?>.Failure(Error.NotFound("Версия схемы", code));
+
+        // Вид найден — версию берём тем же запросом, что и при явном виде: у админки
+        // он тянет файлы комплекта, без которых пересборка и каталог не работают.
+        var version = withPackage
+            ? await schemas.GetWithPackageAsync(matches[0].Kind, code, cancellationToken)
+            : matches[0];
+
+        return version is null
+            ? Result<SchemaVersion?>.Failure(Error.NotFound("Версия схемы", code))
+            : Result<SchemaVersion?>.Success(version);
+    }
+
+    internal static IReadOnlyList<SchemaFieldDto> Map(SchemaVersion schema) =>
+        schema.Fields
             .OrderBy(field => field.Section, StringComparer.Ordinal)
             .ThenBy(field => field.SortOrder)
             .Select(field => new SchemaFieldDto(
@@ -65,9 +349,15 @@ public sealed class SchemaVersionService(
                 field.Kind.ToString(),
                 field.Required,
                 field.Dictionary,
-                field.XmlPath))
+                field.Format,
+                field.Hint,
+                field.Group,
+                field.XmlPath,
+                field.SortOrder,
+                field.Rules,
+                field.Min,
+                field.Max,
+                field.MaxLength,
+                DocumentXmlBuilder.SerializerVersion.ToString()))
             .ToArray();
-
-        return Result<IReadOnlyList<SchemaFieldDto>>.Success(fields);
-    }
 }

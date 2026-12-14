@@ -19,6 +19,7 @@ public sealed class Document : AuditableEntity
     private readonly List<DocumentCheck> _checks = [];
     private readonly List<XmlArtifact> _xmlArtifacts = [];
     private readonly List<DocumentImport> _imports = [];
+    private readonly List<DocumentAttachment> _attachments = [];
 
     private Document()
     {
@@ -33,6 +34,12 @@ public sealed class Document : AuditableEntity
     public Project Project { get; private set; } = null!;
 
     public string Title { get; private set; } = null!;
+
+    /// <summary>
+    /// Вид документа: определён версией схемы и дальше не меняется. Нужен спискам
+    /// и фильтрам, чтобы не джойнить версию на каждую строку.
+    /// </summary>
+    public string Kind { get; private set; } = DocumentKinds.Default;
 
     /// <summary>
     /// Версия схемы фиксируется при создании: смена схемы — это другой документ,
@@ -59,6 +66,15 @@ public sealed class Document : AuditableEntity
     /// <summary>Статус до архивации: восстановление возвращает именно его.</summary>
     public DocumentStatus? StatusBeforeArchiving { get; private set; }
 
+    /// <summary>
+    /// Номер правки содержимого: растёт при каждом изменении. По нему видно,
+    /// относится ли результат проверки к текущему содержимому.
+    /// </summary>
+    public int DataVersion { get; private set; } = 1;
+
+    /// <summary>Номер правки, которую проверила последняя успешная проверка.</summary>
+    public int? VerifiedDataVersion { get; private set; }
+
     public IReadOnlyCollection<DocumentParticipant> Participants => _participants;
 
     public IReadOnlyCollection<DocumentVersion> Versions => _versions;
@@ -69,6 +85,12 @@ public sealed class Document : AuditableEntity
 
     public IReadOnlyCollection<DocumentImport> Imports => _imports;
 
+    public IReadOnlyCollection<DocumentAttachment> Attachments => _attachments;
+
+    /// <summary>Ключ файла вложения в хранилище: организация и документ задают каталог.</summary>
+    public string AttachmentKey(string sha256) =>
+        DocumentAttachment.StorageKeyOf(OrganizationId, Id, sha256);
+
     public bool IsDeleted => DeletedAt is not null;
 
     /// <summary>Есть ли успешная проверка, по которой можно выгружать XML.</summary>
@@ -76,7 +98,14 @@ public sealed class Document : AuditableEntity
         ? null
         : _checks.MaxBy(check => check.CheckedAt);
 
-    public bool CanDownloadXml => Status == DocumentStatus.Verified && LastCheck is { Ok: true };
+    /// <summary>
+    /// Выгрузка разрешена, только если проверено именно текущее содержимое:
+    /// правка после проверки возвращает черновик, и прежний XML уже не описывает документ.
+    /// </summary>
+    public bool CanDownloadXml =>
+        Status == DocumentStatus.Verified
+        && LastCheck is { Ok: true }
+        && VerifiedDataVersion == DataVersion;
 
     public static Document Create(
         Project project,
@@ -108,6 +137,8 @@ public sealed class Document : AuditableEntity
             ProjectId = project.Id,
             SchemaVersion = schemaVersion,
             SchemaVersionId = schemaVersion.Id,
+            // Вид документа — от версии схемы: документ живёт по своему комплекту.
+            Kind = schemaVersion.Kind,
             Title = Guard.Required(title, "Заголовок документа", TitleMaxLength),
             Status = DocumentStatus.Draft,
             DataJson = "{}",
@@ -165,11 +196,22 @@ public sealed class Document : AuditableEntity
     }
 
     /// <summary>Автосохранение одного раздела редактора.</summary>
-    public void FillSection(DocumentSectionCode section, string? dataJson, DateTime utcNow, string? updatedBy = null)
+    /// <summary>
+    /// Содержимое раздела по строковому коду: у комплекта второго вида документа
+    /// разделы свои, и перечисления для них нет.
+    /// </summary>
+    public string? SectionData(string code) =>
+        DocumentData.Section(DataJson, code);
+
+    public void FillSection(DocumentSectionCode section, string? dataJson, DateTime utcNow, string? updatedBy = null) =>
+        FillSection(DocumentSections.ToCode(section), dataJson, utcNow, updatedBy);
+
+    /// <summary>Запись раздела по коду из манифеста версии.</summary>
+    public void FillSection(string sectionCode, string? dataJson, DateTime utcNow, string? updatedBy = null)
     {
         EnsureContentEditable("Нельзя изменить архивный документ.");
 
-        DataJson = DocumentData.WithSection(DataJson, section, dataJson);
+        DataJson = DocumentData.WithSection(DataJson, sectionCode, dataJson);
         Reopen();
         Touch(utcNow, updatedBy);
     }
@@ -276,20 +318,75 @@ public sealed class Document : AuditableEntity
         bool ok,
         IReadOnlyCollection<DocumentCheckIssue> issues,
         DateTime utcNow,
-        string? createdBy = null)
+        string? createdBy = null,
+        string? xmlText = null,
+        IReadOnlyCollection<DocumentContour>? contours = null)
     {
         ArgumentNullException.ThrowIfNull(issues);
 
         if (IsArchived)
             throw new ConflictException(ErrorCodes.DocumentArchived, "Нельзя проверить архивный документ.");
 
-        var check = new DocumentCheck(this, SchemaVersionId, ok, issues, utcNow, createdBy);
+        var check = new DocumentCheck(
+            this,
+            SchemaVersionId,
+            ok,
+            issues,
+            utcNow,
+            createdBy,
+            xmlText,
+            ContoursOf(contours),
+            DataVersion);
+
         _checks.Add(check);
 
         Status = ok ? DocumentStatus.Verified : DocumentStatus.HasErrors;
+
+        // Проверенная правка фиксируется: XML после правки не выгружается.
+        if (ok)
+            VerifiedDataVersion = DataVersion;
+
         Touch(utcNow, createdBy);
 
         return check;
+    }
+
+    /// <summary>Коды выполненных контуров: по ним видно, что именно проверяли.</summary>
+    private static IReadOnlyList<DocumentContour> ContoursOf(IReadOnlyCollection<DocumentContour>? contours) =>
+        contours is { Count: > 0 }
+            ? contours.Distinct().OrderBy(contour => (int)contour).ToArray()
+            : Enum.GetValues<DocumentContour>();
+
+    /// <summary>
+    /// Проверка не подтверждает документ целиком: отметка проверенной правки снимается,
+    /// иначе XML выгружался бы по проверке, которой не было.
+    /// </summary>
+    public void InvalidateCheck()
+    {
+        if (VerifiedDataVersion is null)
+            return;
+
+        VerifiedDataVersion = null;
+
+        if (Status == DocumentStatus.Verified)
+            Status = DocumentStatus.Draft;
+    }
+
+    /// <summary>
+    /// Вложения не влияют на XML: их правка не делает проверку устаревшей.
+    /// </summary>
+    /// <remarks>
+    /// Вызывается после загрузки или удаления файла: отметка проверенной правки
+    /// возвращается к текущей версии, и скачивание выгрузки остаётся открытым.
+    /// Статус не меняется — после правки содержимого он уже сброшен в <c>draft</c>.
+    /// </remarks>
+    public void ConfirmCheckForAttachments(DateTime utcNow, string? updatedBy = null)
+    {
+        if (Status != DocumentStatus.Verified || LastCheck is not { Ok: true })
+            return;
+
+        VerifiedDataVersion = DataVersion;
+        Touch(utcNow, updatedBy);
     }
 
     /// <summary>Артефакт XML: сохраняется только для проверенного документа.</summary>
@@ -298,7 +395,9 @@ public sealed class Document : AuditableEntity
         string? sha256,
         long sizeBytes,
         DateTime utcNow,
-        string? createdBy = null)
+        string? createdBy = null,
+        string? content = null,
+        int serializerVersion = 0)
     {
         ArgumentNullException.ThrowIfNull(check);
 
@@ -310,7 +409,17 @@ public sealed class Document : AuditableEntity
                 ErrorCodes.DocumentNotVerified,
                 "XML выгружается только для документа с успешной проверкой.");
 
-        var artifact = new XmlArtifact(this, check, sha256, sizeBytes, utcNow, createdBy);
+        var artifact = new XmlArtifact(
+            this,
+            check,
+            sha256,
+            sizeBytes,
+            utcNow,
+            createdBy,
+            content,
+            SchemaVersion?.Code,
+            serializerVersion,
+            DataVersion);
         _xmlArtifacts.Add(artifact);
 
         Touch(utcNow, createdBy);
@@ -336,6 +445,64 @@ public sealed class Document : AuditableEntity
         _imports.Add(import);
         Reopen();
         return import;
+    }
+
+    /// <summary>
+    /// Вложение к разделу или полю формы: файл не часть содержимого, поэтому
+    /// отметка проверки не снимается — XML от него не зависит.
+    /// </summary>
+    public DocumentAttachment AddAttachment(
+        string? fileName,
+        string? contentType,
+        long sizeBytes,
+        string? sha256,
+        DocumentSectionCode section,
+        DateTime utcNow,
+        string? fieldId = null,
+        int? rowIndex = null,
+        long? uploadedByUserId = null,
+        string? createdBy = null)
+    {
+        EnsureNotArchived("Нельзя изменить архивный документ.");
+
+        if (sizeBytes <= 0 || sizeBytes > DocumentAttachment.MaxSizeBytes)
+            throw new ValidationException(
+                ErrorCodes.FileTooLarge,
+                $"Файл больше {DocumentAttachment.MaxSizeBytes / (1024 * 1024)} МБ или пуст.");
+
+        if (!DocumentAttachment.IsAllowedType(fileName, contentType))
+            throw new ValidationException(
+                ErrorCodes.FileTypeNotAllowed,
+                $"Тип файла не поддерживается: допустимые расширения — {DocumentAttachment.AllowedExtensions}.");
+
+        if (rowIndex is < 0)
+            throw new ValidationException(ErrorCodes.Validation, "Номер строки не может быть отрицательным.");
+
+        // Предел на документ: вложения — справки к разделам, а не файлохранилище.
+        if (_attachments.Count >= DocumentAttachment.MaxPerDocument)
+            throw new ConflictException(
+                ErrorCodes.AttachmentLimit,
+                $"У документа уже {DocumentAttachment.MaxPerDocument} вложений: удалите лишние.");
+
+        var attachment = new DocumentAttachment(
+            this, fileName, contentType, sizeBytes, sha256, section, fieldId, rowIndex, utcNow, uploadedByUserId, createdBy);
+
+        _attachments.Add(attachment);
+        Touch(utcNow, createdBy);
+        return attachment;
+    }
+
+    /// <summary>Удаление вложения: запись исчезает целиком, файл чистит вызывающая сторона.</summary>
+    public DocumentAttachment RemoveAttachment(long attachmentId, DateTime utcNow, string? updatedBy = null)
+    {
+        EnsureNotArchived("Нельзя изменить архивный документ.");
+
+        var attachment = _attachments.FirstOrDefault(item => item.Id == attachmentId)
+                         ?? throw new NotFoundException(ErrorCodes.NotFound, $"Вложение {attachmentId} не найдено.");
+
+        _attachments.Remove(attachment);
+        Touch(utcNow, updatedBy);
+        return attachment;
     }
 
     public void Archive(DateTime utcNow, string? updatedBy = null)
@@ -400,6 +567,9 @@ public sealed class Document : AuditableEntity
     /// </summary>
     private void Reopen()
     {
+        // Номер правки растёт всегда: даже черновик после проверки стал другим документом.
+        DataVersion++;
+
         if (Status is DocumentStatus.Verified or DocumentStatus.HasErrors)
             Status = DocumentStatus.Draft;
     }

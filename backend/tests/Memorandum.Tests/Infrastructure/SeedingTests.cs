@@ -57,6 +57,14 @@ public sealed class SeedingTests
             var failed = documents.Single(
                 document => document.Status == Memorandum.Domain.Documents.DocumentStatus.HasErrors);
             Assert.Equal("Записка с замечаниями", failed.Title);
+
+            // Демо-выгрузка: у проверенного документа есть артефакт со своим хешем.
+            var verified = documents.Single(
+                document => document.Status == Memorandum.Domain.Documents.DocumentStatus.Verified);
+            var artifact = await context.XmlArtifacts.SingleAsync(item => item.DocumentId == verified.Id);
+            Assert.Equal(Memorandum.Application.Documents.Xml.DocumentXmlBuilder.SerializerVersion, artifact.SerializerVersion);
+            Assert.Equal(64, artifact.Sha256.Length);
+            Assert.Contains("<", artifact.Content);
         }
 
         var second = await service.RunAsync(Data());
@@ -161,6 +169,7 @@ public sealed class SeedingTests
             new ProjectRepository(context),
             new DocumentRepository(context),
             new SchemaVersionRepository(context),
+            new DictionaryRepository(context),
             new CredentialRepository(context),
             new AspNetCorePasswordHasher(),
             new UnitOfWork(context),
@@ -183,7 +192,8 @@ public sealed class SeedingTests
                 "г. Екатеринбург, ул. Ленина, 15",
                 "1234-ПЗ",
                 [
-                    new SeedDocument("Пояснительная записка", "01.07", "verified"),
+                    // У проверенного документа есть содержимое: по нему собирается демо-выгрузка.
+                    new SeedDocument("Пояснительная записка", "01.07", "verified", """{"object":{"name":"Дом"}}"""),
                     new SeedDocument("Записка - ред. 2", "01.07", "draft"),
                     new SeedDocument("Записка с замечаниями", "01.07", "has_errors"),
                 ]),

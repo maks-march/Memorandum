@@ -22,7 +22,10 @@ namespace Memorandum.Api.Controllers.Documents;
 [Authorize]
 public sealed class DocumentsController(
     IDocumentService documentService,
-    IDocumentEditorService editorService) : ControllerBase
+    IDocumentEditorService editorService,
+    IDocumentValidationService validationService,
+    IDocumentXmlService xmlService,
+    IDocumentPreviewService previewService) : ControllerBase
 {
     /// <summary>Список документов с фильтрами таблицы «Все документы».</summary>
     /// <remarks>
@@ -431,6 +434,269 @@ public sealed class DocumentsController(
         var result = await documentService.UnarchiveAsync(id, cancellationToken);
 
         return result.IsSuccess ? NoContent() : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Проверить документ по схеме версии: контуры fields, rules и xsd.</summary>
+    /// <remarks>
+    /// Запрос необязателен: без тела проверяются все три контура, как раньше.
+    /// <c>contours</c> ограничивает набор, <c>section</c> проверяет один раздел,
+    /// <c>force</c> обходит кэш по версии содержимого. Ошибки проверки — нормальный
+    /// результат 200 с массивом <c>errors</c>: у замечания есть контур, код, раздел,
+    /// поле и путь в XML. Успешная проверка разрешает выгрузку XML; результат пишется
+    /// в историю и меняет статус: <c>verified</c> или <c>has_errors</c>. Разделы без
+    /// каталога полей дают предупреждение <c>PARTIAL_CHECK</c>. Архивный документ
+    /// не проверяется (409).
+    /// </remarks>
+    /// <response code="200">Результат проверки: замечания, счётчики и контуры.</response>
+    /// <response code="400">Неизвестный контур или раздел.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет изменять документы.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    /// <response code="409">Документ в архиве.</response>
+    [HttpPost("{id:long}/validate")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<DocumentCheckHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<HttpValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> Validate(
+        long id,
+        [FromBody] ValidateDocumentHttpRequest? request,
+        CancellationToken cancellationToken)
+    {
+        return await ValidateAsync(id, request, section: null, cancellationToken);
+    }
+
+    /// <summary>Проверить один раздел: контуры fields и rules, без XSD.</summary>
+    /// <remarks>
+    /// Вызывается после автосохранения раздела: полный документ гонять незачем.
+    /// Схема в этом режиме не запускается — собранный XML по части данных не описывает
+    /// документ. Результат пишется в историю так же, как полная проверка.
+    /// </remarks>
+    /// <response code="200">Результат проверки раздела.</response>
+    /// <response code="400">Неизвестный контур или раздел.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет изменять документы.</response>
+    /// <response code="404">Документа или раздела нет.</response>
+    /// <response code="409">Документ в архиве.</response>
+    [HttpPost("{id:long}/sections/{section}/validate")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<DocumentCheckHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<HttpValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> ValidateSection(
+        long id,
+        string section,
+        [FromBody] ValidateDocumentHttpRequest? request,
+        CancellationToken cancellationToken)
+    {
+        // Разделы объявляет манифест версии схемы: проверка их состава — в Application,
+        // там же, где проверяется запись раздела.
+        return await ValidateAsync(id, request, section, cancellationToken);
+    }
+
+    /// <summary>Общий разбор тела проверки: неизвестный контур — ошибка 400.</summary>
+    private async Task<IActionResult> ValidateAsync(
+        long id,
+        ValidateDocumentHttpRequest? request,
+        string? section,
+        CancellationToken cancellationToken)
+    {
+        var contours = new List<Domain.Documents.DocumentContour>();
+
+        foreach (var code in request?.Contours ?? [])
+        {
+            if (DocumentContourCodes.Parse(code) is not { } contour)
+                return Problem(
+                    title: "Ошибка валидации",
+                    detail: $"Неизвестный контур «{code}»: допустимо fields, rules, xsd.",
+                    statusCode: StatusCodes.Status400BadRequest);
+
+            contours.Add(contour);
+        }
+
+        var body = new DocumentValidationRequest(contours, section, request?.Force ?? false);
+        var result = await validationService.ValidateAsync(id, body, cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(DocumentCheckHttpResponse.From(result.Value))
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Сохранить XML документа по последней успешной проверке.</summary>
+    /// <remarks>
+    /// Файл собирается не здесь, а проверкой: артефакт — это ровно тот XML, который
+    /// прошёл XSD. Повторный вызов с тем же содержимым возвращает прежний артефакт,
+    /// поэтому ответ — 200. Без успешной проверки текущего содержимого — 409
+    /// <c>DOCUMENT_NOT_VERIFIED</c>.
+    /// </remarks>
+    /// <response code="201">Артефакт сохранён: хеш, размер, версии и адрес выгрузки.</response>
+    /// <response code="200">Такой файл уже сохранён: возвращается прежний артефакт.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет изменять документы.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    /// <response code="409">Документ не проверен или проверка устарела.</response>
+    [HttpPost("{id:long}/xml")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<DocumentXmlArtifactHttpResponse>(StatusCodes.Status201Created)]
+    [ProducesResponseType<DocumentXmlArtifactHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> SaveXml(long id, CancellationToken cancellationToken)
+    {
+        var result = await xmlService.SaveAsync(id, cancellationToken);
+
+        if (result.IsFailure)
+            return result.Error.ToProblem(this);
+
+        // Повторное сохранение того же файла — 200: новой выгрузки не появилось.
+        Response.Headers.Location = result.Value.Location;
+
+        return StatusCode(
+            result.Value.Existed ? StatusCodes.Status200OK : StatusCodes.Status201Created,
+            DocumentXmlArtifactHttpResponse.From(result.Value));
+    }
+
+    /// <summary>Посмотреть XML текущего содержимого без сохранения.</summary>
+    /// <remarks>
+    /// <c>text/xml</c> в браузерной вкладке, без <c>Content-Disposition</c>: файл
+    /// не скачивается и в историю выгрузок не попадает. Если проверка актуальна,
+    /// отдаётся XML проверки, иначе документ собирается по каталогу полей.
+    /// </remarks>
+    /// <response code="200">XML документа.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    /// <response code="422">XML не собирается по каталогу полей.</response>
+    [HttpGet("{id:long}/xml")]
+    [Produces("text/xml", "application/xml")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status422UnprocessableEntity)]
+    public async Task<IActionResult> GetXml(long id, CancellationToken cancellationToken)
+    {
+        var result = await xmlService.RenderAsync(id, cancellationToken);
+
+        return result.IsSuccess
+            ? Content(result.Value.Content, "text/xml; charset=utf-8")
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Скачать последнюю выгрузку XML.</summary>
+    /// <remarks>
+    /// Отдаётся файл, сохранённый по последней успешной проверке; заголовки несут
+    /// хеш, версию схемы и версию сериализатора. Если содержимое менялось после
+    /// проверки, скачивание закрыто: 409 <c>DOCUMENT_NOT_VERIFIED</c>.
+    /// </remarks>
+    /// <response code="200">Файл XML на скачивание.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    /// <response code="409">Проверка не описывает текущее содержимое или XML не сохранён.</response>
+    [HttpGet("{id:long}/xml/download")]
+    [Produces("application/xml")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> DownloadXml(long id, CancellationToken cancellationToken)
+    {
+        var result = await xmlService.DownloadAsync(id, cancellationToken);
+
+        return result.IsSuccess ? XmlFile(result.Value) : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Скачать именно ту выгрузку по хешу.</summary>
+    /// <remarks>
+    /// Нужна, когда в экспертизу ушёл конкретный файл: адрес приходит в ответе
+    /// сохранения и в заголовках скачивания. Артефакт неизменяем, поэтому файл
+    /// по хешу всегда тот же. Неизвестный хеш — 404.
+    /// </remarks>
+    /// <response code="200">Файл XML с указанным хешем.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="404">Документа или такой выгрузки нет.</response>
+    [HttpGet("{id:long}/xml/{sha256}")]
+    [Produces("application/xml")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> DownloadXmlByHash(
+        long id,
+        string sha256,
+        CancellationToken cancellationToken)
+    {
+        var result = await xmlService.GetByHashAsync(id, sha256, cancellationToken);
+
+        return result.IsSuccess ? XmlFile(result.Value) : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Файл XML с заголовками выгрузки: хеш, версия схемы, версия сериализатора.</summary>
+    private FileContentResult XmlFile(DocumentXmlDto xml)
+    {
+        Response.Headers.ETag = $"\"{xml.Sha256}\"";
+        Response.Headers["X-Schema-Version"] = xml.SchemaCode;
+        Response.Headers["X-Serializer-Version"] = xml.SerializerVersion.ToString();
+        Response.Headers.CacheControl = "private, max-age=0";
+
+        return File(
+            System.Text.Encoding.UTF8.GetBytes(xml.Content),
+            "application/xml",
+            xml.FileName);
+    }
+
+    /// <summary>Данные для предпросмотра пояснительной записки.</summary>
+    /// <remarks>
+    /// Шапка, участники и разделы по каталогу полей: подписи полей берутся из схемы,
+    /// значения — из содержимого документа. Пустое поле приходит с пустым значением.
+    /// XML для предпросмотра не нужен: документ может быть ещё не проверен.
+    /// </remarks>
+    /// <response code="200">Шапка, участники и разделы.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Пользователь не состоит в организации.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    [HttpGet("{id:long}/preview")]
+    [ProducesResponseType<DocumentPreviewHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Preview(long id, CancellationToken cancellationToken)
+    {
+        var result = await previewService.GetAsync(id, cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(DocumentPreviewHttpResponse.From(result.Value))
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>HTML-предпросмотр документа.</summary>
+    /// <remarks>
+    /// Если в комплекте схемы есть XSL, страница строится по нему из XML проверки —
+    /// печатная форма совпадает с выгрузкой. Без XSL используется серверный шаблон
+    /// по каталогу полей. Внешние ресурсы не подключаются.
+    /// </remarks>
+    /// <response code="200">Готовая HTML-страница.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Пользователь не состоит в организации.</response>
+    /// <response code="404">Документа нет или он принадлежит другой организации.</response>
+    [HttpGet("{id:long}/preview.html")]
+    [Produces("text/html")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> PreviewHtml(long id, CancellationToken cancellationToken)
+    {
+        var result = await previewService.GetHtmlAsync(id, cancellationToken);
+
+        return result.IsSuccess
+            ? Content(result.Value, "text/html; charset=utf-8")
+            : result.Error.ToProblem(this);
     }
 
     /// <summary>История проверок документа.</summary>

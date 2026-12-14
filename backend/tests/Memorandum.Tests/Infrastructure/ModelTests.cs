@@ -136,10 +136,12 @@ public sealed class ModelTests
         var unbounded = db.Model.GetEntityTypes()
             .SelectMany(entity => entity.GetProperties())
             // Без лимита остаются только поля, длина которых задана не нами:
-            // XML ключа Data Protection и JSON-колонки (jsonb — длина не задаётся).
+            // XML ключа Data Protection, JSON-колонки и текст собранного XML —
+            // у него размер задаёт сам документ.
             .Where(property => property.ClrType == typeof(string)
                 && property.GetMaxLength() is null
                 && property.GetColumnType() != "jsonb"
+                && property.GetColumnType() != "text"
                 && property.DeclaringType.ClrType != typeof(DataProtectionKey))
             .Select(property => $"{property.DeclaringType.Name}.{property.Name}")
             .ToArray();

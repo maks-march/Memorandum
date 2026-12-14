@@ -174,8 +174,8 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Code")
                         .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
                         .HasColumnName("code");
 
                     b.Property<DateTime>("CreatedAt")
@@ -203,6 +203,11 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(20)")
                         .HasColumnName("parent_code");
 
+                    b.Property<string>("ReferenceCode")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("reference_code");
+
                     b.Property<int>("SortOrder")
                         .HasColumnType("integer")
                         .HasColumnName("sort_order");
@@ -218,21 +223,30 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Version")
                         .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
                         .HasColumnName("version");
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ReferenceCode")
+                        .HasDatabaseName("ix_dictionaries_reference_code");
+
                     b.HasIndex("Kind", "Code")
                         .IsUnique()
-                        .HasDatabaseName("ux_dictionaries_kind_code");
+                        .HasDatabaseName("ux_dictionaries_kind_code")
+                        .HasFilter("reference_code IS NULL");
 
                     b.HasIndex("Kind", "ParentCode")
                         .HasDatabaseName("ix_dictionaries_kind_parent_code");
 
                     b.HasIndex("Kind", "IsActive", "SortOrder")
                         .HasDatabaseName("ix_dictionaries_kind_is_active_sort_order");
+
+                    b.HasIndex("ReferenceCode", "Version", "Code")
+                        .IsUnique()
+                        .HasDatabaseName("ux_dictionaries_reference_code_version_code")
+                        .HasFilter("reference_code IS NOT NULL");
 
                     b.ToTable("dictionaries", (string)null);
                 });
@@ -255,9 +269,19 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                         .HasColumnType("jsonb")
                         .HasColumnName("data_json");
 
+                    b.Property<int>("DataVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("data_version");
+
                     b.Property<DateTime?>("DeletedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("deleted_at");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("kind");
 
                     b.Property<long>("OrganizationId")
                         .HasColumnType("bigint")
@@ -301,11 +325,18 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(100)")
                         .HasColumnName("updated_by");
 
+                    b.Property<int?>("VerifiedDataVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("verified_data_version");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ResponsibleUserId");
 
                     b.HasIndex("SchemaVersionId");
+
+                    b.HasIndex("Kind", "Status")
+                        .HasDatabaseName("ix_documents_kind_status");
 
                     b.HasIndex("OrganizationId", "DeletedAt")
                         .HasDatabaseName("ix_documents_organization_id_deleted_at");
@@ -317,6 +348,104 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("ix_documents_status_updated_at");
 
                     b.ToTable("documents", (string)null);
+                });
+
+            modelBuilder.Entity("Memorandum.Domain.Documents.DocumentAttachment", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("content_type");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<long>("DocumentId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("document_id");
+
+                    b.Property<string>("FieldId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("field_id");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("file_name");
+
+                    b.Property<long>("OrganizationId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("organization_id");
+
+                    b.Property<int?>("RowIndex")
+                        .HasColumnType("integer")
+                        .HasColumnName("row_index");
+
+                    b.Property<string>("Section")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)")
+                        .HasColumnName("section");
+
+                    b.Property<string>("Sha256")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("sha256");
+
+                    b.Property<long>("SizeBytes")
+                        .HasColumnType("bigint")
+                        .HasColumnName("size_bytes");
+
+                    b.Property<string>("StorageKey")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("storage_key");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("UpdatedBy")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("updated_by");
+
+                    b.Property<DateTime>("UploadedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("uploaded_at");
+
+                    b.Property<string>("UploadedBy")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("uploaded_by");
+
+                    b.Property<long?>("UploadedByUserId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("uploaded_by_user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DocumentId", "Section")
+                        .HasDatabaseName("ix_attachments_document_id_section");
+
+                    b.HasIndex("DocumentId", "Sha256")
+                        .IsUnique()
+                        .HasDatabaseName("ux_attachments_document_id_sha256");
+
+                    b.ToTable("attachments", (string)null);
                 });
 
             modelBuilder.Entity("Memorandum.Domain.Documents.DocumentCheck", b =>
@@ -332,9 +461,19 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("checked_at");
 
+                    b.Property<string>("Contours")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)")
+                        .HasColumnName("contours");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
+
+                    b.Property<int>("DataVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("data_version");
 
                     b.Property<long>("DocumentId")
                         .HasColumnType("bigint")
@@ -369,6 +508,10 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                     b.Property<int>("WarningCount")
                         .HasColumnType("integer")
                         .HasColumnName("warning_count");
+
+                    b.Property<string>("XmlText")
+                        .HasColumnType("text")
+                        .HasColumnName("xml_text");
 
                     b.HasKey("Id");
 
@@ -606,9 +749,18 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("check_id");
 
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("content");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
+
+                    b.Property<int>("DataVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("data_version");
 
                     b.Property<long>("DocumentId")
                         .HasColumnType("bigint")
@@ -617,6 +769,20 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                     b.Property<DateTime>("GeneratedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("generated_at");
+
+                    b.Property<string>("SchemaCode")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("schema_code");
+
+                    b.Property<long>("SchemaVersionId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("schema_version_id");
+
+                    b.Property<int>("SerializerVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("serializer_version");
 
                     b.Property<string>("Sha256")
                         .IsRequired()
@@ -643,6 +809,10 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("DocumentId", "GeneratedAt")
                         .HasDatabaseName("ix_xml_artifacts_document_id_generated_at");
+
+                    b.HasIndex("DocumentId", "Sha256")
+                        .IsUnique()
+                        .HasDatabaseName("ux_xml_artifacts_document_id_sha256");
 
                     b.ToTable("xml_artifacts", (string)null);
                 });
@@ -1087,6 +1257,10 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("effective_from");
 
+                    b.Property<DateTime?>("EffectiveTo")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("effective_to");
+
                     b.Property<string>("EntryPoint")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)")
@@ -1100,9 +1274,42 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("is_default");
 
+                    b.Property<bool>("IsPublic")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("is_public");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
+                        .HasColumnName("kind");
+
+                    b.Property<string>("KindTitle")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("kind_title");
+
+                    b.Property<string>("ManifestSha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("manifest_sha256");
+
+                    b.Property<int>("ManifestVersion")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("manifest_version");
+
                     b.Property<DateTime?>("PublishedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("published_at");
+
+                    b.Property<string>("RegistryCode")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("registry_code");
 
                     b.Property<string>("Sha256")
                         .HasMaxLength(64)
@@ -1131,13 +1338,13 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("Code")
+                    b.HasIndex("Kind", "Code")
                         .IsUnique()
-                        .HasDatabaseName("ux_schema_versions_code");
+                        .HasDatabaseName("ux_schema_versions_kind_code");
 
-                    b.HasIndex("IsDefault")
+                    b.HasIndex("Kind", "IsDefault")
                         .IsUnique()
-                        .HasDatabaseName("ux_schema_versions_is_default")
+                        .HasDatabaseName("ux_schema_versions_kind_default")
                         .HasFilter("is_default");
 
                     b.ToTable("schema_versions", (string)null);
@@ -1374,7 +1581,7 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
 
                             b1.HasKey("DocumentId");
 
-                            b1.ToTable("documents");
+                            b1.ToTable("documents", (string)null);
 
                             b1.WithOwner()
                                 .HasForeignKey("DocumentId");
@@ -1388,6 +1595,18 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                     b.Navigation("Project");
 
                     b.Navigation("SchemaVersion");
+                });
+
+            modelBuilder.Entity("Memorandum.Domain.Documents.DocumentAttachment", b =>
+                {
+                    b.HasOne("Memorandum.Domain.Documents.Document", "Document")
+                        .WithMany("Attachments")
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_attachments_documents");
+
+                    b.Navigation("Document");
                 });
 
             modelBuilder.Entity("Memorandum.Domain.Documents.DocumentCheck", b =>
@@ -1612,9 +1831,26 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                                 .HasColumnType("character varying(300)")
                                 .HasColumnName("label");
 
+                            b1.Property<decimal?>("Max")
+                                .HasColumnType("numeric")
+                                .HasColumnName("max_value");
+
+                            b1.Property<int?>("MaxLength")
+                                .HasColumnType("integer")
+                                .HasColumnName("max_length");
+
+                            b1.Property<decimal?>("Min")
+                                .HasColumnType("numeric")
+                                .HasColumnName("min_value");
+
                             b1.Property<bool>("Required")
                                 .HasColumnType("boolean")
                                 .HasColumnName("required");
+
+                            b1.Property<string>("Rules")
+                                .HasMaxLength(2000)
+                                .HasColumnType("character varying(2000)")
+                                .HasColumnName("rules");
 
                             b1.Property<string>("Section")
                                 .IsRequired()
@@ -1684,9 +1920,39 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                                 .HasForeignKey("schema_version_id");
                         });
 
+                    b.OwnsMany("Memorandum.Domain.Schemas.SchemaSection", "Sections", b1 =>
+                        {
+                            b1.Property<long>("schema_version_id")
+                                .HasColumnType("bigint");
+
+                            b1.Property<string>("Code")
+                                .HasMaxLength(50)
+                                .HasColumnType("character varying(50)")
+                                .HasColumnName("code");
+
+                            b1.Property<int>("Order")
+                                .HasColumnType("integer")
+                                .HasColumnName("sort_order");
+
+                            b1.Property<string>("Title")
+                                .IsRequired()
+                                .HasMaxLength(300)
+                                .HasColumnType("character varying(300)")
+                                .HasColumnName("title");
+
+                            b1.HasKey("schema_version_id", "Code");
+
+                            b1.ToTable("schema_sections", (string)null);
+
+                            b1.WithOwner()
+                                .HasForeignKey("schema_version_id");
+                        });
+
                     b.Navigation("Fields");
 
                     b.Navigation("Files");
+
+                    b.Navigation("Sections");
                 });
 
             modelBuilder.Entity("Memorandum.Domain.Users.Credential", b =>
@@ -1714,6 +1980,8 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("Memorandum.Domain.Documents.Document", b =>
                 {
+                    b.Navigation("Attachments");
+
                     b.Navigation("Checks");
 
                     b.Navigation("Imports");

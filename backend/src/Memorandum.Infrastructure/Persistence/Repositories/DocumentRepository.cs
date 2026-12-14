@@ -82,6 +82,106 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
         return new DocumentPage(items, total);
     }
 
+    public async Task<DocumentPage> GetAdminPageAsync(
+        DocumentAdminQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        var documents = Set
+            .AsNoTracking()
+            .Include(document => document.SchemaVersion)
+            .Where(document => document.DeletedAt == null);
+
+        if (query.ProjectId is { } projectId)
+            documents = documents.Where(document => document.ProjectId == projectId);
+
+        if (query.Status is { } status)
+            documents = documents.Where(document => document.Status == status);
+
+        if (query.Kind is { } kind)
+            documents = documents.Where(document => document.Kind == kind);
+
+        if (query.OrganizationId is { } organizationId)
+            documents = documents.Where(document => document.OrganizationId == organizationId);
+
+        if (!string.IsNullOrWhiteSpace(query.SchemaCode))
+        {
+            var schemaCode = query.SchemaCode.Trim();
+            documents = documents.Where(document => document.SchemaVersion!.Code == schemaCode);
+        }
+
+        if (query.Search is { Length: > 0 } search)
+        {
+            var pattern = $"%{Escape(search.Trim())}%";
+            documents = documents.Where(document => EF.Functions.ILike(document.Title, pattern));
+        }
+
+        var total = await documents.CountAsync(cancellationToken);
+
+        // Организация нужна в строке: перечень не ограничен одной организацией.
+        var ordered = documents
+            .Join(Db.Projects.AsNoTracking(),
+                document => document.ProjectId,
+                project => project.Id,
+                (document, project) => new { document, project })
+            .Join(Db.Organizations.AsNoTracking(),
+                pair => pair.document.OrganizationId,
+                organization => organization.Id,
+                (pair, organization) => new { pair.document, pair.project, organization })
+            .Select(row => new
+            {
+                row.document,
+                row.project.Name,
+                OrganizationName = row.organization.Name,
+                AuthorName = Db.Users
+                    .Where(user => user.FullName == row.document.UpdatedBy)
+                    .Select(user => user.FullName)
+                    .FirstOrDefault(),
+            });
+
+        var orderedRows = query.Sort switch
+        {
+            AdminSort.LastUpdatedLast => ordered.OrderBy(row => row.document.UpdatedAt),
+            AdminSort.TitleFirst => ordered.OrderBy(row => row.document.Title),
+            AdminSort.TitleLast => ordered.OrderByDescending(row => row.document.Title),
+            _ => ordered.OrderByDescending(row => row.document.UpdatedAt),
+        };
+
+        // Идентификатор добивает порядок: без него строки с одинаковым временем
+        // переезжают между страницами.
+        var rows = await orderedRows
+            .ThenBy(row => row.document.Id)
+            .Skip((query.Page - 1) * query.PageSize)
+            .Take(query.PageSize)
+            .ToListAsync(cancellationToken);
+
+        var items = rows
+            .Select(row => new DocumentListItem(
+                row.document,
+                row.Name,
+                row.OrganizationName,
+                row.AuthorName))
+            .ToArray();
+
+        return new DocumentPage(items, total);
+    }
+
+    public async Task<IReadOnlyDictionary<string, int>> CountBySchemasAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var rows = await Db.Documents
+            .AsNoTracking()
+            .Where(document => document.DeletedAt == null)
+            .GroupBy(document => new { document.Kind, document.SchemaVersion!.Code })
+            .Select(group => new { group.Key.Kind, group.Key.Code, Count = group.Count() })
+            .ToListAsync(cancellationToken);
+
+        // Ключ тот же, что у сида: вид и код версии вместе адресуют версию.
+        return rows.ToDictionary(
+            row => $"{row.Kind}:{row.Code}",
+            row => row.Count,
+            StringComparer.OrdinalIgnoreCase);
+    }
+
     public Task<Document?> GetForUpdateAsync(long id, CancellationToken cancellationToken = default) =>
         Set.Include(document => document.SchemaVersion)
             .Include(document => document.Project)
@@ -90,7 +190,13 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
     public Task<Document?> GetDetailsAsync(long id, CancellationToken cancellationToken = default) =>
         // Части агрегата грузятся одним запросом: карточка показывает их все сразу.
         Set.Include(document => document.SchemaVersion!)
+                // Комплект нужен проверке: XML валидируется по XSD версии схемы.
+                .ThenInclude(version => version.PackageFiles)
+            .Include(document => document.SchemaVersion!)
                 .ThenInclude(version => version.Fields)
+            // Разделы манифеста: по ним строятся форма, прогресс и предпросмотр.
+            .Include(document => document.SchemaVersion!)
+                .ThenInclude(version => version.Sections)
             .Include(document => document.Project)
             .Include(document => document.Organization)
             .Include(document => document.Participants)
@@ -98,6 +204,7 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
             .Include(document => document.Checks)
             .Include(document => document.XmlArtifacts)
             .Include(document => document.Imports)
+            .Include(document => document.Attachments)
             .AsSplitQuery()
             .FirstOrDefaultAsync(document => document.Id == id, cancellationToken);
 
@@ -111,6 +218,17 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
                         && document.DeletedAt == null
                         && document.Title == title,
             cancellationToken);
+
+    public Task<int> CountBySchemaAsync(
+        string kind,
+        string schemaCode,
+        CancellationToken cancellationToken = default) =>
+        Set.AsNoTracking()
+            .CountAsync(
+                document => document.Kind == kind
+                            && document.SchemaVersion!.Code == schemaCode
+                            && document.DeletedAt == null,
+                cancellationToken);
 
     public Task<int> CountAsync(
         long projectId,

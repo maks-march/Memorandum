@@ -101,14 +101,24 @@ public sealed class DocumentEditorService(
             return Result<DocumentSectionDto>.Failure(access.Error);
 
         var document = access.Value.Document;
+        var schema = document.SchemaVersion;
+        var code = sectionCode?.Trim() ?? string.Empty;
+
+        // Раздел обязан быть в манифесте версии: у второго вида документа свои коды,
+        // и запись в неизвестный раздел потерялась бы в прогрессе и предпросмотре.
+        var codes = SchemaSections.Codes(schema);
+        var known = codes.FirstOrDefault(item => string.Equals(item, code, StringComparison.OrdinalIgnoreCase));
+
+        if (known is null)
+            return Result<DocumentSectionDto>.Failure(Error.Business(
+                ErrorCodes.SectionNotFound,
+                $"Раздел «{code}» не объявлен в версии схемы {schema?.Code ?? "—"}. " +
+                $"Допустимо: {string.Join(", ", codes)}."));
 
         try
         {
-            // Неизвестный раздел — ошибка валидации с перечнем допустимых кодов.
-            var section = DocumentSections.Parse(sectionCode);
-
             document.FillSection(
-                section,
+                known,
                 request.DataJson,
                 timeProvider.GetUtcNow().UtcDateTime,
                 currentUser.Name);
@@ -122,8 +132,11 @@ public sealed class DocumentEditorService(
         if (saved.IsFailure)
             return Result<DocumentSectionDto>.Failure(saved.Error);
 
-        var code = DocumentSections.Parse(sectionCode);
-        return Result<DocumentSectionDto>.Success(DocumentSectionDto.From(document, code));
+        var title = schema is { Sections.Count: > 0 }
+            ? schema.Sections.First(section => string.Equals(section.Code, known, StringComparison.OrdinalIgnoreCase)).Title
+            : TitleOf(known);
+
+        return Result<DocumentSectionDto>.Success(DocumentSectionDto.From(document, known, title));
     }
 
     public async Task<Result<IReadOnlyList<DocumentParticipantDto>>> GetParticipantsAsync(
@@ -159,7 +172,9 @@ public sealed class DocumentEditorService(
             return Result<DocumentCompletionDto>.Failure(access.Error);
 
         var document = access.Value.Document;
-        var schema = document.SchemaVersion ?? await schemas.GetByCodeAsync(document.SchemaVersion?.Code ?? string.Empty, cancellationToken);
+        // Версия документа уже пришла вместе с ним: без неё ищем по виду и коду.
+        var schema = document.SchemaVersion
+                     ?? await schemas.GetByCodeAsync(document.Kind, document.SchemaVersion?.Code ?? string.Empty, cancellationToken);
 
         return Result<DocumentCompletionDto>.Success(Completion(document, schema));
     }
@@ -262,23 +277,7 @@ public sealed class DocumentEditorService(
 
         var checks = document.Checks
             .OrderByDescending(check => check.CheckedAt)
-            .Select(check => new DocumentCheckDto(
-                check.Id,
-                check.Ok,
-                schemaCode,
-                check.CheckedAt,
-                check.UpdatedBy,
-                check.Issues
-                    .Select(issue => new DocumentCheckIssueDto(
-                        issue.Field ?? string.Empty,
-                        issue.Section is { } section ? DocumentSections.ToCode(section) : string.Empty,
-                        issue.Code,
-                        issue.Severity.ToString(),
-                        issue.Message,
-                        XmlPath: null))
-                    .ToArray(),
-                check.ErrorCount,
-                check.WarningCount))
+            .Select(check => DocumentCheckRules.ToDto(check, schemaCode, document.DataVersion))
             .ToArray();
 
         return Result<IReadOnlyList<DocumentCheckDto>>.Success(checks);
@@ -353,7 +352,7 @@ public sealed class DocumentEditorService(
                            ?? await organizations.GetByIdAsync(document.OrganizationId, cancellationToken);
 
         var schema = document.SchemaVersion
-                     ?? await schemas.GetByCodeAsync(document.SchemaVersion?.Code ?? string.Empty, cancellationToken);
+                     ?? await schemas.GetByCodeAsync(document.Kind, document.SchemaVersion?.Code ?? string.Empty, cancellationToken);
 
         var listItem = new DocumentListItemDto(
             document.Id,
@@ -364,7 +363,9 @@ public sealed class DocumentEditorService(
             document.UpdatedBy,
             DocumentStatusCodes.ToCode(document.Status),
             document.SchemaVersion?.Code ?? string.Empty,
-            document.UpdatedAt);
+            document.UpdatedAt,
+            document.Kind,
+            document.SchemaVersion?.TitleOfKind ?? DocumentKinds.ToTitle(document.Kind) ?? document.Kind);
 
         return new DocumentDetailsDto(
             listItem,
@@ -387,10 +388,27 @@ public sealed class DocumentEditorService(
             document.CanDownloadXml);
     }
 
-    private static IReadOnlyList<DocumentSectionDto> Sections(Document document) =>
-        Enum.GetValues<DocumentSectionCode>()
+    /// <summary>Подпись раздела ПЗ: у комплекта без манифеста разделов другого источника нет.</summary>
+    private static string TitleOf(string code) => SchemaSectionTitles.Of(code);
+
+    /// <summary>
+    /// Разделы карточки: из манифеста версии, а без него — десять разделов ПЗ.
+    /// </summary>
+    private static IReadOnlyList<DocumentSectionDto> Sections(Document document)
+    {
+        var schema = document.SchemaVersion;
+
+        if (schema is { Sections.Count: > 0 })
+            return schema.Sections
+                .OrderBy(section => section.Order)
+                .ThenBy(section => section.Code, StringComparer.Ordinal)
+                .Select(section => DocumentSectionDto.From(document, section.Code, section.Title))
+                .ToArray();
+
+        return Enum.GetValues<DocumentSectionCode>()
             .Select(section => DocumentSectionDto.From(document, section))
             .ToArray();
+    }
 
     /// <summary>
     /// Прогресс по каталогу полей версии схемы: заполненным считается поле,
@@ -408,24 +426,23 @@ public sealed class DocumentEditorService(
         var filled = 0;
         var total = 0;
 
-        foreach (var section in Enum.GetValues<DocumentSectionCode>())
+        foreach (var code in SchemaSections.Codes(schema))
         {
-            var code = DocumentSections.ToCode(section);
-            var fields = SchemaFields.Of(schema, section);
+            var fields = SchemaFields.Of(schema, code);
 
             objects.TryGetValue(code, out var data);
 
             if (fields.Count == 0)
             {
                 // Нет каталога: единица измерения прогресса — сам раздел.
-                var isFilled = document.SectionData(section) is not null ? 1 : 0;
+                var isFilled = document.SectionData(code) is not null ? 1 : 0;
                 filled += isFilled;
                 total += 1;
                 sections.Add(new DocumentSectionCompletionDto(code, isFilled, 1, 0));
                 continue;
             }
 
-            var sectionFilled = fields.Count(field => HasValue(data, code, field.FieldId));
+            var sectionFilled = fields.Count(field => DocumentFields.HasValue(data, code, field.FieldId));
             var required = fields.Count(field => field.Required);
 
             filled += sectionFilled;
@@ -464,70 +481,6 @@ public sealed class DocumentEditorService(
 
         return result;
     }
-
-    /// <summary>
-    /// Поле заполнено: значение есть и оно не пустое.
-    /// </summary>
-    /// <remarks>
-    /// Идентификатор поля в каталоге — «раздел.поле» (<c>tep.area</c>), а внутри
-    /// раздела значение лежит по короткому имени (<c>area</c>). Проверяются оба
-    /// написания и вложенный путь — редактор может писать поле и в подобъект.
-    /// </remarks>
-    private static bool HasValue(JsonElement? section, string sectionCode, string fieldId)
-    {
-        if (section is not { ValueKind: JsonValueKind.Object } data)
-            return false;
-
-        foreach (var path in FieldPaths(sectionCode, fieldId))
-        {
-            if (TryGet(data, path, out var value))
-                return IsFilled(value);
-        }
-
-        return false;
-    }
-
-    /// <summary>Пути, по которым ищется значение: полный, короткий и вложенный.</summary>
-    private static IEnumerable<string> FieldPaths(string sectionCode, string fieldId)
-    {
-        yield return fieldId;
-
-        var prefix = sectionCode + ".";
-
-        if (fieldId.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            yield return fieldId[prefix.Length..];
-
-        var dot = fieldId.LastIndexOf('.');
-
-        if (dot > 0 && dot < fieldId.Length - 1)
-            yield return fieldId[(dot + 1)..];
-    }
-
-    /// <summary>Значение по пути «группа.поле»: промежуточные узлы — объекты.</summary>
-    private static bool TryGet(JsonElement data, string path, out JsonElement value)
-    {
-        value = default;
-        var current = data;
-
-        foreach (var part in path.Split('.'))
-        {
-            if (current.ValueKind != JsonValueKind.Object || !current.TryGetProperty(part, out current))
-                return false;
-        }
-
-        value = current;
-        return true;
-    }
-
-    /// <summary>Заполненным считается непустое значение любого типа.</summary>
-    private static bool IsFilled(JsonElement value) => value.ValueKind switch
-    {
-        JsonValueKind.Null or JsonValueKind.Undefined => false,
-        JsonValueKind.String => !string.IsNullOrWhiteSpace(value.GetString()),
-        JsonValueKind.Array => value.GetArrayLength() > 0,
-        JsonValueKind.Object => value.EnumerateObject().Any(),
-        _ => true,
-    };
 
     /// <summary>Документ организации пользователя: для чтения или для изменения.</summary>
     private async Task<Result<(Document Document, ActiveMembership Membership)>> ResolveAsync(

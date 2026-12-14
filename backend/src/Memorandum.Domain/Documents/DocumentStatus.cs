@@ -114,6 +114,26 @@ public static class DocumentSections
 
     public static string ToCode(DocumentSectionCode section) => Codes[section];
 
+    /// <summary>
+    /// Разбор кода без исключения: код раздела приходит и из запроса, и из каталога полей,
+    /// где уже проверен при публикации схемы.
+    /// </summary>
+    public static DocumentSectionCode? ParseCode(string? code)
+    {
+        if (string.IsNullOrWhiteSpace(code))
+            return null;
+
+        var normalized = code.Trim();
+
+        foreach (var pair in Codes)
+        {
+            if (string.Equals(pair.Value, normalized, StringComparison.OrdinalIgnoreCase))
+                return pair.Key;
+        }
+
+        return null;
+    }
+
     /// <summary>Разбор кода из запроса: неизвестный раздел — ошибка валидации.</summary>
     public static DocumentSectionCode Parse(string? code)
     {
@@ -124,7 +144,7 @@ public static class DocumentSections
 
         return pair.Key == 0
             ? throw new Common.ValidationException(
-                Common.ErrorCodes.SectionUnknown,
+                Common.ErrorCodes.SectionNotFound,
                 $"Неизвестный раздел «{normalized}»: допустимые — {string.Join(", ", All)}.")
             : pair.Key;
     }

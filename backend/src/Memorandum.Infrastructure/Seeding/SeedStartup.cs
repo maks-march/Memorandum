@@ -91,10 +91,11 @@ public sealed class SeedStartup(
 
         logger.LogInformation(
             "Сиды применены ({File}): организации +{Organizations}, пользователи +{Users}, " +
-            "версии схем +{Schemas}, проекты +{Projects}, документы +{Documents}",
+            "справочники +{Dictionaries}, версии схем +{Schemas}, проекты +{Projects}, документы +{Documents}",
             path,
             report.OrganizationsCreated,
             report.UsersCreated,
+            report.DictionariesCreated,
             report.SchemaVersionsCreated,
             report.ProjectsCreated,
             report.DocumentsCreated);

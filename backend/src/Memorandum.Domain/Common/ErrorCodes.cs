@@ -38,8 +38,9 @@ public static class ErrorCodes
     public const string DocumentNotVerified = "DOCUMENT_NOT_VERIFIED";
     public const string DocumentSchemaImmutable = "DOCUMENT_SCHEMA_IMMUTABLE";
     public const string DocumentTitleDuplicate = "DOCUMENT_TITLE_DUPLICATE";
+    /// <summary>Раздел не объявлен в манифесте версии: писать в него некуда.</summary>
+    public const string SectionNotFound = "SECTION_NOT_FOUND";
     public const string SectionDuplicate = "SECTION_DUPLICATE";
-    public const string SectionUnknown = "SECTION_UNKNOWN";
     public const string SectionRequired = "SECTION_REQUIRED";
     public const string SchemaMismatch = "SCHEMA_MISMATCH";
     public const string SchemaVersionInactive = "SCHEMA_VERSION_INACTIVE";
@@ -48,14 +49,36 @@ public static class ErrorCodes
     public const string ValidationFailed = "VALIDATION_FAILED";
     public const string XmlGenerationFailed = "XML_GENERATION_FAILED";
 
+    /// <summary>Проверено только то, что описано каталогом: часть разделов без полей.</summary>
+    public const string PartialCheck = "PARTIAL_CHECK";
+
+    // вложения документа
+    public const string FileTooLarge = "FILE_TOO_LARGE";
+    public const string FileTypeNotAllowed = "FILE_TYPE_NOT_ALLOWED";
+    public const string AttachmentLimit = "ATTACHMENT_LIMIT";
+
+    // манифест полей и комплект схемы
+    public const string ManifestNotFound = "MANIFEST_NOT_FOUND";
+    public const string ManifestInvalid = "MANIFEST_INVALID";
+    public const string SchemaNoXsd = "SCHEMA_NO_XSD";
+    public const string SchemaMultipleRoots = "SCHEMA_MULTIPLE_ROOTS";
+    public const string SchemaXslInvalid = "SCHEMA_XSL_INVALID";
+    public const string SchemaImmutable = "SCHEMA_IMMUTABLE";
+    public const string ZipUnsafePath = "ZIP_UNSAFE_PATH";
+
     // версии схем
     public const string SchemaNotFound = "SCHEMA_NOT_FOUND";
     public const string SchemaInactive = "SCHEMA_INACTIVE";
     public const string SchemaCompileFailed = "SCHEMA_COMPILE_FAILED";
     public const string SchemaInUse = "SCHEMA_IN_USE";
 
+    /// <summary>Код версии есть у нескольких видов документа: запрос без вида неоднозначен.</summary>
+    public const string SchemaAmbiguous = "SCHEMA_AMBIGUOUS";
+
     // импорт
     public const string ImportUnknownVersion = "IMPORT_UNKNOWN_VERSION";
+    /// <summary>Файл не разбирается как XML: DOCTYPE, внешние сущности, битая разметка.</summary>
+    public const string InvalidXml = "INVALID_XML";
     public const string ImportParseFailed = "IMPORT_PARSE_FAILED";
     public const string ImportPartial = "IMPORT_PARTIAL";
 

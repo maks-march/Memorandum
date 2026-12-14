@@ -7,6 +7,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Memorandum.Application.Abstractions;
+using Memorandum.Application.Common;
+using Memorandum.Infrastructure.Storage;
 using Memorandum.Application.Invitations;
 using Memorandum.Application.PasswordChange;
 using Memorandum.Domain.Interfaces;
@@ -39,6 +41,7 @@ public static class DependencyInjection
         services.AddDbContext<AppDbContext>(options => ConfigureProvider(options, connectionString));
 
         services.AddScoped<IUserRepository, UserRepository>();
+        services.AddScoped<IAdminLogRepository, AdminLogRepository>();
         services.AddScoped<IOrganizationRepository, OrganizationRepository>();
         services.AddScoped<IProjectRepository, ProjectRepository>();
         services.AddScoped<IDocumentRepository, DocumentRepository>();
@@ -46,6 +49,12 @@ public static class DependencyInjection
         services.AddScoped<ICredentialRepository, CredentialRepository>();
         services.AddScoped<IDictionaryRepository, DictionaryRepository>();
         services.AddScoped<IUnitOfWork, UnitOfWork>();
+        services.AddScoped<IAuditLog, AuditLog>();
+
+        // Вложения — файлы на томе: путь задаётся конфигурацией, по умолчанию рядом с приложением.
+        services.AddOptions<AttachmentStorageOptions>()
+            .Bind(configuration.GetSection(AttachmentStorageOptions.SectionName));
+        services.AddSingleton<IFileStorage, FileSystemAttachmentStorage>();
 
         // Ключи Data Protection — в БД и с общим именем приложения: иначе после деплоя
         // cookie и XSRF-токены «сами» перестают проверяться.

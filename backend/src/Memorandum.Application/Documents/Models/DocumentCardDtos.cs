@@ -37,11 +37,25 @@ public sealed record DocumentSectionDto(string Code, string Title, bool Filled, 
 {
     /// <summary>Раздел документа по коду перечисления: подпись берётся из каталога разделов.</summary>
     public static DocumentSectionDto From(Document document, DocumentSectionCode section) =>
-        new(
+        From(
+            document,
             DocumentSections.ToCode(section),
             DocumentSectionTitles.For(section),
-            document.SectionData(section) is not null,
-            document.SectionData(section));
+            section);
+
+    /// <summary>
+    /// Раздел по строковому коду: у комплекта второго вида документа разделы свои,
+    /// поэтому код и подпись приходят из манифеста, а не из перечисления.
+    /// </summary>
+    public static DocumentSectionDto From(Document document, string code, string title) =>
+        new(code, title, document.SectionData(code) is not null, document.SectionData(code));
+
+    private static DocumentSectionDto From(
+        Document document,
+        string code,
+        string title,
+        DocumentSectionCode section) =>
+        new(code, title, document.SectionData(section) is not null, document.SectionData(section));
 }
 
 /// <summary>Прогресс заполнения документа: проценты и разбивка по разделам.</summary>
@@ -91,15 +105,25 @@ public sealed record DocumentVersionDto(
     string Status);
 
 /// <summary>Замечание проверки: где и что не так.</summary>
+/// <param name="FieldId">Поле каталога; пусто у замечаний схемы.</param>
+/// <param name="Section">Раздел документа.</param>
+/// <param name="Code">Стабильный код правила.</param>
+/// <param name="Severity">Error или Warning.</param>
+/// <param name="Message">Текст для пользователя.</param>
+/// <param name="XmlPath">Путь в XML, куда попадает значение.</param>
+/// <param name="Contour">Контур: fields, rules или xsd.</param>
 public sealed record DocumentCheckIssueDto(
     string FieldId,
     string Section,
     string Code,
     string Severity,
     string Message,
-    string? XmlPath);
+    string? XmlPath,
+    string? Contour = null);
 
 /// <summary>Результат проверки документа: когда, по какой схеме, с какими замечаниями.</summary>
+/// <param name="Contours">Контуры, которыми выполнена проверка.</param>
+/// <param name="DataVersion">Номер проверенной правки содержимого.</param>
 public sealed record DocumentCheckDto(
     long Id,
     bool Ok,
@@ -108,7 +132,9 @@ public sealed record DocumentCheckDto(
     string? CheckedBy,
     IReadOnlyList<DocumentCheckIssueDto> Errors,
     int ErrorCount,
-    int WarningCount);
+    int WarningCount,
+    IReadOnlyList<string>? Contours = null,
+    int DataVersion = 0);
 
 /// <summary>Версия целиком: снимок содержимого нужен редактору для просмотра и диффа.</summary>
 public sealed record DocumentVersionDetailsDto(

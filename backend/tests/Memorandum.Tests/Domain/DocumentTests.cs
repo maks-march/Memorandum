@@ -21,7 +21,7 @@ public sealed class DocumentTests
     private static SchemaVersion NewSchema(bool isActive = true)
     {
         var version = SchemaVersion
-            .Register("01.07", "Редакция 01.07", TestHelpers.Now, TestHelpers.Now)
+            .Register(DocumentKinds.Default, null, "01.07", "Редакция 01.07", TestHelpers.Now, TestHelpers.Now)
             .WithId(SchemaVersionId);
 
         if (!isActive)
@@ -112,7 +112,7 @@ public sealed class DocumentTests
     {
         var document = NewDocument();
         var otherSchema = SchemaVersion
-            .Register("01.06", "Редакция 01.06", TestHelpers.Now, TestHelpers.Now)
+            .Register(DocumentKinds.Default, null, "01.06", "Редакция 01.06", TestHelpers.Now, TestHelpers.Now)
             .WithId(SchemaVersionId + 1);
 
         var exception = Assert.Throws<ConflictException>(() => document.ChangeSchema(otherSchema));
@@ -144,6 +144,63 @@ public sealed class DocumentTests
             document.FillSection(DocumentSectionCode.Object, "{ не json", TestHelpers.Now));
 
         Assert.Equal(ErrorCodes.InvalidFormat, exception.Code);
+    }
+
+    [Fact]
+    public void Attachment_keeps_check_valid_and_reports_missing_file()
+    {
+        var document = NewDocument();
+        document.RecordCheck(true, [], TestHelpers.Now);
+
+        var attachment = document.AddAttachment(
+            "Акт обследования.pdf",
+            "application/pdf",
+            2048,
+            new string('a', 64),
+            DocumentSectionCode.Basis,
+            TestHelpers.Later,
+            fieldId: "basis.documents.file",
+            uploadedByUserId: MemberId,
+            createdBy: "Иван");
+
+        Assert.Equal("Акт обследования.pdf", attachment.FileName);
+        // Ключ в хранилище — организация, документ и хеш: один файл хранится один раз.
+        Assert.EndsWith("/" + new string('a', 64), attachment.StorageKey);
+        Assert.Equal(3, attachment.StorageKey.Split('/').Length);
+        Assert.Single(document.Attachments);
+
+        // Файл не входит в XML: скачивание выгрузки после загрузки вложения открыто.
+        Assert.True(document.CanDownloadXml);
+
+        var removed = document.RemoveAttachment(attachment.Id, TestHelpers.Later);
+        Assert.Equal(attachment.Id, removed.Id);
+        Assert.Empty(document.Attachments);
+    }
+
+    [Fact]
+    public void Attachment_size_type_and_limit_are_enforced()
+    {
+        var document = NewDocument();
+
+        var big = Assert.Throws<ValidationException>(() => document.AddAttachment(
+            "акт.pdf", "application/pdf", DocumentAttachment.MaxSizeBytes + 1, new string('a', 64),
+            DocumentSectionCode.Basis, TestHelpers.Now));
+        Assert.Equal(ErrorCodes.FileTooLarge, big.Code);
+
+        var executable = Assert.Throws<ValidationException>(() => document.AddAttachment(
+            "setup.exe", "application/octet-stream", 10, new string('b', 64),
+            DocumentSectionCode.Basis, TestHelpers.Now));
+        Assert.Equal(ErrorCodes.FileTypeNotAllowed, executable.Code);
+
+        for (var index = 0; index < DocumentAttachment.MaxPerDocument; index++)
+            document.AddAttachment(
+                $"акт-{index}.pdf", "application/pdf", 10, $"{index:x64}",
+                DocumentSectionCode.Basis, TestHelpers.Now);
+
+        var limit = Assert.Throws<ConflictException>(() => document.AddAttachment(
+            "лишний.pdf", "application/pdf", 10, new string('c', 64),
+            DocumentSectionCode.Basis, TestHelpers.Now));
+        Assert.Equal(ErrorCodes.AttachmentLimit, limit.Code);
     }
 
     [Fact]
@@ -189,10 +246,11 @@ public sealed class DocumentTests
         var document = NewDocument();
 
         var check = document.RecordCheck(true, [], TestHelpers.Now);
-        var artifact = document.RecordXml(check, new string('b', 64), 2048, TestHelpers.Now);
+        var artifact = document.RecordXml(check, new string('b', 64), 2048, TestHelpers.Now, content: "<Документ />");
 
         Assert.Equal(DocumentStatus.Verified, document.Status);
         Assert.Equal(2048, artifact.SizeBytes);
+        Assert.Equal("<Документ />", artifact.Content);
         Assert.Single(document.XmlArtifacts);
         Assert.True(document.CanDownloadXml);
     }

@@ -9,7 +9,8 @@ public sealed record SeedData(
     SeedOrganization? Organization,
     IReadOnlyList<SeedUser> Users,
     IReadOnlyList<SeedSchemaVersion> SchemaVersions,
-    IReadOnlyList<SeedProject> Projects);
+    IReadOnlyList<SeedProject> Projects,
+    IReadOnlyList<SeedDictionaryItem>? Dictionaries = null);
 
 /// <summary>Организация, в которую попадают пользователи и проекты из файла.</summary>
 public sealed record SeedOrganization(
@@ -34,7 +35,11 @@ public sealed record SeedSchemaVersion(
     string? Title,
     DateTime EffectiveFrom,
     bool IsDefault,
-    bool IsActive);
+    bool IsActive,
+    /// <summary>Вид документа; в сиде не указан — пояснительная записка.</summary>
+    string? Kind = null,
+    /// <summary>Название вида: у встроенных видов берётся из домена, у загруженных — из сида.</summary>
+    string? KindTitle = null);
 
 /// <summary>Проект организации и документы в нём.</summary>
 public sealed record SeedProject(
@@ -46,5 +51,26 @@ public sealed record SeedProject(
     string? Code,
     IReadOnlyList<SeedDocument> Documents);
 
-/// <summary>Документ проекта; статус задаётся результатом проверки, как в домене.</summary>
-public sealed record SeedDocument(string? Title, string? SchemaCode, string? Status);
+/// <summary>
+/// Документ проекта; статус задаётся результатом проверки, как в домене.
+/// Содержимое разделов заполняется до проверки: иначе «проверенный» документ
+/// не прошёл бы собственную проверку.
+/// </summary>
+public sealed record SeedDocument(
+    string? Title,
+    string? SchemaCode,
+    string? Status,
+    string? Data = null);
+
+/// <summary>
+/// Элемент справочника: общие справочники сервиса и значения, которые схема
+/// приносит с собой (привязка к версии обязательна для <c>xsd</c>-словарей).
+/// </summary>
+public sealed record SeedDictionaryItem(
+    string? Kind,
+    string? Code,
+    string? Name,
+    string? ParentCode = null,
+    string? Version = null,
+    int SortOrder = 0,
+    string? ReferenceCode = null);

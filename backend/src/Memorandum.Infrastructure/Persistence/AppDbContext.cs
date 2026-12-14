@@ -49,6 +49,8 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
 
     public DbSet<AuditEntry> AuditEntries => Set<AuditEntry>();
 
+    public DbSet<DocumentAttachment> Attachments => Set<DocumentAttachment>();
+
     public DbSet<AppError> AppErrors => Set<AppError>();
 
     /// <summary>Ключи Data Protection: cookie и анти-CSRF токены переживают рестарт.</summary>

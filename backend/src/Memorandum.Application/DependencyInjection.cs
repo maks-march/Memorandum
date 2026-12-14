@@ -1,5 +1,6 @@
 using FluentValidation;
 using Microsoft.Extensions.DependencyInjection;
+using Memorandum.Application.Administration;
 using Memorandum.Application.Auth;
 using Memorandum.Application.PasswordChange;
 using Memorandum.Application.PasswordChange.Models;
@@ -19,6 +20,7 @@ using Memorandum.Application.Documents;
 using Memorandum.Application.Documents.Models;
 using Memorandum.Application.Documents.Validators;
 using Memorandum.Application.Schemas;
+using Memorandum.Application.Schemas.Validators;
 
 namespace Memorandum.Application;
 
@@ -38,9 +40,22 @@ public static class DependencyInjection
         services.AddScoped<IProjectCardService, ProjectCardService>();
         services.AddScoped<IDocumentService, DocumentService>();
         services.AddScoped<IDocumentEditorService, DocumentEditorService>();
+        services.AddScoped<IDocumentValidationService, DocumentValidationService>();
+        services.AddScoped<IDocumentXmlService, DocumentXmlService>();
+        services.AddScoped<IDocumentPreviewService, DocumentPreviewService>();
+        services.AddScoped<IDocumentAttachmentService, DocumentAttachmentService>();
+        services.AddScoped<IDocumentImportService, DocumentImportService>();
         services.AddScoped<ISchemaVersionService, SchemaVersionService>();
+        services.AddScoped<ISchemaPackageService, SchemaPackageService>();
+        services.AddScoped<ISchemaAdminService, SchemaAdminService>();
         services.AddScoped<IOrganizationService, OrganizationService>();
+        services.AddScoped<IAdminDirectoryService, AdminDirectoryService>();
         services.AddScoped<IDictionaryService, DictionaryService>();
+        services.AddScoped<IDictionaryCatalogService, DictionaryCatalogService>();
+
+        // Комплект XSD компилируется секундами: набор живёт в памяти процесса,
+        // поэтому кэш — singleton, а не срез запроса.
+        services.AddSingleton<Documents.Xml.SchemaSetCache>();
 
         services.AddScoped<IValidator<RegisterRequest>, RegisterRequestValidator>();
         services.AddScoped<IValidator<LoginRequest>, LoginRequestValidator>();
@@ -52,6 +67,7 @@ public static class DependencyInjection
         services.AddScoped<IValidator<ProjectEditRequestFields>, ProjectEditValidator>();
         services.AddScoped<IValidator<DocumentPageRequest>, DocumentPageRequestValidator>();
         services.AddScoped<IValidator<CreateDocumentRequest>, CreateDocumentRequestValidator>();
+        services.AddScoped<IValidator<UploadSchemaVersionRequest>, UploadSchemaVersionRequestValidator>();
 
         return services;
     }

@@ -27,4 +27,7 @@ public interface IOrganizationService
         long userId,
         UpdateMemberRequest request,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Исключение сотрудника из организации: только администратор организации.</summary>
+    Task<Result> RemoveMemberAsync(long userId, CancellationToken cancellationToken = default);
 }

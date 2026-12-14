@@ -16,6 +16,12 @@ public enum DictionaryKind
 
     /// <summary>Каталог ТЭП: подсказки по типу объекта.</summary>
     TepCatalog = 4,
+
+    /// <summary>
+    /// Значение справочника схемы: выгружается из XSD при компиляции комплекта.
+    /// Отдельный вид, потому что такие значения привязаны к версии схемы.
+    /// </summary>
+    Reference = 5,
 }
 
 /// <summary>
@@ -27,10 +33,13 @@ public enum DictionaryKind
 /// </remarks>
 public sealed class Dictionary : AuditableEntity
 {
-    public const int CodeMaxLength = 20;
+    // Код значения из XSD бывает длиннее кода региона: держим общий запас.
+    public const int CodeMaxLength = 64;
     public const int NameMaxLength = 300;
     public const int ParentCodeMaxLength = 20;
-    public const int VersionMaxLength = 20;
+    // Версия набора — код схемы: он бывает длиннее двух чисел («01.32-а3f9c21»).
+    public const int VersionMaxLength = 40;
+    public const int ReferenceCodeMaxLength = 64;
 
     private Dictionary()
     {
@@ -52,6 +61,13 @@ public sealed class Dictionary : AuditableEntity
     public string Version { get; private set; } = null!;
 
     public int SortOrder { get; private set; }
+
+    /// <summary>
+    /// Код справочника схемы (<c>land-categories</c>, <c>work-types</c>): заполнен только
+    /// у значений из XSD. Общие справочники (<see cref="DictionaryKind.Region"/> и др.)
+    /// живут без него и различаются видом.
+    /// </summary>
+    public string? ReferenceCode { get; private set; }
 
     public static Dictionary Create(
         DictionaryKind kind,
@@ -76,6 +92,17 @@ public sealed class Dictionary : AuditableEntity
 
         item.MarkCreated(utcNow, createdBy);
         return item;
+    }
+
+    /// <summary>
+    /// Привязка значения к справочнику схемы: значения XSD принадлежат версии схемы
+    /// и наполняются компиляцией комплекта, а не загрузкой файлов справочника.
+    /// </summary>
+    public void SetReference(string? referenceCode, DateTime utcNow, string? updatedBy = null)
+    {
+        ReferenceCode = Guard.Optional(referenceCode, "Код справочника", ReferenceCodeMaxLength);
+        Kind = ReferenceCode is null ? Kind : DictionaryKind.Reference;
+        Touch(utcNow, updatedBy);
     }
 
     public void Rename(string? name, DateTime utcNow, string? updatedBy = null)

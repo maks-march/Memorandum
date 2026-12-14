@@ -14,7 +14,10 @@ public sealed record DocumentListItemDto(
     string? Author,
     string Status,
     string SchemaCode,
-    DateTime UpdatedAt);
+    DateTime UpdatedAt,
+    /// <summary>Вид документа: код и подпись рядом с кодом схемы.</summary>
+    string Kind,
+    string KindTitle);
 
 public sealed record DocumentPageDto(
     IReadOnlyList<DocumentListItemDto> Items,

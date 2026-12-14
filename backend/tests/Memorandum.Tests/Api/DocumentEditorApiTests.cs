@@ -1,3 +1,4 @@
+using Memorandum.Domain.Documents;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -109,7 +110,7 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
             JsonContent.Create(new FillSectionHttpRequest("{}")));
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Contains("SECTION_UNKNOWN", await response.Content.ReadAsStringAsync());
+        Assert.Contains("SECTION_NOT_FOUND", await response.Content.ReadAsStringAsync());
     }
 
     [Fact]
@@ -123,7 +124,7 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
             JsonContent.Create(new FillSectionHttpRequest("{ это не json")));
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Contains("INVALID_FORMAT", await response.Content.ReadAsStringAsync());
+        Assert.Contains("Содержимое раздела", await response.Content.ReadAsStringAsync());
     }
 
     [Fact]
@@ -350,6 +351,495 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
     }
 
     [Fact]
+    public async Task Validate_without_required_field_returns_errors_and_marks_document()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        // В каталоге схемы обязательна только площадь: без неё проверка не проходит.
+        using var response = await session.PostAsync($"/api/v1/documents/{documentId}/validate", body: null);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var check = await response.Content.ReadFromJsonAsync<DocumentCheckHttpResponse>(Json);
+
+        Assert.False(check!.Ok);
+        Assert.Equal(1, check.Counts.Errors);
+
+        // Errors — все замечания проверки: у раздела без каталога это предупреждение.
+        var error = Assert.Single(check.Errors.Where(issue => issue.Severity == "Error").ToArray());
+
+        Assert.Equal("required_missing", error.Code);
+        Assert.Equal("tep.area", error.FieldId);
+        Assert.Equal("tep", error.Section);
+        Assert.NotEqual(default, check.CheckedAt);
+
+        using var card = await session.GetAsync($"/api/v1/documents/{documentId}");
+
+        var details = await card.Content.ReadFromJsonAsync<DocumentDetailsHttpResponse>(Json);
+
+        Assert.Equal("has_errors", details!.Document.Status);
+        Assert.False(details.CanDownloadXml);
+    }
+
+    [Fact]
+    public async Task Validate_with_filled_catalog_passes_and_allows_xml()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var filled = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"1200,5"}""")));
+        filled.EnsureSuccessStatusCode();
+
+        using var response = await session.PostAsync($"/api/v1/documents/{documentId}/validate", body: null);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var check = await response.Content.ReadFromJsonAsync<DocumentCheckHttpResponse>(Json);
+
+        Assert.True(
+            check!.Ok,
+            string.Join("; ", check.Errors.Select(issue => $"{issue.Code}: {issue.Message}")));
+        Assert.Equal(0, check.Counts.Errors);
+        Assert.Equal(9, check.Counts.Warnings);
+        Assert.All(check.Errors, issue => Assert.Equal("PARTIAL_CHECK", issue.Code));
+
+        using var card = await session.GetAsync($"/api/v1/documents/{documentId}");
+
+        var details = await card.Content.ReadFromJsonAsync<DocumentDetailsHttpResponse>(Json);
+
+        Assert.Equal("verified", details!.Document.Status);
+        Assert.True(details.CanDownloadXml);
+    }
+
+    [Fact]
+    public async Task Validate_rejects_wrong_number_in_catalog_field()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var filled = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"много"}""")));
+        filled.EnsureSuccessStatusCode();
+
+        using var response = await session.PostAsync($"/api/v1/documents/{documentId}/validate", body: null);
+
+        var check = await response.Content.ReadFromJsonAsync<DocumentCheckHttpResponse>(Json);
+
+        Assert.False(check!.Ok);
+        Assert.Equal(1, check.Counts.Errors);
+        var error = Assert.Single(check.Errors.Where(issue => issue.Severity == "Error").ToArray());
+
+        Assert.Equal("kind_invalid", error.Code);
+        // Замечание приходит из контура полей с адресом поля и путём в XML.
+        Assert.Equal("fields", error.Contour);
+        Assert.Equal("/Документ/ТЭП/Площадь", error.XmlPath);
+    }
+
+    [Fact]
+    public async Task Validate_writes_history_and_opening_document_resets_status()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var first = await session.PostAsync($"/api/v1/documents/{documentId}/validate", body: null);
+        first.EnsureSuccessStatusCode();
+
+        using var history = await session.GetAsync($"/api/v1/documents/{documentId}/checks");
+        var checks = await history.Content.ReadFromJsonAsync<DocumentCheckHttpResponse[]>(Json);
+
+        Assert.Single(checks!);
+
+        using var edit = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"1200"}""")));
+        edit.EnsureSuccessStatusCode();
+
+        // Правка содержимого снимает результат проверки: XML по устаревшим данным не выгружается.
+        using var card = await session.GetAsync($"/api/v1/documents/{documentId}");
+        var details = await card.Content.ReadFromJsonAsync<DocumentDetailsHttpResponse>(Json);
+
+        Assert.Equal("draft", details!.Document.Status);
+        Assert.False(details.CanDownloadXml);
+    }
+
+    [Fact]
+    public async Task Archived_document_cannot_be_validated()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var archived = await session.PostAsync($"/api/v1/documents/{documentId}/archive", body: null);
+        archived.EnsureSuccessStatusCode();
+
+        using var response = await session.PostAsync($"/api/v1/documents/{documentId}/validate", body: null);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Contains("DOCUMENT_ARCHIVED", await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Viewer_cannot_validate_document()
+    {
+        var (admin, documentId) = await CreateDocumentAsync();
+
+        var invite = await admin.IssueInviteCodeAsync(OrganizationRole.Viewer);
+        var viewer = await Session.StartAsync(Client);
+        var email = $"viewer-validate-{Guid.NewGuid():N}@example.ru";
+        await viewer.AcceptInviteAsync(invite.Code, email);
+        await viewer.LoginAsync(email);
+
+        using var response = await viewer.PostAsync($"/api/v1/documents/{documentId}/validate", body: null);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Xml_is_saved_from_successful_check_and_returned_as_file()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        await FillAndValidateAsync(session, documentId);
+
+        using var saved = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+
+        var raw = await saved.Content.ReadAsStringAsync();
+        Assert.True(
+            saved.StatusCode == HttpStatusCode.Created,
+            $"XML не сохранён ({(int)saved.StatusCode}): {raw}");
+
+        var artifact = JsonSerializer.Deserialize<DocumentXmlArtifactHttpResponse>(raw, Json)!;
+
+        Assert.Equal(64, artifact.Sha256.Length);
+        Assert.True(artifact.SizeBytes > 0);
+        Assert.EndsWith(".xml", artifact.FileName);
+
+        using var file = await session.GetAsync($"/api/v1/documents/{documentId}/xml/download");
+
+        Assert.Equal(HttpStatusCode.OK, file.StatusCode);
+        Assert.Equal("application/xml", file.Content.Headers.ContentType?.MediaType);
+        // Кириллица в имени файла передаётся в filename*: ASCII-вариант ASP.NET заменяет на «_».
+        Assert.Equal(
+            artifact.FileName,
+            Uri.UnescapeDataString(file.Content.Headers.ContentDisposition!.FileNameStar ?? string.Empty));
+
+        var xml = await file.Content.ReadAsStringAsync();
+
+        Assert.Contains("Документ", xml);
+        Assert.Contains("1200.5", xml);
+        Assert.Equal(artifact.SizeBytes, System.Text.Encoding.UTF8.GetByteCount(xml));
+    }
+
+    [Fact]
+    public async Task Saved_xml_is_not_duplicated_on_repeat()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        await FillAndValidateAsync(session, documentId);
+
+        using var first = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+        using var second = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+
+        var firstArtifact = await first.Content.ReadFromJsonAsync<DocumentXmlArtifactHttpResponse>(Json);
+        var secondArtifact = await second.Content.ReadFromJsonAsync<DocumentXmlArtifactHttpResponse>(Json);
+
+        Assert.Equal(firstArtifact!.Id, secondArtifact!.Id);
+        Assert.Equal(firstArtifact.Sha256, secondArtifact.Sha256);
+    }
+
+    [Fact]
+    public async Task Xml_requires_successful_check()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        // Документ не проверяли: собирать нечего.
+        using var notChecked = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+
+        Assert.Equal(HttpStatusCode.Conflict, notChecked.StatusCode);
+        Assert.Contains("DOCUMENT_NOT_VERIFIED", await notChecked.Content.ReadAsStringAsync());
+
+        // Проверка с ошибками тоже не даёт XML.
+        using var failed = await session.PostAsync($"/api/v1/documents/{documentId}/validate", body: null);
+        failed.EnsureSuccessStatusCode();
+
+        using var afterFailedCheck = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+
+        // Скачивание закрыто: проверка не подтвердила содержимое.
+        using var download = await session.GetAsync($"/api/v1/documents/{documentId}/xml/download");
+
+        // Просмотр доступен всегда: он не создаёт артефакт и не обещает валидность.
+        using var view = await session.GetAsync($"/api/v1/documents/{documentId}/xml");
+
+        Assert.Equal(HttpStatusCode.Conflict, afterFailedCheck.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, download.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, view.StatusCode);
+    }
+
+    [Fact]
+    public async Task Saved_artifact_has_location_and_versions()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        await FillAndValidateAsync(session, documentId);
+
+        using var saved = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+
+        Assert.Equal(HttpStatusCode.Created, saved.StatusCode);
+
+        var artifact = await saved.Content.ReadFromJsonAsync<DocumentXmlArtifactHttpResponse>(Json);
+
+        // Адрес выгрузки приходит и в заголовке, и в теле: по нему скачивается именно этот файл.
+        Assert.Equal($"/documents/{documentId}/xml/{artifact!.Sha256}", artifact.Location);
+        Assert.Equal(artifact.Location, saved.Headers.Location!.OriginalString);
+        Assert.Equal("01.07", artifact.SchemaCode);
+        Assert.True(artifact.SerializerVersion > 0);
+        Assert.True(artifact.DataVersion > 0);
+
+        // Имя файла: вид, версия схемы, документ и первые восемь символов хеша.
+        Assert.Equal($"ПЗ-01.07-{documentId}-{artifact.Sha256[..8]}.xml", artifact.FileName);
+
+        // Повторное сохранение того же файла не создаёт новую выгрузку.
+        using var again = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+
+        var second = await again.Content.ReadFromJsonAsync<DocumentXmlArtifactHttpResponse>(Json);
+
+        Assert.Equal(artifact.Id, second!.Id);
+    }
+
+    [Fact]
+    public async Task Artifact_is_downloaded_by_hash_with_version_headers()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        await FillAndValidateAsync(session, documentId);
+
+        using var saved = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+        var artifact = await saved.Content.ReadFromJsonAsync<DocumentXmlArtifactHttpResponse>(Json);
+
+        using var file = await session.GetAsync($"/api/v1/documents/{documentId}/xml/{artifact!.Sha256}");
+
+        Assert.Equal(HttpStatusCode.OK, file.StatusCode);
+        Assert.Equal($"\"{artifact.Sha256}\"", file.Headers.ETag!.Tag);
+
+        Assert.Equal("01.07", Assert.Single(file.Headers.GetValues("X-Schema-Version")));
+        Assert.Equal(
+            artifact.SerializerVersion.ToString(),
+            Assert.Single(file.Headers.GetValues("X-Serializer-Version")));
+
+        var content = await file.Content.ReadAsStringAsync();
+
+        // Формат выгрузки фиксирован: декларация, перевод строки \n, никакого BOM.
+        Assert.StartsWith("<?xml version=\"1.0\" encoding=\"utf-8\"?>", content.TrimStart('\uFEFF'));
+        Assert.DoesNotContain("\r\n", content);
+
+        // Чужой хеш — 404: артефакт по нему не собирался.
+        using var unknown = await session.GetAsync(
+            $"/api/v1/documents/{documentId}/xml/{new string('0', 64)}");
+
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+    }
+
+    [Fact]
+    public async Task Xml_rendering_is_deterministic()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        await FillAndValidateAsync(session, documentId);
+
+        using var first = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+        var artifact = await first.Content.ReadFromJsonAsync<DocumentXmlArtifactHttpResponse>(Json);
+
+        using var view = await session.GetAsync($"/api/v1/documents/{documentId}/xml");
+        var content = await view.Content.ReadAsStringAsync();
+
+        // Тот же data и та же версия сериализатора дают тот же sha256.
+        var hash = Convert.ToHexStringLower(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(content)));
+
+        Assert.Equal(artifact!.Sha256, hash);
+        Assert.Equal("text/xml", view.Content.Headers.ContentType?.MediaType);
+        Assert.Null(view.Content.Headers.ContentDisposition);
+    }
+
+    [Fact]
+    public async Task Xml_of_edited_document_requires_new_check()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        await FillAndValidateAsync(session, documentId);
+
+        using var saved = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+        saved.EnsureSuccessStatusCode();
+
+        // После правки документа прежний артефакт остаётся, но новый по нему не собирается.
+        using var edit = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"999"}""")));
+        edit.EnsureSuccessStatusCode();
+
+        using var response = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Viewer_can_read_xml_but_not_save_it()
+    {
+        var (admin, documentId) = await CreateDocumentAsync();
+
+        await FillAndValidateAsync(admin, documentId);
+
+        using var saved = await admin.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+        saved.EnsureSuccessStatusCode();
+
+        var invite = await admin.IssueInviteCodeAsync(OrganizationRole.Viewer);
+        var viewer = await Session.StartAsync(Client);
+        var email = $"viewer-xml-{Guid.NewGuid():N}@example.ru";
+        await viewer.AcceptInviteAsync(invite.Code, email);
+        await viewer.LoginAsync(email);
+
+        using var file = await viewer.GetAsync($"/api/v1/documents/{documentId}/xml/download");
+        using var save = await viewer.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);
+
+        Assert.Equal(HttpStatusCode.OK, file.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, save.StatusCode);
+    }
+
+    [Fact]
+    public async Task Preview_returns_header_participants_and_catalog_labels()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var filled = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"1200,5"}""")));
+        filled.EnsureSuccessStatusCode();
+
+        using var response = await session.GetAsync($"/api/v1/documents/{documentId}/preview");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var preview = await response.Content.ReadFromJsonAsync<DocumentPreviewHttpResponse>(Json);
+
+        Assert.Equal("Записка", preview!.Header.Title);
+        Assert.Equal("01.07", preview.Header.SchemaCode);
+        Assert.Equal("draft", preview.Header.Status);
+        Assert.Equal("Многоквартирный жилой дом", preview.Header.ObjectName);
+
+        // Десять разделов домена: пустые тоже приходят, чтобы форма показала весь документ.
+        Assert.Equal(10, preview.Sections.Count);
+
+        var tep = preview.Sections.Single(section => section.Code == "tep");
+
+        Assert.True(tep.Filled);
+        Assert.Equal(
+            ["Площадь", "Строительный объём"],
+            tep.Fields.Select(field => field.Label));
+        Assert.Equal("1200,5", tep.Fields[0].Value);
+        Assert.Equal(string.Empty, tep.Fields[1].Value);
+        Assert.Equal("/Документ/ТЭП/Площадь", tep.Fields[0].XmlPath);
+
+        var participants = preview.Sections.Single(section => section.Code == "participants");
+
+        Assert.False(participants.Filled);
+    }
+
+    [Fact]
+    public async Task Preview_is_available_for_unchecked_document()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var response = await session.GetAsync($"/api/v1/documents/{documentId}/preview");
+
+        var preview = await response.Content.ReadFromJsonAsync<DocumentPreviewHttpResponse>(Json);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.All(preview!.Sections, section => Assert.False(section.Filled));
+        Assert.Empty(preview.Participants);
+    }
+
+    [Fact]
+    public async Task Foreign_document_preview_is_hidden_behind_404()
+    {
+        var (owner, documentId) = await CreateDocumentAsync();
+        Assert.NotNull(owner);
+
+        var stranger = await Session.StartAsync(Client);
+        var email = $"stranger-preview-{Guid.NewGuid():N}@example.ru";
+        await stranger.RegisterAsync(email, "ООО Чужое");
+        await stranger.LoginAsync(email);
+
+        using var response = await stranger.GetAsync($"/api/v1/documents/{documentId}/preview");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Preview_html_uses_server_template_without_xsl()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var filled = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"1200,5"}""")));
+        filled.EnsureSuccessStatusCode();
+
+        using var response = await session.GetAsync($"/api/v1/documents/{documentId}/preview.html");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("text/html", response.Content.Headers.ContentType?.MediaType);
+
+        var html = await response.Content.ReadAsStringAsync();
+
+        Assert.Contains("<h1>Записка</h1>", html);
+        Assert.Contains("Технико-экономические показатели", html);
+        Assert.Contains("1200,5", html);
+        Assert.Contains("Строительный объём", html);
+        Assert.Contains("не заполнено", html);
+    }
+
+    [Fact]
+    public async Task Preview_html_escapes_values()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        using var filled = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"volume":"<script>alert(1)</script>"}""")));
+        filled.EnsureSuccessStatusCode();
+
+        using var response = await session.GetAsync($"/api/v1/documents/{documentId}/preview.html");
+
+        var html = await response.Content.ReadAsStringAsync();
+
+        Assert.DoesNotContain("<script>alert", html);
+        Assert.Contains("&lt;script&gt;", html);
+    }
+
+    [Fact]
+    public async Task Foreign_document_preview_html_is_hidden_behind_404()
+    {
+        var (owner, documentId) = await CreateDocumentAsync();
+        Assert.NotNull(owner);
+
+        var stranger = await Session.StartAsync(Client);
+        var email = $"stranger-html-{Guid.NewGuid():N}@example.ru";
+        await stranger.RegisterAsync(email, "ООО Чужое");
+        await stranger.LoginAsync(email);
+
+        using var response = await stranger.GetAsync($"/api/v1/documents/{documentId}/preview.html");
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Create_document_requires_antiforgery_token()
     {
         var (session, documentId) = await CreateDocumentAsync();
@@ -529,6 +1019,25 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
     }
 
     /// <summary>Версия схемы 01.07 с каталогом полей: без неё документ не создать.</summary>
+    /// <summary>Заполняет ТЭП и проводит успешную проверку: только после неё собирается XML.</summary>
+    private static async Task FillAndValidateAsync(Session session, long documentId)
+    {
+        using var filled = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"1200,5"}""")));
+        filled.EnsureSuccessStatusCode();
+
+        using var check = await session.PostAsync($"/api/v1/documents/{documentId}/validate", body: null);
+
+        var raw = await check.Content.ReadAsStringAsync();
+        Assert.True(check.StatusCode == HttpStatusCode.OK, $"Проверка не прошла ({(int)check.StatusCode}): {raw}");
+
+        var result = JsonSerializer.Deserialize<DocumentCheckHttpResponse>(raw, Json)!;
+
+        Assert.True(result.Ok, string.Join("; ", result.Errors.Select(issue => $"{issue.Code}: {issue.Message}")));
+    }
+
     private async Task EnsureSchemaAsync()
     {
         await using var context = _fixture.NewContext();
@@ -537,21 +1046,61 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
             return;
 
         var now = DateTime.UtcNow;
-        var schema = SchemaVersion.Register("01.07", "Редакция 01.07", now, now, "test");
+        var schema = SchemaVersion.Register(DocumentKinds.Default, null, "01.07", "Редакция 01.07", now, now, "test");
 
-        // Два поля ТЭП: по ним проверяется прогресс и заполнение раздела.
-        // Файл комплекта не нужен: каталог полей публикуется отдельно от выгрузки XSD.
+        // Два поля ТЭП: по ним проверяется прогресс, заполнение раздела и выгрузка XML.
         schema.Publish(
             new string('a', 64),
             [new SchemaFile(SchemaFileKind.Xsd, "01.07.xsd", "01.07.xsd", 100, new string('b', 64), null)],
             [
-                new SchemaField("tep.area", "tep", "Площадь", FieldKind.Number, required: true, sortOrder: 1),
-                new SchemaField("tep.volume", "tep", "Строительный объём", FieldKind.Number, required: false, sortOrder: 2),
+                SchemaField.Define(
+                    "tep.area", "tep", "Площадь", FieldKind.Number,
+                    required: true, sortOrder: 1, xmlPath: "/Документ/ТЭП/Площадь"),
+                SchemaField.Define(
+                    "tep.volume", "tep", "Строительный объём", FieldKind.Number,
+                    required: false, sortOrder: 2, xmlPath: "/Документ/ТЭП/Объём"),
             ],
             now,
             "test");
 
         context.SchemaVersions.Add(schema);
         await context.SaveChangesAsync();
+
+        // Файл комплекта хранится байтами: по нему проверяется собранный XML.
+        context.SchemaPackageFiles.Add(
+            new SchemaPackageFile(
+                schema,
+                SchemaFileKind.Xsd,
+                "01.07.xsd",
+                "application/xml",
+                System.Text.Encoding.UTF8.GetBytes(Xsd),
+                now,
+                "test"));
+
+        await context.SaveChangesAsync();
     }
+
+    /// <summary>Схема выгрузки: ТЭП с площадью и объёмом.</summary>
+    private const string Xsd = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                   targetNamespace="urn:memorandum:note:01.07"
+                   xmlns="urn:memorandum:note:01.07"
+                   elementFormDefault="qualified">
+          <xs:element name="Документ">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:element name="ТЭП" minOccurs="0">
+                  <xs:complexType>
+                    <xs:sequence>
+                      <xs:element name="Площадь" type="xs:decimal" minOccurs="0" />
+                      <xs:element name="Объём" type="xs:decimal" minOccurs="0" />
+                    </xs:sequence>
+                  </xs:complexType>
+                </xs:element>
+              </xs:sequence>
+            </xs:complexType>
+          </xs:element>
+        </xs:schema>
+        """;
 }

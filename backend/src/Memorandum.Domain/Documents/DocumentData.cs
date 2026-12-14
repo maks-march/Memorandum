@@ -17,20 +17,30 @@ public static class DocumentData
     };
 
     /// <summary>Содержимое раздела; <c>null</c>, если раздел не заполнялся.</summary>
-    public static string? Section(string? dataJson, DocumentSectionCode section)
+    public static string? Section(string? dataJson, DocumentSectionCode section) =>
+        Section(dataJson, DocumentSections.ToCode(section));
+
+    /// <summary>
+    /// Содержимое раздела по коду: ключом служит код из манифеста версии, поэтому
+    /// разделы второго вида документа работают без правок хранилища.
+    /// </summary>
+    public static string? Section(string? dataJson, string code)
     {
         var root = Parse(dataJson);
 
-        return root[DocumentSections.ToCode(section)] is { } node
+        return root[code] is { } node
             ? node.ToJsonString(Options)
             : null;
     }
 
     /// <summary>Заменяет содержимое раздела, не трогая остальные.</summary>
-    public static string WithSection(string? dataJson, DocumentSectionCode section, string? sectionJson)
+    public static string WithSection(string? dataJson, DocumentSectionCode section, string? sectionJson) =>
+        WithSection(dataJson, DocumentSections.ToCode(section), sectionJson);
+
+    /// <summary>Заменяет содержимое раздела по коду из манифеста.</summary>
+    public static string WithSection(string? dataJson, string code, string? sectionJson)
     {
         var root = Parse(dataJson);
-        var code = DocumentSections.ToCode(section);
 
         if (string.IsNullOrWhiteSpace(sectionJson))
         {

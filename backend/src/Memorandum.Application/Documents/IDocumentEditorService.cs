@@ -101,15 +101,44 @@ public interface IDocumentEditorService
         CancellationToken cancellationToken = default);
 }
 
+/// <summary>Коды разделов документа: из манифеста версии, а без них — разделы ПЗ.</summary>
+internal static class SchemaSections
+{
+    /// <summary>
+    /// Разделы версии в порядке вывода. Комплект без манифеста разделов описывает
+    /// пояснительную записку: у неё десять разделов, заданных доменом.
+    /// </summary>
+    public static IReadOnlyList<string> Codes(SchemaVersion? schema) =>
+        schema is { Sections.Count: > 0 }
+            ? schema.Sections
+                .OrderBy(section => section.Order)
+                .ThenBy(section => section.Code, StringComparer.Ordinal)
+                .Select(section => section.Code)
+                .ToArray()
+            : DocumentSections.All.ToArray();
+}
+
+/// <summary>Подписи разделов, объявленных перечислением: нужно комплектам без манифеста.</summary>
+internal static class SchemaSectionTitles
+{
+    /// <summary>Подпись раздела по коду из перечисления; неизвестный код возвращается как есть.</summary>
+    public static string Of(string code) =>
+        DocumentSections.ParseCode(code) is { } section ? DocumentSectionTitles.For(section) : code;
+}
+
 /// <summary>Каталог полей версии схемы: по нему считается прогресс заполнения.</summary>
 internal static class SchemaFields
 {
     /// <summary>Поля раздела из каталога версии схемы.</summary>
     public static IReadOnlyList<SchemaField> Of(SchemaVersion? schema, DocumentSectionCode section) =>
+        Of(schema, DocumentSections.ToCode(section));
+
+    /// <summary>Поля раздела по его коду: у второго вида документа разделы свои.</summary>
+    public static IReadOnlyList<SchemaField> Of(SchemaVersion? schema, string sectionCode) =>
         schema is null
             ? []
             : schema.Fields
-                .Where(field => string.Equals(field.Section, DocumentSections.ToCode(section), StringComparison.OrdinalIgnoreCase))
+                .Where(field => string.Equals(field.Section, sectionCode, StringComparison.OrdinalIgnoreCase))
                 .OrderBy(field => field.SortOrder)
                 .ToArray();
 }

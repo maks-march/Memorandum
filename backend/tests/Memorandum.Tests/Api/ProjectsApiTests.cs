@@ -225,7 +225,7 @@ public sealed class ProjectsApiTests : IClassFixture<ApiFixture>
 
         if (schema is null)
         {
-            schema = SchemaVersion.Register("01.07", "Редакция 01.07", now, now, "test");
+            schema = SchemaVersion.Register(DocumentKinds.Default, null, "01.07", "Редакция 01.07", now, now, "test");
             context.SchemaVersions.Add(schema);
         }
 

@@ -1,0 +1,214 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text.Json;
+using System.Xml;
+using System.Xml.Linq;
+using System.Xml.Schema;
+using Memorandum.Domain.Documents;
+using Memorandum.Domain.Schemas;
+
+namespace Memorandum.Application.Documents.Xml;
+
+/// <summary>Итог проверки XML по XSD комплекта.</summary>
+/// <param name="Xml">Собранный XML; <c>null</c>, если собрать не удалось.</param>
+/// <param name="Issues">Замечания XSD-валидации.</param>
+/// <param name="Error">Почему XML не собрался: комплект не компилировался или пустой.</param>
+/// <param name="TimedOut">Схема не уложилась в отведённое время.</param>
+public sealed record XmlValidationResult(
+    string? Xml,
+    IReadOnlyCollection<DocumentCheckIssue> Issues,
+    string? Error,
+    bool TimedOut = false)
+{
+    public bool IsBuilt => Xml is not null && Error is null;
+}
+
+/// <summary>
+/// Сборка XML по документу и проверка его по XSD из комплекта версии схемы.
+/// </summary>
+/// <remarks>
+/// Набор схем берётся из <see cref="SchemaSetCache"/>: компиляция 587 КБ XSD
+/// занимает секунды, а проверок на документ — десятки. Сама валидация ограничена
+/// по времени (<see cref="Timeout"/>): зависший разбор не должен держать запрос.
+/// </remarks>
+public sealed class DocumentXmlValidator(SchemaSetCache cache)
+{
+    /// <summary>Предел времени на XSD-контур: дольше — замечание <c>xsd_timeout</c>.</summary>
+    public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+
+    private readonly SchemaSetCache _cache = cache;
+
+    /// <summary>Собирает XML и проверяет его по комплекту схемы версии.</summary>
+    public XmlValidationResult Validate(string? dataJson, SchemaVersion? schema)
+    {
+        if (_cache.Get(schema) is not { } compiled)
+            return new XmlValidationResult(
+                null,
+                [],
+                schema is null
+                    ? "У документа нет версии схемы."
+                    : $"Комплект схемы {schema.Code} не загружен: проверка по XSD невозможна.");
+
+        XDocument document;
+
+        try
+        {
+            document = DocumentXmlBuilder.Build(dataJson, schema!);
+        }
+        catch (ArgumentException exception)
+        {
+            return new XmlValidationResult(null, [], $"XML не собирается по каталогу полей: {exception.Message}");
+        }
+
+        var issues = new ConcurrentBag<DocumentCheckIssue>();
+        var code = schema!.Code;
+
+        var task = Task.Run(() =>
+        {
+            try
+            {
+                document.Validate(compiled.Set, (_, args) =>
+                {
+                    var path = PathOf(args.Exception);
+
+                    issues.Add(Error(
+                        CodeOf(args.Exception, args.Message),
+                        args.Message,
+                        path,
+                        ExpectedOf(args.Exception),
+                        ActualOf(args.Exception)));
+                });
+            }
+            catch (XmlSchemaValidationException exception)
+            {
+                issues.Add(Error(
+                    DocumentIssueCodes.XsdType,
+                    exception.Message,
+                    PathOf(exception),
+                    expected: null,
+                    actual: null));
+            }
+        });
+
+        if (!task.Wait(Timeout))
+        {
+            // Задача не отменяется: XmlSchemaSet не умеет прерываться. Её результат
+            // просто не нужен — ответ считается по таймауту.
+            return new XmlValidationResult(
+                DocumentXmlBuilder.Format(document),
+                [
+                    Error(
+                        DocumentIssueCodes.XsdTimeout,
+                        $"Проверка по схеме {code} не уложилась в {Timeout.TotalSeconds:0} с.",
+                        path: null,
+                        expected: null,
+                        actual: null),
+                ],
+                Error: null,
+                TimedOut: true);
+        }
+
+        return new XmlValidationResult(
+            DocumentXmlBuilder.Format(document),
+            issues.OrderBy(issue => issue.XmlPath, StringComparer.Ordinal).ToArray(),
+            null);
+    }
+
+    private static DocumentCheckIssue Error(
+        string code,
+        string message,
+        string? path,
+        string? expected,
+        string? actual) =>
+        new(
+            DocumentIssueSeverity.Error,
+            code,
+            Build(message, expected, actual),
+            section: null,
+            field: null,
+            DocumentContour.Xsd,
+            path);
+
+    /// <summary>Сообщение с ожидаемым и фактическим значением: эксперту нужны оба.</summary>
+    private static string Build(string message, string? expected, string? actual)
+    {
+        var text = message;
+
+        if (expected is { Length: > 0 })
+            text += $" Ожидается: {expected}.";
+
+        if (actual is { Length: > 0 })
+            text += $" Получено: {actual}.";
+
+        return text.Length <= 500 ? text : text[..500];
+    }
+
+    /// <summary>Адрес ошибки в XML: по нему фронт делает «Перейти».</summary>
+    private static string? PathOf(XmlSchemaException? exception) =>
+        (exception as XmlSchemaValidationException)?.SourceObject is XElement element
+            ? XPath(element)
+            : null;
+
+    private static string XPath(XElement element)
+    {
+        var segments = new Stack<string>();
+
+        for (var current = element; current is not null; current = current.Parent)
+        {
+            var index = current.Parent is null
+                ? 1
+                : current.Parent.Elements(current.Name).TakeWhile(sibling => sibling != current).Count() + 1;
+
+            segments.Push($"/{current.Name.LocalName}[{index}]");
+        }
+
+        return string.Concat(segments);
+    }
+
+    /// <summary>Код замечания по виду ошибки схемы: от него зависит подсветка.</summary>
+    private static string CodeOf(XmlSchemaException? exception, string message)
+    {
+        var text = $"{message} {exception?.Message}";
+
+        if (text.Contains("has invalid child element", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("unexpected", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("недопустимый дочерний", StringComparison.OrdinalIgnoreCase))
+            return DocumentIssueCodes.XsdUnexpected;
+
+        if (text.Contains("missing", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("required", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("отсутствует", StringComparison.OrdinalIgnoreCase))
+            return DocumentIssueCodes.XsdIncomplete;
+
+        if (text.Contains("pattern", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("шаблон", StringComparison.OrdinalIgnoreCase))
+            return DocumentIssueCodes.XsdPattern;
+
+        if (text.Contains("enumeration", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("перечислен", StringComparison.OrdinalIgnoreCase))
+            return DocumentIssueCodes.XsdEnum;
+
+        if (text.Contains("order", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("sequence", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("порядок", StringComparison.OrdinalIgnoreCase))
+            return DocumentIssueCodes.XsdOrder;
+
+        return DocumentIssueCodes.XsdType;
+    }
+
+    /// <summary>Что ожидалось: имя элемента, на котором споткнулся валидатор.</summary>
+    private static string? ExpectedOf(XmlSchemaException? exception) =>
+        (exception as XmlSchemaValidationException)?.SourceObject is XElement element
+            && element.Value.Length > 0
+                ? Truncate(element.Name.LocalName)
+                : null;
+
+    /// <summary>Что пришло: значение элемента.</summary>
+    private static string? ActualOf(XmlSchemaException? exception) =>
+        (exception as XmlSchemaValidationException)?.SourceObject is XElement element
+            && element.Value.Length > 0
+                ? Truncate(element.Value)
+                : null;
+
+    private static string Truncate(string value) => value.Length <= 80 ? value : value[..80] + "…";
+}

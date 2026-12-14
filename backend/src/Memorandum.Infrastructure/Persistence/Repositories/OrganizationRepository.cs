@@ -32,6 +32,27 @@ public sealed class OrganizationRepository(AppDbContext db) : EfRepository<Organ
             .ToDictionaryAsync(membership => membership.UserId, membership => membership.Role, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<OrganizationAdminItem>> GetAdminListAsync(
+        CancellationToken cancellationToken = default) =>
+        await Db.Organizations
+            .AsNoTracking()
+            .OrderBy(organization => organization.Name)
+            .Select(organization => new OrganizationAdminItem(
+                organization.Id,
+                organization.Name,
+                // Администратор организации — подпись в перечне: роль и активность участия.
+                Db.Memberships
+                    .Where(membership => membership.OrganizationId == organization.Id
+                                         && membership.IsActive
+                                         && membership.Role == OrganizationRole.OrgAdmin)
+                    .Select(membership => membership.User.FullName)
+                    .FirstOrDefault(),
+                organization.IsActive,
+                Db.Memberships.Count(membership => membership.OrganizationId == organization.Id && membership.IsActive),
+                Db.Projects.Count(project => project.OrganizationId == organization.Id),
+                Db.Documents.Count(document => document.OrganizationId == organization.Id && document.DeletedAt == null)))
+            .ToListAsync(cancellationToken);
+
     public Task<Organization?> GetForUpdateAsync(long id, CancellationToken cancellationToken = default) =>
         Set.Include(organization => organization.Memberships)
             .ThenInclude(membership => membership.User)

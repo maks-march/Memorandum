@@ -20,8 +20,22 @@ public sealed record ActiveMembership(
     public bool IsOrgAdmin => Role == OrganizationRole.OrgAdmin;
 }
 
+/// <summary>Организация в админском перечне: реквизиты и счётчики в одной строке.</summary>
+public sealed record OrganizationAdminItem(
+    long Id,
+    string Name,
+    string? AdminName,
+    bool IsActive,
+    int MembersCount,
+    int ProjectsCount,
+    int DocumentsCount);
+
 public interface IOrganizationRepository : IRepository<Organization>
 {
+    /// <summary>Все организации со счётчиками: админский перечень.</summary>
+    Task<IReadOnlyList<OrganizationAdminItem>> GetAdminListAsync(
+        CancellationToken cancellationToken = default);
+
     /// <summary>Участие в организации, выбранной пользователем как текущая.</summary>
     Task<ActiveMembership?> GetActiveMembershipAsync(long userId, CancellationToken cancellationToken = default);
 

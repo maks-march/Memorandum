@@ -111,4 +111,29 @@ public sealed class OrganizationsController(IOrganizationService organizationSer
             ? Ok(OrganizationMemberHttpResponse.From(result.Value))
             : result.Error.ToProblem(this);
     }
+
+    /// <summary>Исключить сотрудника из организации.</summary>
+    /// <remarks>
+    /// Участие становится неактивным, учётная запись сохраняется: сотрудник может
+    /// вернуться в организацию по новому приглашению. Последнего администратора
+    /// исключить нельзя — 409.
+    /// </remarks>
+    /// <response code="204">Сотрудник исключён.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Исключать может только администратор организации.</response>
+    /// <response code="404">Сотрудник не состоит в организации.</response>
+    /// <response code="409">Это последний администратор организации.</response>
+    [HttpDelete("members/{userId:long}")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> RemoveMember(long userId, CancellationToken cancellationToken)
+    {
+        var result = await organizationService.RemoveMemberAsync(userId, cancellationToken);
+
+        return result.IsSuccess ? NoContent() : result.Error.ToProblem(this);
+    }
 }

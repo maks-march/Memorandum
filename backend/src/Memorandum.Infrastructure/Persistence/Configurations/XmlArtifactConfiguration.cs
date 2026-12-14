@@ -32,7 +32,39 @@ public sealed class XmlArtifactConfiguration : IEntityTypeConfiguration<XmlArtif
             .HasColumnName("size_bytes")
             .IsRequired();
 
+        // Содержимое файла: выгружается ровно то, что сохранили при сборке артефакта.
+        builder.Property(artifact => artifact.Content)
+            .HasColumnName("content")
+            .HasColumnType("text")
+            .IsRequired();
+
+        // Версия схемы артефакта: нужна для заголовка X-Schema-Version при скачивании
+        // и не меняется задним числом, даже если редакция выключена.
+        builder.Property(artifact => artifact.SchemaVersionId)
+            .HasColumnName("schema_version_id")
+            .IsRequired();
+
+        builder.Property(artifact => artifact.SchemaCode)
+            .HasColumnName("schema_code")
+            .HasMaxLength(XmlArtifact.SchemaCodeMaxLength)
+            .IsRequired();
+
+        // По версии сериализатора видно, по каким правилам собран файл.
+        builder.Property(artifact => artifact.SerializerVersion)
+            .HasColumnName("serializer_version")
+            .IsRequired();
+
+        builder.Property(artifact => artifact.DataVersion)
+            .HasColumnName("data_version")
+            .IsRequired();
+
         builder.Ignore(artifact => artifact.SuggestedFileName);
+        builder.Ignore(artifact => artifact.Location);
+
+        // Хеш уникален внутри документа: повторная сборка того же файла не плодит дубли.
+        builder.HasIndex(artifact => new { artifact.DocumentId, artifact.Sha256 })
+            .HasDatabaseName("ux_xml_artifacts_document_id_sha256")
+            .IsUnique();
 
         // Артефакт ссылается на проверку, по которой собран.
         builder.HasOne(artifact => artifact.Check)

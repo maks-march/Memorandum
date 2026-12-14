@@ -7,8 +7,9 @@ public sealed record SeedReport(
     int UsersSkipped,
     int SchemaVersionsCreated,
     int ProjectsCreated,
-    int DocumentsCreated)
+    int DocumentsCreated,
+    int DictionariesCreated = 0)
 {
     public bool IsEmpty => OrganizationsCreated + UsersCreated + SchemaVersionsCreated +
-                           ProjectsCreated + DocumentsCreated == 0;
+                           ProjectsCreated + DocumentsCreated + DictionariesCreated == 0;
 }

@@ -2,6 +2,7 @@ using FluentValidation;
 using Memorandum.Application.Abstractions;
 using Memorandum.Application.Common;
 using Memorandum.Application.Documents.Models;
+using Memorandum.Domain.Admin;
 using Memorandum.Domain.Common;
 using Memorandum.Domain.Documents;
 using Memorandum.Domain.Interfaces;
@@ -15,6 +16,7 @@ public sealed class DocumentService(
     IProjectRepository projects,
     IOrganizationRepository organizations,
     ISchemaVersionRepository schemas,
+    IAuditLog audit,
     IUnitOfWork unitOfWork,
     ICurrentUser currentUser,
     TimeProvider timeProvider,
@@ -103,12 +105,26 @@ public sealed class DocumentService(
         if (await documents.HasTitleAsync(project.Id, request.Title!.Trim(), cancellationToken))
             return Result<DocumentListItemDto>.Failure(TitleDuplicate());
 
-        var schema = await schemas.GetByCodeAsync(request.SchemaCode!.Trim(), cancellationToken);
+        // Вид берётся из запроса, иначе — по умолчанию (ПЗ): старый клиент его не передаёт.
+        string kind;
+
+        try
+        {
+            kind = string.IsNullOrWhiteSpace(request.Kind)
+                ? DocumentKinds.Default
+                : DocumentKinds.ParseOrThrow(request.Kind);
+        }
+        catch (DomainException exception)
+        {
+            return Result<DocumentListItemDto>.Failure(Error.FromDomainException(exception));
+        }
+
+        var schema = await schemas.GetByCodeAsync(kind, request.SchemaCode!.Trim(), cancellationToken);
 
         if (schema is null)
             return Result<DocumentListItemDto>.Failure(Error.Business(
                 ErrorCodes.SchemaNotFound,
-                $"Версия схемы {request.SchemaCode} не найдена."));
+                $"Версия схемы {request.SchemaCode} для вида {kind} не найдена."));
 
         var organization = await organizations.GetByIdAsync(membership.OrganizationId, cancellationToken);
 
@@ -130,6 +146,15 @@ public sealed class DocumentService(
         }
 
         await documents.AddAsync(document, cancellationToken);
+
+        // Журнал админки показывает, кто и когда завёл документ.
+        // Идентификатор проставит БД: запись ссылается на организацию и заголовок.
+        audit.Record(
+            "Document",
+            null,
+            AuditAction.Created,
+            document.OrganizationId,
+            new { document.Title, schemaCode = schema.Code });
 
         var saved = await unitOfWork.TrySaveAsync(cancellationToken);
         if (saved.IsFailure)
@@ -242,7 +267,9 @@ public sealed class DocumentService(
             item.AuthorName,
             DocumentStatusCodes.ToCode(item.Document.Status),
             item.Document.SchemaVersion?.Code ?? string.Empty,
-            item.Document.UpdatedAt);
+            item.Document.UpdatedAt,
+            item.Document.Kind,
+            item.Document.SchemaVersion?.TitleOfKind ?? DocumentKinds.ToTitle(item.Document.Kind) ?? item.Document.Kind);
 
     /// <summary>Разбор статуса: наружу и внутрь — один и тот же код (<c>has_errors</c>).</summary>
     /// <remarks>
