@@ -21,6 +21,7 @@ import {
   deleteDocument,
   unarchiveDocument,
   DOCUMENT_STATUS_LABELS,
+  documentKindLabel,
   PARTICIPANT_KIND_LABELS,
   type DocumentDetails,
   type DocumentParticipant,
@@ -284,6 +285,12 @@ export const DocumentPage: React.FC = () => {
           <h1 className={styles.title}>{meta.title}</h1>
           <div className={styles.metaRow}>
             <StatusBadge status={meta.status} />
+            <span className={styles.metaItem}>
+              <span className={styles.metaLabel}>Вид:</span>
+              <span className={styles.metaValue}>
+                {meta.kindTitle ?? documentKindLabel(meta.kind)}
+              </span>
+            </span>
             <span className={styles.metaItem}>
               <span className={styles.metaLabel}>Схема:</span>
               <span className={styles.metaValue}>{meta.schemaCode}</span>

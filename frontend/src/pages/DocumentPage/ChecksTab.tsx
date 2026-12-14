@@ -87,7 +87,11 @@ export const ChecksTab: React.FC<ChecksTabProps> = ({
     setDownloading(true);
     setDownloadFailure(null);
 
-    const response = await downloadXml(documentId, 'zapiska.xml');
+    // Имя — запасное: сервер отдаёт своё (`ПЗ-{схема}-{id}-{хеш}.xml`) в заголовке.
+    const response = await downloadXml(
+      documentId,
+      result?.schemaCode ? `ПЗ-${result.schemaCode}.xml` : 'документ.xml'
+    );
 
     setDownloading(false);
     if (!response.ok) setDownloadFailure(response.error);

@@ -4,9 +4,8 @@
 // и теми же действиями, что в списке документов — открыть, в редактор,
 // история версий, архивировать, удалить.
 //
-// Данные — GET /admin/documents (§18 api-addendum). Пока эндпоинт не поднят,
-// вкладка честно показывает ошибку сервера: подставлять список документов
-// из обычного API нельзя — он ограничен своей организацией.
+// Данные — GET /admin/documents: страница всех документов организаций с фильтрами
+// по статусу, виду документа, проекту и поиском по заголовку.
 
 import React, { useCallback, useEffect, useState } from 'react';
 import clsx from 'clsx';
@@ -18,6 +17,7 @@ import {
   getAdminOrganizations,
   unarchiveDocument,
   DOCUMENT_STATUS_LABELS,
+  documentKindLabel,
   type AdminOrganizationItem,
   type DocumentItem,
   type DocumentStatusCode,
@@ -48,7 +48,6 @@ export const AdminDocumentsTab: React.FC = () => {
   const [orgId, setOrgId] = useState('all');
   const [status, setStatus] = useState<'all' | DocumentStatusCode>('all');
   const [schemaCode, setSchemaCode] = useState('all');
-  const [sort, setSort] = useState('-updatedAt');
 
   const [openMenuId, setOpenMenuId] = useState<number | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -61,8 +60,8 @@ export const AdminDocumentsTab: React.FC = () => {
       q: query,
       orgId: orgId === 'all' ? undefined : Number(orgId),
       status: status === 'all' ? undefined : status,
-      schemaCode: schemaCode === 'all' ? undefined : schemaCode,
-      sort,
+      // Ключ фильтра — «вид:код»; сервер принимает только код версии.
+      schemaCode: schemaCode === 'all' ? undefined : schemaCode.split(':').slice(1).join(':'),
     });
 
     if (result.ok) {
@@ -74,7 +73,7 @@ export const AdminDocumentsTab: React.FC = () => {
     }
 
     setLoading(false);
-  }, [query, orgId, status, schemaCode, sort]);
+  }, [query, orgId, status, schemaCode]);
 
   useEffect(() => {
     const timeoutId = setTimeout(() => void load(), 150);
@@ -132,7 +131,20 @@ export const AdminDocumentsTab: React.FC = () => {
     void load();
   };
 
-  const schemaOptions = Array.from(new Set(documents.map((document) => document.schemaCode)));
+  // Коды версий повторяются у разных видов документа: ключ фильтра — пара «вид + код».
+  const schemaOptions = Array.from(
+    new Map(
+      documents.map((document) => [
+        `${document.kind ?? ''}:${document.schemaCode}`,
+        {
+          value: document.schemaCode,
+          label: document.kind
+            ? `${document.schemaCode} · ${document.kindTitle ?? documentKindLabel(document.kind)}`
+            : document.schemaCode,
+        },
+      ])
+    ).entries()
+  ).map(([key, option]) => ({ key, ...option }));
 
   return (
     <>
@@ -140,11 +152,9 @@ export const AdminDocumentsTab: React.FC = () => {
         <ErrorAlert
           message={failure.message}
           hint={
-            failure.status === 404
-              ? 'Эндпоинт админки для документов ещё не поднят на сервере.'
-              : failure.action === 'forbidden'
-                ? 'Раздел доступен администратору сервиса.'
-                : undefined
+            failure.action === 'forbidden'
+              ? 'Раздел доступен администратору сервиса.'
+              : undefined
           }
         />
       )}
@@ -194,25 +204,11 @@ export const AdminDocumentsTab: React.FC = () => {
           aria-label="Схема XML"
         >
           <option value="all">Схема XML</option>
-          {schemaOptions.map((code) => (
-            <option key={code} value={code}>
-              {code}
+          {schemaOptions.map((option) => (
+            <option key={option.key} value={option.key}>
+              {option.label}
             </option>
           ))}
-        </select>
-      </div>
-
-      <div className={styles.sortRow}>
-        <span className={styles.sortLabel}>Сортировка:</span>
-        <select
-          className={styles.filterSelect}
-          value={sort}
-          onChange={(event) => setSort(event.target.value)}
-          aria-label="Сортировка"
-        >
-          <option value="-updatedAt">По последнему изменению</option>
-          <option value="title">По названию (А–Я)</option>
-          <option value="status">По статусу</option>
         </select>
       </div>
 
@@ -221,7 +217,7 @@ export const AdminDocumentsTab: React.FC = () => {
       ) : documents.length === 0 ? (
         <EmptyState
           title="Документов нет"
-          hint={failure ? 'Список придёт, когда эндпоинт админки будет доступен.' : 'Под фильтры ничего не подходит.'}
+          hint={failure ? 'Проверьте права: раздел доступен администратору сервиса.' : 'Под фильтры ничего не подходит.'}
         />
       ) : (
         <div className={styles.tableCard}>
@@ -249,7 +245,10 @@ export const AdminDocumentsTab: React.FC = () => {
                   <td>
                     <StatusBadge status={document.status} />
                   </td>
-                  <td>{document.schemaCode}</td>
+                  <td>
+                    {document.schemaCode}
+                    {document.kind ? ` · ${document.kindTitle ?? documentKindLabel(document.kind)}` : ''}
+                  </td>
                   <td className={styles.actionsCell}>
                     <button
                       type="button"

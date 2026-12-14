@@ -4,13 +4,14 @@
 // manifest.json: документ фиксирует версию при создании, поэтому правка
 // комплекта — это новая версия, а не изменение старой.
 //
-// «Изменить» открывает карточку версии: даты, доступность, снятие с действия.
-// Удаление разрешено, пока по версии нет документов (иначе 409).
+// «Изменить» открывает карточку версии: код реестра, срок действия, публичность.
+// Версии идут отдельными группами по виду документа: код версии уникален внутри вида,
+// и «01.07» у записки и у заключения — два разных комплекта.
+// Удаления версии в API нет: комплект снимают новой загрузкой с выключенной доступностью.
 
 import React, { useCallback, useEffect, useState } from 'react';
 import clsx from 'clsx';
 import {
-  deleteSchemaVersion,
   getSchemaVersionsAdmin,
   updateSchemaVersion,
   documentKindLabel,
@@ -19,7 +20,6 @@ import {
 } from '@/api';
 import {
   Button,
-  ConfirmDialog,
   EmptyState,
   ErrorAlert,
   Field,
@@ -57,8 +57,8 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
   const [editing, setEditing] = useState<SchemaVersionAdminItem | null>(null);
   const [form, setForm] = useState<EditForm | null>(null);
   const [saving, setSaving] = useState(false);
-  const [pendingDelete, setPendingDelete] = useState<SchemaVersionAdminItem | null>(null);
-  const [busyCode, setBusyCode] = useState<string | null>(null);
+
+  const [busyCode] = useState<string | null>(null);
 
   const canManage = currentUser?.isServiceAdmin === true;
 
@@ -84,6 +84,17 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
     return () => clearTimeout(timeoutId);
   }, [notice]);
 
+  /**
+   * Снять версию с публикации сервер позволяет только загрузкой комплекта
+   * с `isActive = false`: в PATCH этого поля нет. Кнопка ведёт на форму загрузки.
+   */
+  const withdraw = (version: SchemaVersionAdminItem) => {
+    setNotice(
+      `Версию ${version.code} снимают повторной загрузкой комплекта с выключенной ` +
+        'доступностью: отдельной ручки снятия в API нет.'
+    );
+  };
+
   const startEdit = (version: SchemaVersionAdminItem) => {
     setEditing(version);
     setForm({
@@ -102,6 +113,7 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
       registryCode: form.registryCode.trim() || null,
       effectiveTo: form.effectiveTo || null,
       isPublic: form.isPublic,
+      kind: schemaKindOf(editing),
     });
     setSaving(false);
 
@@ -116,28 +128,10 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
     void load();
   };
 
-  const confirmDelete = async () => {
-    if (!pendingDelete) return;
-
-    const code = pendingDelete.code;
-    setBusyCode(code);
-    const result = await deleteSchemaVersion(code);
-    setBusyCode(null);
-    setPendingDelete(null);
-
-    if (!result.ok) {
-      setFailure(toFailure(result));
-      return;
-    }
-
-    setNotice(`Версия ${code} удалена`);
-    void load();
-  };
 
   if (loading) return <LoadingSkeleton blocks={2} />;
 
-  // Схем много — по одной на вид документа. Пока сервер не отдаёт `kind`,
-  // все версии попадают в группу «Пояснительная записка».
+  // Схем много — по одной на вид документа: группируем по коду вида.
   const groups = new Map<string, SchemaVersionAdminItem[]>();
   for (const version of versions) {
     const kind = schemaKindOf(version);
@@ -155,7 +149,7 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
             failure.action === 'forbidden'
               ? 'Управлять комплектами может администратор сервиса.'
               : failure.action === 'conflict'
-                ? 'По версии уже есть документы: удаление запрещено, снимите флаг активности.'
+                ? 'Версия используется документами: правка запрещена, изменения оформляются новой версией схемы.'
                 : undefined
           }
         />
@@ -178,7 +172,9 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
         [...groups.entries()].map(([kind, list]) => (
           <section key={kind} className={styles.kindGroup}>
             <div className={styles.kindHeader}>
-              <h3 className={styles.kindTitle}>{documentKindLabel(kind)}</h3>
+              <h3 className={styles.kindTitle}>
+                {list[0]?.kindTitle ?? documentKindLabel(kind)}
+              </h3>
               <span className={styles.kindCount}>
                 версий: {list.length}
               </span>
@@ -229,10 +225,11 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
                           <button
                             type="button"
                             className={clsx(styles.pillAction, styles.pillDanger)}
-                            disabled={!canManage || busyCode === version.code}
-                            onClick={() => setPendingDelete(version)}
+                            disabled={!canManage || busyCode === version.code || inactive}
+                            title="Версия снимается с публикации и перестаёт предлагаться при создании документа"
+                            onClick={() => void withdraw(version)}
                           >
-                            Удалить
+                            Снять
                           </button>
                         </td>
                       </tr>
@@ -326,20 +323,6 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
         </div>
       )}
 
-      <ConfirmDialog
-        open={pendingDelete !== null}
-        title="Удалить версию схемы?"
-        text={
-          pendingDelete
-            ? `Версия ${pendingDelete.code} «${pendingDelete.title}» будет удалена вместе с XSD и каталогом полей. Документы, созданные по ней, останутся, но открыть их форму будет нечем.`
-            : ''
-        }
-        confirmLabel="Удалить"
-        variant="danger"
-        busy={busyCode !== null}
-        onConfirm={() => void confirmDelete()}
-        onCancel={() => setPendingDelete(null)}
-      />
     </>
   );
 };

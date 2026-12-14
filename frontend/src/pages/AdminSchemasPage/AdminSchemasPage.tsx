@@ -103,8 +103,8 @@ export const AdminSchemasPage: React.FC = () => {
       publishedAt: form.publishedAt || undefined,
       registryCode: form.registryCode || undefined,
       isPublic: form.isPublic,
-      // Поле уходит на сервер, когда он начнёт принимать вид документа;
-      // до этого комплект считается схемой пояснительной записки.
+      // Код версии уникален внутри вида: сервер без поля считает комплект
+      // пояснительной запиской, поэтому вид передаётся всегда.
       kind: form.kind,
     };
 

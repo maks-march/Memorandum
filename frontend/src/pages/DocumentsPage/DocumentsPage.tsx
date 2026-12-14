@@ -497,7 +497,11 @@ export const DocumentsPage: React.FC = () => {
                     </td>
 
                     <td className={styles.td}>
-                      <span className={styles.schemaText}>{doc.schemaCode}</span>
+                      <span className={styles.schemaText}>
+                        {/* Код версии без вида неоднозначен: «01.07» есть у разных видов */}
+                        {doc.schemaCode}
+                        {doc.kind ? ` · ${doc.kindTitle ?? documentKindLabel(doc.kind)}` : ''}
+                      </span>
                     </td>
 
                     <td className={styles.tdActions} ref={isMenuOpen ? menuAnchorRef : undefined}>

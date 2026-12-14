@@ -16,11 +16,14 @@ type LocationState = {
 } | null;
 
 /**
- * Страница «Создание пояснительной записки» (строго по макету Figma «Документы - Создание записки»):
+ * Страница создания документа (макет Figma «Документы - Создание записки»):
  * - Хлебные крошки: «Проекты / <Проект>»
- * - Заголовок: «Создание пояснительной записки»
- * - Поля: Название документа*, Версия XML-схемы (выбор из активных версий бэкенда)
- * - Кнопки: «Отмена» и «Создать записку»
+ * - Поля: Название документа*, Вид документа, Версия XML-схемы
+ * - Кнопки: «Отмена» и «Создать документ»
+ *
+ * Вид документа переключает список версий: коды версий нумеруются независимо
+ * у каждого вида, поэтому «01.07» у записки и у заключения — разные комплекты.
+ * В запрос создания вид уходит всегда.
  */
 export const NewDocumentPage: React.FC = () => {
   const { projectId: projectIdParam } = useParams<{ projectId: string }>();
@@ -35,6 +38,7 @@ export const NewDocumentPage: React.FC = () => {
   );
 
   const [title, setTitle] = useState('Пояснительная записка');
+  // Заголовок подставляется по виду: записка, заключение, задание.
   const [schemas, setSchemas] = useState<SchemaVersionItem[]>([]);
   // Вид документа по умолчанию — пояснительная записка: из неё и создаётся документ.
   const [kind, setKind] = useState<string>('explanatory-note');
@@ -48,8 +52,8 @@ export const NewDocumentPage: React.FC = () => {
   const titleInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    document.title = 'Создание пояснительной записки | Memorandum';
-  }, []);
+    document.title = `Создание: ${documentKindLabel(kind).toLowerCase()} | Memorandum`;
+  }, [kind]);
 
   useEffect(() => {
     let isMounted = true;
@@ -61,6 +65,7 @@ export const NewDocumentPage: React.FC = () => {
         // Версия принадлежит виду документа: чужую схему в форму не подставляем.
         const own = res.data.filter((schema) => schemaKindOf(schema) === kind);
         setSchemas(res.data);
+        // Код версии уникален внутри вида: у заключения своя «01.07».
         const defaultSchema = own.find((s) => s.isDefault) ?? own[0];
         if (defaultSchema) {
           setSchemaCode(defaultSchema.code);
@@ -109,6 +114,8 @@ export const NewDocumentPage: React.FC = () => {
     const result = await createDocument(numericProjectId, {
       title: title.trim(),
       schemaCode,
+      // Вид обязателен для сервера, когда один код версии есть у нескольких видов.
+      kind,
     });
     setSubmitting(false);
 
@@ -135,7 +142,7 @@ export const NewDocumentPage: React.FC = () => {
         </Link>
       </nav>
 
-      <h1 className={styles.title}>Создание пояснительной записки</h1>
+      <h1 className={styles.title}>Создание: {documentKindLabel(kind).toLowerCase()}</h1>
 
       <div className={styles.card}>
         <form onSubmit={handleSubmit} className={styles.form} noValidate>
@@ -215,14 +222,15 @@ export const NewDocumentPage: React.FC = () => {
               <div className={styles.radioList}>
                 {kindSchemas.map((schema) => {
                   const isSelected = schemaCode === schema.code;
-                  const radioId = `schema-option-${schema.code}`;
+                  // Ключ и id — с видом: «01.07» бывает у разных видов документа.
+                  const radioId = `schema-option-${schemaKindOf(schema)}-${schema.code}`;
                   const labelText = schema.isDefault
                     ? `${schema.code} - актуальная`
                     : schema.code;
 
                   return (
                     <label
-                      key={schema.code}
+                      key={`${schemaKindOf(schema)}-${schema.code}`}
                       htmlFor={radioId}
                       className={isSelected ? styles.radioCardActive : styles.radioCard}
                     >

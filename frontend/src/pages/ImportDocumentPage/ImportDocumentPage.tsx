@@ -1,7 +1,12 @@
 // frontend/src/pages/ImportDocumentPage/ImportDocumentPage.tsx
 import React, { useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { importDocumentXml, type ImportWarningItem } from '@/api';
+import {
+  importDocumentXml,
+  DOCUMENT_KIND_LABELS,
+  type DocumentKindCode,
+  type ImportWarningItem,
+} from '@/api';
 import { useProjectTitle } from '@/pages/DocumentsPage/documentHelpers';
 import styles from './ImportDocumentPage.module.css';
 
@@ -25,6 +30,15 @@ type ImportViewState =
       documentId: number;
       detectedSchema: string;
       warnings: ImportWarningItem[];
+    }
+  | {
+      /**
+       * Пространство имён файла объявлено у нескольких видов документа:
+       * сервер просит уточнить вид — файл уже выбран, повторять его не нужно.
+       */
+      status: 'choose-kind';
+      fileName: string;
+      detail?: string;
     };
 
 /**
@@ -70,6 +84,8 @@ export const ImportDocumentPage: React.FC = () => {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
+  // Последний выбранный файл: нужен для повторного импорта с уточнённым видом.
+  const lastFileRef = useRef<File | null>(null);
 
   React.useEffect(() => {
     document.title = 'Импорт XML | Memorandum';
@@ -80,7 +96,7 @@ export const ImportDocumentPage: React.FC = () => {
       ? `/projects/${numericProjectId}/documents`
       : '/documents';
 
-  const processFile = async (file: File) => {
+  const processFile = async (file: File, kind?: string) => {
     if (Number.isNaN(numericProjectId)) {
       setViewState({
         status: 'error',
@@ -100,9 +116,10 @@ export const ImportDocumentPage: React.FC = () => {
       return;
     }
 
+    lastFileRef.current = file;
     setViewState({ status: 'uploading', fileName: file.name });
 
-    const res = await importDocumentXml(numericProjectId, file);
+    const res = await importDocumentXml(numericProjectId, file, undefined, kind);
 
     if (res.ok) {
       setViewState({
@@ -111,6 +128,16 @@ export const ImportDocumentPage: React.FC = () => {
         documentId: res.data.documentId,
         detectedSchema: res.data.detectedSchema,
         warnings: res.data.warnings,
+      });
+      return;
+    }
+
+    // Неоднозначный вид документа: сервер перечисляет виды в тексте ошибки.
+    if (res.status === 422 && res.error === 'INVALID_XML' && /вид/i.test(res.detail ?? '')) {
+      setViewState({
+        status: 'choose-kind',
+        fileName: file.name,
+        detail: res.detail,
       });
       return;
     }
@@ -167,7 +194,19 @@ export const ImportDocumentPage: React.FC = () => {
   };
 
   const handleReset = () => {
+    lastFileRef.current = null;
     setViewState({ status: 'idle' });
+  };
+
+  /** Повтор импорта с выбранным видом документа: файл уже в памяти. */
+  const retryWithKind = (kind: DocumentKindCode) => {
+    const file = lastFileRef.current;
+    if (!file) {
+      handleReset();
+      return;
+    }
+
+    void processFile(file, kind);
   };
 
   return (
@@ -216,6 +255,40 @@ export const ImportDocumentPage: React.FC = () => {
           >
             {viewState.status === 'uploading' ? 'Загрузка файла...' : 'Выбрать файл'}
           </button>
+        </div>
+      )}
+
+      {viewState.status === 'choose-kind' && (
+        <div className={styles.resultCard} role="alert">
+          <div className={styles.resultHeader}>
+            <span className={styles.fileName}>{viewState.fileName}</span>
+          </div>
+
+          <p className={styles.errorTitle}>Уточните вид документа</p>
+          <p className={styles.errorDetail}>
+            {viewState.detail ??
+              'Пространство имён файла подходит нескольким видам документа: выберите вид, чтобы импорт продолжился.'}
+          </p>
+
+          <div className={styles.cardActions}>
+            {(Object.keys(DOCUMENT_KIND_LABELS) as DocumentKindCode[]).map((code) => (
+              <button
+                key={code}
+                type="button"
+                className={styles.primaryPillButton}
+                onClick={() => void retryWithKind(code)}
+              >
+                {DOCUMENT_KIND_LABELS[code]}
+              </button>
+            ))}
+            <button
+              type="button"
+              className={styles.secondaryPillButton}
+              onClick={handleReset}
+            >
+              Загрузить другой файл
+            </button>
+          </div>
         </div>
       )}
 

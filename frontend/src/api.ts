@@ -752,18 +752,16 @@ export async function getOrganizationMembers(): Promise<ApiResult<OrganizationMe
 }
 
 /**
- * Исключение сотрудника из организации.
+ * Исключение сотрудника из организации: DELETE /organizations/current/members/{userId}.
  *
- * В API такого маршрута нет: `DELETE .../members/{userId}` объявлен только
- * у проектов. Пока бэкенд не добавит удаление участника организации,
- * исключение сводится к блокировке: PATCH с `isActive = false` закрывает вход,
- * но оставляет документы и подписи за сотрудником. Когда появится DELETE,
- * функция переключится на него без правок экрана.
+ * Участие становится неактивным, учётная запись и его документы остаются — вернуться
+ * можно по новому приглашению. Ответ — 204 без тела. Последнего администратора
+ * исключить нельзя: 409 LAST_ORG_ADMIN_REQUIRED.
  */
-export async function removeOrganizationMember(
-  userId: number
-): Promise<ApiResult<OrganizationMember>> {
-  return updateOrganizationMember(userId, { isActive: false });
+export async function removeOrganizationMember(userId: number): Promise<ApiResult<void>> {
+  return sendMutation<void>(`/api/v1/organizations/current/members/${userId}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function updateOrganizationMember(
@@ -793,6 +791,10 @@ export type DocumentItem = {
   status: DocumentStatusCode;
   schemaCode: string;
   updatedAt: string;
+  /** Вид документа: код для фильтров и запросов. */
+  kind?: DocumentKindCode;
+  /** Подпись вида рядом с кодом схемы: «Пояснительная записка». */
+  kindTitle?: string;
 };
 
 /** Снимок сведений об объекте внутри документа. */
@@ -869,8 +871,14 @@ export type DocumentCheckIssue = {
   severity: string;
   message: string;
   xmlPath: string | null;
+  /** Контур замечания: fields, rules или xsd. */
+  contour: CheckContour;
 };
 
+/**
+ * Проверка из истории. Сервер отдаёт три контура, счётчики и версию содержимого;
+ * `contours` и `dataVersion` нужны, чтобы отличить устаревшую проверку от свежей.
+ */
 export type DocumentCheck = {
   id: number;
   ok: boolean;
@@ -879,6 +887,8 @@ export type DocumentCheck = {
   checkedBy: string | null;
   errors: DocumentCheckIssue[];
   counts: { errors: number; warnings: number };
+  contours: CheckContour[];
+  dataVersion: number;
 };
 
 export type DocumentPatch = {
@@ -919,6 +929,7 @@ export type DocumentListParams = {
   projectId?: number;
   q?: string;
   status?: DocumentStatusCode;
+  /** Код версии схемы; у разных видов документа коды совпадают. */
   schemaCode?: string;
   authorId?: number;
   archived?: boolean;
@@ -1104,10 +1115,12 @@ export type SchemaVersionItem = {
   effectiveFrom: string;
   isDefault: boolean;
   /**
-   * Вид документа, к которому относится комплект. Поле появится вместе
-   * с разделением схем; до этого отсутствует, и версия считается версией ПЗ.
+   * Вид документа, к которому относится комплект: «01.07» у заключения
+   * и у пояснительной записки — разные комплекты.
    */
   kind?: DocumentKindCode | null;
+  /** Подпись вида от сервера: «Пояснительная записка». */
+  kindTitle?: string | null;
   /** Последняя дата действия редакции; после неё версия не предлагается. */
   effectiveTo?: string | null;
 };
@@ -1165,19 +1178,39 @@ export async function getSchemaVersions(
   return { ok: true, data: result.data.filter((version) => schemaKindOf(version) === kind) };
 }
 
-/** Каталог полей схемы для отбора полей редактора. */
-export async function getSchemaFields(schemaCode: string): Promise<ApiResult<SchemaFieldItem[]>> {
+/**
+ * Каталог полей схемы для отбора полей редактора.
+ * `kind` уточняет комплект, когда код версии есть у нескольких видов документа:
+ * без него сервер отвечает 409 SCHEMA_AMBIGUOUS.
+ */
+export async function getSchemaFields(
+  schemaCode: string,
+  kind?: DocumentKindCode
+): Promise<ApiResult<SchemaFieldItem[]>> {
+  const query = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+
   return getJson<SchemaFieldItem[]>(
-    `/api/v1/schema-versions/${encodeURIComponent(schemaCode)}/fields`
+    `/api/v1/schema-versions/${encodeURIComponent(schemaCode)}/fields${query}`
   );
 }
 
 /** Создать пояснительную записку: проект, заголовок и версия схемы. */
+/**
+ * Создание документа. `kind` необязателен: без него сервер относит документ
+ * к пояснительной записке. Передавать его нужно, когда один код версии
+ * (`01.07`) есть у нескольких видов документа — иначе сервер не поймёт, чей это комплект.
+ */
 export async function createDocument(
   projectId: number,
-  input: { title: string; schemaCode: string }
+  input: { title: string; schemaCode: string; kind?: DocumentKindCode }
 ): Promise<ApiResult<DocumentItem>> {
-  return sendMutation<DocumentItem>(`/api/v1/projects/${projectId}/documents`, { jsonBody: input });
+  const body = {
+    title: input.title,
+    schemaCode: input.schemaCode,
+    ...(input.kind ? { kind: input.kind } : {}),
+  };
+
+  return sendMutation<DocumentItem>(`/api/v1/projects/${projectId}/documents`, { jsonBody: body });
 }
 
 type ImportDto = {
@@ -1192,18 +1225,25 @@ type ImportDto = {
 
 /**
  * Импорт XML в проект (POST /projects/{id}/documents/import).
- * Эндпоинта на сервере ещё нет: 404 показывается как есть, локальных
- * подстановок нет — иначе экран сообщал бы об успехе вхолостую.
+ *
+ * Версию схемы сервер определяет по пространству имён корня файла. Если такое
+ * пространство имён объявлено у нескольких видов документа, ответ — 422
+ * INVALID_XML с перечнем видов; тогда импорт повторяется с `kind`.
  */
 export async function importDocumentXml(
   projectId: number,
   file: File,
-  title?: string
+  title?: string,
+  kind?: DocumentKindCode
 ): Promise<{ ok: true; data: ImportDocumentResult } | ImportDocumentError> {
   const formData = new FormData();
   formData.append('file', file);
   if (title?.trim()) {
     formData.append('title', title.trim());
+  }
+  // Вид — полем формы: сервер читает его из multipart и продублирован из query.
+  if (kind) {
+    formData.append('kind', kind);
   }
 
   const res = await sendMutation<ImportDto>(`/api/v1/projects/${projectId}/documents/import`, {
@@ -1237,9 +1277,9 @@ export async function importDocumentXml(
 // ПРОВЕРКА ДОКУМЕНТА, XML, ПРЕДПРОСМОТР
 // -------------------------------------------------------------
 //
-// Источники: POST /documents/{id}/validate и POST/GET /documents/{id}/xml —
-// ветка continue; форма ответа проверки расширена дополнением к api.md (§14.1):
-// контур (fields/rules/xsd) и xmlPath, чтобы ошибку можно было адресовать полю.
+// Источники: POST /documents/{id}/validate и POST/GET /documents/{id}/xml.
+// Ответ проверки содержит контур (fields/rules/xsd) и xmlPath: по ним ошибка
+// адресуется конкретному полю формы.
 
 /** Контур проверки: поля, правила домена, схема XSD. */
 export type CheckContour = 'fields' | 'rules' | 'xsd';
@@ -1250,7 +1290,7 @@ export const CHECK_CONTOUR_LABELS: Record<CheckContour, string> = {
   xsd: 'Схема XSD',
 };
 
-/** Человеческая формулировка по коду замечания (коды — из api-addendum §14.1). */
+/** Человеческая формулировка по коду замечания проверки. */
 export const CHECK_CODE_LABELS: Record<string, string> = {
   required_missing: 'Не заполнено обязательное поле',
   format_invalid: 'Некорректный формат значения',
@@ -1292,17 +1332,33 @@ export type ValidationResult = {
   issues: ValidationIssue[];
   dataVersion?: number;
   summary?: Partial<Record<CheckContour, number>>;
+  /** Счётчики сервера как есть: истина для бейджа, даже если список замечаний урезан. */
+  counts?: { errors: number; warnings: number };
 };
 
 /** Ответ проверки терпит оба написания: issues[] (continue) и errors[] (api.md). */
-type ValidationDto = Partial<ValidationResult> & { errors?: ValidationIssue[] };
+type ValidationDto = Partial<ValidationResult> & {
+  errors?: ValidationIssue[];
+  contours?: CheckContour[];
+};
+
+/**
+ * Сервер отдаёт `severity` строкой домена — "Error" / "Warning" (с заглавной),
+ * а счётчики — готовыми числами в `counts {errors, warnings}`. Клиент приводит
+ * регистр к нижнему: от него зависят подсветка полей и фильтры таблицы замечаний.
+ */
+function normalizeSeverity(severity: unknown): string {
+  return typeof severity === 'string' ? severity.toLowerCase() : '';
+}
 
 function normalizeValidation(dto: ValidationDto): ValidationResult {
-  const issues = Array.isArray(dto.issues)
+  const rawIssues = Array.isArray(dto.issues)
     ? dto.issues
     : Array.isArray(dto.errors)
       ? dto.errors
       : [];
+
+  const issues = rawIssues.map((issue) => ({ ...issue, severity: normalizeSeverity(issue.severity) }));
 
   return {
     ok: Boolean(dto.ok),
@@ -1310,9 +1366,13 @@ function normalizeValidation(dto: ValidationDto): ValidationResult {
     schemaCode: dto.schemaCode ?? null,
     status: dto.status,
     errorCount:
-      dto.errorCount ?? issues.filter((issue) => issue.severity === 'error').length,
+      dto.errorCount ??
+      dto.counts?.errors ??
+      issues.filter((issue) => issue.severity === 'error').length,
     warningCount:
-      dto.warningCount ?? issues.filter((issue) => issue.severity !== 'error').length,
+      dto.warningCount ??
+      dto.counts?.warnings ??
+      issues.filter((issue) => issue.severity !== 'error').length,
     issues,
     dataVersion: dto.dataVersion,
     summary: dto.summary,
@@ -1532,7 +1592,7 @@ export async function getDocumentPreviewHtml(documentId: number): Promise<ApiRes
 // Поля каталога (GET .../fields) — та же информация без группировки по разделам;
 // манифест предпочтительнее, потому что отдаёт шапку версии и ETag.
 
-/** Вид виджета поля: от него зависит элемент формы (api-addendum §13.1). */
+/** Вид виджета поля: от него зависит элемент формы. */
 export type FieldKindCode =
   | 'String'
   | 'Text'
@@ -1576,7 +1636,7 @@ export type FormField = {
   group: string | null;
   xmlPath: string | null;
   sortOrder: number;
-  /** Правила приходят вместе со схемой (api-addendum §13.1); пока могут отсутствовать. */
+  /** Правила приходят вместе со схемой; у старого комплекта их может не быть. */
   rules?: FieldRule[];
   /** Состав строки для kind = Table: порядок и подписи колонок задаёт схема. */
   columns?: FormFieldColumn[];
@@ -1605,16 +1665,23 @@ export type FormManifest = {
   fields: FormField[];
 };
 
-/** Манифест формы: при отсутствии эндпоинта собирается из каталога полей. */
-export async function getFormManifest(schemaCode: string): Promise<ApiResult<FormManifest>> {
+/**
+ * Манифест формы: при отсутствии эндпоинта собирается из каталога полей.
+ * `kind` уточняет комплект, когда код версии есть у нескольких видов документа.
+ */
+export async function getFormManifest(
+  schemaCode: string,
+  kind?: DocumentKindCode
+): Promise<ApiResult<FormManifest>> {
+  const query = kind ? `?kind=${encodeURIComponent(kind)}` : '';
   const manifest = await getJson<FormManifest>(
-    `/api/v1/schema-versions/${encodeURIComponent(schemaCode)}/form-manifest`
+    `/api/v1/schema-versions/${encodeURIComponent(schemaCode)}/form-manifest${query}`
   );
 
   if (manifest.ok) return manifest;
 
   // 404: манифеста ещё нет — пробуем каталог полей и достраиваем плоский список.
-  const fields = await getSchemaFields(schemaCode);
+  const fields = await getSchemaFields(schemaCode, kind);
   if (!fields.ok) return fields;
 
   return {
@@ -1773,7 +1840,7 @@ export async function downloadAttachment(
 const dictionaryCache = new Map<string, Promise<DictionaryItem[]>>();
 
 /**
- * Значения справочника: GET /dictionaries/{code} (api-addendum §13.3).
+ * Значения справочника: GET /dictionaries/{code}.
  * Пока эндпоинта нет — 404 не считается ошибкой: поле остаётся обычным вводом.
  * Ответ кэшируется на сессию: справочники читаются из манифеста многократно.
  */
@@ -1799,12 +1866,13 @@ export function clearDictionaryCache(): void {
 // АДМИНИСТРИРОВАНИЕ: СХЕМЫ И ПОЛЬЗОВАТЕЛИ
 // -------------------------------------------------------------
 //
-// Эндпоинты из api-addendum §18. Пока не реализованы — экраны честно
-// показывают ошибку сервера, без подстановок.
+// Администрирование сервиса. Перечни отдают данные всех организаций,
+// доступ — только администратору сервиса (остальным 403).
 
 export type SchemaVersionAdminItem = SchemaVersionItem & {
   /** Вид документа: в админке по нему группируются версии. */
   kind?: DocumentKindCode | null;
+  kindTitle?: string | null;
   publishedAt: string | null;
   /** ФИО загрузившего: колонка «Загрузил» в макете 14. */
   uploadedByName?: string | null;
@@ -1818,43 +1886,20 @@ export type SchemaVersionAdminItem = SchemaVersionItem & {
 };
 
 /**
- * Версии для админки. Отдельного `GET /admin/schema-versions` в API нет:
- * список берётся из публичного `/schema-versions` (он же отдаёт поля,
- * которых хватает таблице), а состояние комплекта — из `/admin/.../catalog`.
+ * Версии для админки: `GET /admin/schema-versions`.
  *
- * Скрытые (isPublic = false) и снятые версии публичный список не показывает —
- * они появятся на экране, когда сервер отдаст админский перечень.
+ * Отдаёт все версии всех организаций — скрытые (`isPublic = false`) и снятые
+ * (`isActive = false`) тоже, вместе с состоянием комплекта, кодом реестра
+ * и числом документов. Вид документа приходит кодом и подписью.
  */
 export async function getSchemaVersionsAdmin(
   kind?: DocumentKindCode
 ): Promise<ApiResult<SchemaVersionAdminItem[]>> {
-  const result = await getSchemaVersions(kind);
-  if (!result.ok) return result;
+  const result = await getJson<SchemaVersionAdminItem[]>('/api/v1/admin/schema-versions');
+  if (!result.ok || !kind) return result;
 
-  const items = result.data.map((version) => ({
-    ...version,
-    publishedAt: version.effectiveFrom,
-    isActive: true,
-    isPublic: true,
-  }));
-
-  // Состояние сборки забираем параллельно: без него таблица не отличит
-  // собранный комплект от сломанного.
-  const catalogs = await Promise.all(
-    items.map((item) => getSchemaCatalog(item.code))
-  );
-
-  return {
-    ok: true,
-    data: items.map((item, index) => {
-      const catalog = catalogs[index];
-      return {
-        ...item,
-        isRunnable: catalog.ok,
-        compileMessage: catalog.ok ? null : catalog.error,
-      };
-    }),
-  };
+  // Сервер фильтр по виду не принимает: отбираем на клиенте.
+  return { ok: true, data: result.data.filter((version) => schemaKindOf(version) === kind) };
 }
 
 /** Каталог комплекта: что объявляет схема и что из этого ушло в словари. */
@@ -1874,9 +1919,13 @@ type SchemaCatalogDto = Partial<{
   dictionaries: { code: string; name: string; values: number }[];
 }>;
 
-export async function getSchemaCatalog(code: string): Promise<ApiResult<SchemaCatalog>> {
+export async function getSchemaCatalog(
+  code: string,
+  kind?: DocumentKindCode
+): Promise<ApiResult<SchemaCatalog>> {
+  const query = kind ? `?kind=${encodeURIComponent(kind)}` : '';
   const result = await getJson<SchemaCatalogDto>(
-    `/api/v1/admin/schema-versions/${encodeURIComponent(code)}/catalog`
+    `/api/v1/admin/schema-versions/${encodeURIComponent(code)}/catalog${query}`
   );
 
   if (!result.ok) return result;
@@ -1903,14 +1952,14 @@ export type SchemaUploadInput = {
   isDefault?: boolean;
   isPublic?: boolean;
   /**
-   * Вид документа. Сейчас не отправляется: сервер принимает комплект без него.
-   * Когда появится `kind` в контракте загрузки, поле пойдёт тем же multipart-ом.
+   * Вид документа. Код версии уникален внутри вида, поэтому без него сервер
+   * считает комплект пояснительной запиской.
    */
   kind?: DocumentKindCode;
 };
 
 /**
- * Загрузка комплекта схемы: POST /admin/schema-versions (ветка continue).
+ * Загрузка комплекта схемы: POST /admin/schema-versions.
  * Тело — multipart: zip с XSD и manifest.json плюс метаданные версии.
  */
 export async function uploadSchemaVersion(
@@ -1923,8 +1972,6 @@ export async function uploadSchemaVersion(
   form.append('effectiveFrom', input.effectiveFrom);
   if (input.publishedAt) form.append('publishedAt', input.publishedAt);
   if (input.registryCode) form.append('registryCode', input.registryCode);
-  // await contract: сервер пока не читает это поле; отправка безвредна и
-  // заработает сразу, как только вид документа появится в форме загрузки.
   if (input.kind) form.append('kind', input.kind);
   form.append('isActive', 'true');
   form.append('isDefault', String(input.isDefault ?? false));
@@ -1937,20 +1984,19 @@ export async function uploadSchemaVersion(
   });
 }
 
-/** Пересборка комплекта: POST /admin/schema-versions/{code}/compile. */
+/**
+ * Пересборка комплекта: POST /admin/schema-versions/{code}/compile.
+ * `kind` уточняет версию, если код есть у нескольких видов документа.
+ */
 export async function compileSchemaVersion(
-  code: string
+  code: string,
+  kind?: DocumentKindCode
 ): Promise<ApiResult<{ ok: boolean; compileMessage: string | null; compiledAt: string }>> {
-  return sendMutation(`/api/v1/admin/schema-versions/${encodeURIComponent(code)}/compile`, {
+  const query = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+
+  return sendMutation(`/api/v1/admin/schema-versions/${encodeURIComponent(code)}/compile${query}`, {
     method: 'POST',
     timeoutMs: UPLOAD_TIMEOUT_MS,
-  });
-}
-
-/** Удаление версии: 409, если по ней есть документы. */
-export async function deleteSchemaVersion(code: string): Promise<ApiResult<void>> {
-  return sendMutation<void>(`/api/v1/admin/schema-versions/${encodeURIComponent(code)}`, {
-    method: 'DELETE',
   });
 }
 
@@ -2006,7 +2052,7 @@ export async function getAdminOrganizations(): Promise<ApiResult<AdminOrganizati
 /**
  * Все документы для админки (макет 16): те же строки, что в списке документов,
  * но без ограничения организацией и с фильтром по организации.
- * Эндпоинт — §18 api-addendum; пока не реализован, экран показывает ошибку сервера.
+ * Фильтры: статус, вид документа, проект, поиск по заголовку, страница.
  */
 export async function getAdminDocuments(params?: {
   q?: string;
@@ -2038,6 +2084,8 @@ export type SchemaVersionPatch = {
   registryCode?: string | null;
   effectiveTo?: string | null;
   isPublic?: boolean;
+  /** Вид документа: уточняет версию, если код есть у нескольких видов. */
+  kind?: DocumentKindCode;
 };
 
 export async function updateSchemaVersion(
@@ -2048,6 +2096,7 @@ export async function updateSchemaVersion(
   if (patch.registryCode !== undefined) form.append('registryCode', patch.registryCode ?? '');
   if (patch.effectiveTo !== undefined) form.append('effectiveTo', patch.effectiveTo ?? '');
   if (patch.isPublic !== undefined) form.append('isPublic', String(patch.isPublic));
+  if (patch.kind) form.append('kind', patch.kind);
 
   return sendMutation<SchemaVersionAdminItem>(
     `/api/v1/admin/schema-versions/${encodeURIComponent(code)}`,

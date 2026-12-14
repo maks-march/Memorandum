@@ -87,6 +87,8 @@ export const EditorTab: React.FC<EditorTabProps> = ({
 }) => {
   const documentId = details.document.id;
   const schemaCode = details.document.schemaCode;
+  // Вид документа уточняет комплект: «01.07» есть и у записки, и у заключения.
+  const documentKind = details.document.kind;
 
   const [manifest, setManifest] = useState<FormManifest | null>(null);
   const [loading, setLoading] = useState(true);
@@ -119,7 +121,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
   }, [details.sections]);
 
   const loadManifest = useCallback(async () => {
-    const result = await getFormManifest(schemaCode);
+    const result = await getFormManifest(schemaCode, documentKind);
 
     if (!result.ok) {
       setFailure(toFailure(result));
@@ -130,7 +132,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
     }
 
     setLoading(false);
-  }, [schemaCode]);
+  }, [schemaCode, documentKind]);
 
   useEffect(() => {
     setLoading(true);
