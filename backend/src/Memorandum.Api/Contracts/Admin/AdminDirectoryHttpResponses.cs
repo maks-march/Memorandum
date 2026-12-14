@@ -125,3 +125,67 @@ public sealed record AdminDocumentHttpResponse(
             dto.KindTitle,
             dto.UpdatedAt);
 }
+
+/// <summary>Пользователь в админском перечне.</summary>
+/// <param name="Id">Идентификатор.</param>
+/// <param name="FullName">ФИО.</param>
+/// <param name="Email">Адрес входа.</param>
+/// <param name="OrganizationId">Текущая организация.</param>
+/// <param name="OrganizationName">Название организации.</param>
+/// <param name="Role">Роль в организации кодом домена.</param>
+/// <param name="IsActive">Учётная запись открыта.</param>
+/// <param name="IsServiceAdmin">Администратор сервиса.</param>
+/// <param name="CreatedAt">Когда заведена учётная запись.</param>
+public sealed record AdminUserHttpResponse(
+    long Id,
+    string FullName,
+    string Email,
+    long? OrganizationId,
+    string? OrganizationName,
+    string? Role,
+    bool IsActive,
+    bool IsServiceAdmin,
+    DateTime CreatedAt)
+{
+    public static AdminUserHttpResponse From(AdminUserDto dto) =>
+        new(
+            dto.Id,
+            dto.FullName,
+            dto.Email,
+            dto.OrganizationId,
+            dto.OrganizationName,
+            dto.Role,
+            dto.IsActive,
+            dto.IsServiceAdmin,
+            dto.CreatedAt);
+}
+
+/// <summary>Страница журнала действий: те же строки, что у мока, плюс общее количество.</summary>
+public sealed record AuditPageHttpResponse(
+    IReadOnlyList<AuditEntryHttpResponse> Items,
+    int Total,
+    int Page,
+    int PageSize)
+{
+    public static AuditPageHttpResponse From(AdminPageDto<AdminAuditEntryDto> page) =>
+        new(
+            page.Items.Select(AuditEntryHttpResponse.From).ToArray(),
+            page.Total,
+            page.Page,
+            page.PageSize);
+}
+
+/// <summary>Страница журнала ошибок.</summary>
+public sealed record AppErrorPageHttpResponse(
+    IReadOnlyList<AppErrorHttpResponse> Items,
+    int Total,
+    int Page,
+    int PageSize)
+{
+    public static AppErrorPageHttpResponse From(AdminPageDto<AdminErrorDto> page) =>
+        new(
+            page.Items.Select(AppErrorHttpResponse.From).ToArray(),
+            page.Total,
+            page.Page,
+            page.PageSize);
+}

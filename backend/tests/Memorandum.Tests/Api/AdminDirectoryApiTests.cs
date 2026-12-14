@@ -1,0 +1,334 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Memorandum.Api.Contracts.Admin;
+using Memorandum.Api.Contracts.Documents;
+using Memorandum.Api.Contracts.Organizations;
+using Memorandum.Api.Contracts.Projects;
+using Memorandum.Domain.Documents;
+using Memorandum.Domain.Schemas;
+using Memorandum.Tests.Infrastructure;
+
+namespace Memorandum.Tests.Infrastructure.Api;
+
+/// <summary>
+/// Полнота админских перечней: фильтры документов, пользователи, журналы,
+/// удаление версии схемы.
+/// </summary>
+public sealed class AdminDirectoryApiTests : IClassFixture<ApiFixture>
+{
+    private const string FreeSchemaCode = "03.41";
+    private const string DefaultSchemaCode = "03.42";
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    private readonly ApiFixture _fixture;
+
+    public AdminDirectoryApiTests(ApiFixture fixture) => _fixture = fixture;
+
+    private HttpClient Client => _fixture.Client;
+
+    [Fact]
+    public async Task Admin_documents_filter_by_organization_and_schema()
+    {
+        var (session, userId) = await AdminAsync();
+        var documentId = await CreateDocumentAsync(session);
+
+        await using var context = _fixture.NewContext();
+        var document = await context.Documents.SingleAsync(item => item.Id == documentId);
+
+        using var byOrganization = await session.GetAsync(
+            $"/api/v1/admin/documents?orgId={document.OrganizationId}");
+        using var bySchema = await session.GetAsync(
+            $"/api/v1/admin/documents?schemaCode={FreeSchemaCode}");
+        using var unknownSchema = await session.GetAsync("/api/v1/admin/documents?schemaCode=99.99");
+
+        var organizationPage = await byOrganization.Content.ReadFromJsonAsync<AdminDocumentPageHttpResponse>(Json);
+        var schemaPage = await bySchema.Content.ReadFromJsonAsync<AdminDocumentPageHttpResponse>(Json);
+        var emptyPage = await unknownSchema.Content.ReadFromJsonAsync<AdminDocumentPageHttpResponse>(Json);
+
+        Assert.All(organizationPage!.Items, item => Assert.NotEqual(0, item.Id));
+        Assert.Contains(organizationPage.Items, item => item.Id == documentId);
+        Assert.Contains(schemaPage!.Items, item => item.Id == documentId);
+        Assert.Empty(emptyPage!.Items);
+    }
+
+    [Fact]
+    public async Task Admin_documents_sort_by_title()
+    {
+        var (session, _) = await AdminAsync();
+        await CreateDocumentAsync(session);
+
+        using var first = await session.GetAsync("/api/v1/admin/documents?sort=title&pageSize=100");
+        using var unknown = await session.GetAsync("/api/v1/admin/documents?sort=random");
+
+        var page = await first.Content.ReadFromJsonAsync<AdminDocumentPageHttpResponse>(Json);
+
+        Assert.Equal(
+            page!.Items.Select(item => item.Title).OrderBy(title => title, StringComparer.Ordinal),
+            page.Items.Select(item => item.Title));
+        Assert.Equal(HttpStatusCode.BadRequest, unknown.StatusCode);
+    }
+
+    [Fact]
+    public async Task Admin_users_list_reports_organization_and_role()
+    {
+        var (session, userId) = await AdminAsync();
+
+        using var response = await session.GetAsync("/api/v1/admin/users");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var users = await response.Content.ReadFromJsonAsync<AdminUserHttpResponse[]>(Json);
+        var self = Assert.Single(users!, user => user.Id == userId);
+
+        Assert.True(self.IsServiceAdmin);
+        Assert.Equal("OrgAdmin", self.Role);
+        Assert.NotNull(self.OrganizationName);
+
+        using var filtered = await session.GetAsync("/api/v1/admin/users?role=Viewer");
+        var viewers = await filtered.Content.ReadFromJsonAsync<AdminUserHttpResponse[]>(Json);
+
+        Assert.DoesNotContain(viewers!, user => user.Id == userId);
+    }
+
+    [Fact]
+    public async Task Admin_users_reject_unknown_role()
+    {
+        var (session, _) = await AdminAsync();
+
+        using var response = await session.GetAsync("/api/v1/admin/users?role=tester");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("INVALID_FORMAT", await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Blocking_user_closes_access_and_own_account_is_protected()
+    {
+        var (session, userId) = await AdminAsync();
+
+        var invite = await session.IssueInviteCodeAsync();
+        var member = await Session.StartAsync(Client);
+        var memberEmail = $"blocked-{Guid.NewGuid():N}@example.ru";
+        var memberId = await member.AcceptInviteAsync(invite.Code, memberEmail);
+        await member.LoginAsync(memberEmail);
+
+        using var own = await session.SendAsync(
+            HttpMethod.Patch,
+            $"/api/v1/admin/users/{userId}",
+            JsonContent.Create(new { isActive = false }));
+
+        using var patched = await session.SendAsync(
+            HttpMethod.Patch,
+            $"/api/v1/admin/users/{memberId}",
+            JsonContent.Create(new { isActive = false }));
+
+        Assert.Equal(HttpStatusCode.Conflict, own.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, patched.StatusCode);
+
+        var blocked = await patched.Content.ReadFromJsonAsync<AdminUserHttpResponse>(Json);
+        Assert.False(blocked!.IsActive);
+
+        // Закрытая учётная запись не входит: вход отвечает отказом.
+        using var login = await member.PostAsync(
+            "/api/v1/auth/login",
+            new { email = memberEmail, password = "password123" });
+
+        Assert.False(login.IsSuccessStatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, login.StatusCode);
+    }
+
+    [Fact]
+    public async Task Schema_version_deletion_is_blocked_by_documents()
+    {
+        var (session, _) = await AdminAsync();
+        await CreateDocumentAsync(session);
+
+        using var inUse = await session.SendAsync(
+            HttpMethod.Delete,
+            $"/api/v1/admin/schema-versions/{FreeSchemaCode}?kind=explanatory-note",
+            content: null);
+
+        Assert.Equal(HttpStatusCode.Conflict, inUse.StatusCode);
+        Assert.Contains("SCHEMA_IN_USE", await inUse.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Schema_version_without_documents_is_deleted()
+    {
+        var (session, _) = await AdminAsync();
+        await SeedSchemaAsync();
+
+        using var deleted = await session.SendAsync(
+            HttpMethod.Delete,
+            $"/api/v1/admin/schema-versions/{DefaultSchemaCode}?kind=explanatory-note",
+            content: null);
+
+        var raw = await deleted.Content.ReadAsStringAsync();
+        Assert.True(deleted.StatusCode == HttpStatusCode.NoContent, $"Удаление не прошло: {raw}");
+
+        await using var context = _fixture.NewContext();
+        Assert.False(await context.SchemaVersions.AnyAsync(version => version.Code == DefaultSchemaCode));
+    }
+
+    [Fact]
+    public async Task Deleting_default_version_is_conflict()
+    {
+        var (session, _) = await AdminAsync();
+        await SeedDefaultSchemaAsync();
+
+        using var response = await session.SendAsync(
+            HttpMethod.Delete,
+            $"/api/v1/admin/schema-versions/03.43?kind=explanatory-note",
+            content: null);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Audit_journal_returns_actions_with_author()
+    {
+        var (session, _) = await AdminAsync();
+        await CreateDocumentAsync(session);
+
+        using var response = await session.GetAsync("/api/v1/admin/audit?entity=Document");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var page = await response.Content.ReadFromJsonAsync<AuditPageHttpResponse>(Json);
+
+        Assert.NotEmpty(page!.Items);
+        Assert.Equal("Document", page.Items[0].Entity);
+        Assert.NotNull(page.Items[0].UserName);
+        Assert.True(page.Total >= page.Items.Count);
+    }
+
+    [Fact]
+    public async Task Errors_journal_requires_known_level()
+    {
+        var (session, _) = await AdminAsync();
+
+        using var unknown = await session.GetAsync("/api/v1/admin/errors?level=Blocker");
+        using var valid = await session.GetAsync("/api/v1/admin/errors?level=Error");
+
+        Assert.Equal(HttpStatusCode.BadRequest, unknown.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, valid.StatusCode);
+
+        var page = await valid.Content.ReadFromJsonAsync<AppErrorPageHttpResponse>(Json);
+
+        Assert.All(page!.Items, error => Assert.Equal("Error", error.Level));
+    }
+
+    [Fact]
+    public async Task New_admin_routes_require_service_admin()
+    {
+        var session = await Session.StartAsync(Client);
+        var email = $"plain-{Guid.NewGuid():N}@example.ru";
+        await session.RegisterAsync(email, "ООО Наблюдатель");
+        await session.LoginAsync(email);
+
+        using var users = await session.GetAsync("/api/v1/admin/users");
+        using var audit = await session.GetAsync("/api/v1/admin/audit");
+        using var errors = await session.GetAsync("/api/v1/admin/errors");
+        using var delete = await session.SendAsync(
+            HttpMethod.Delete,
+            $"/api/v1/admin/schema-versions/{FreeSchemaCode}",
+            content: null);
+
+        Assert.Equal(HttpStatusCode.Forbidden, users.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, audit.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, errors.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, delete.StatusCode);
+    }
+
+    /// <summary>Сеанс администратора сервиса и его идентификатор.</summary>
+    private async Task<(Session Session, long UserId)> AdminAsync()
+    {
+        var session = await Session.StartAsync(Client);
+        var email = $"directory-{Guid.NewGuid():N}@example.ru";
+        var userId = await session.RegisterAsync(email, "ООО Админка");
+        await session.LoginAsync(email);
+
+        await using var context = _fixture.NewContext();
+        var user = await context.Users.SingleAsync(item => item.Id == userId);
+        user.SetServiceAdmin(true, DateTime.UtcNow, "test");
+        await context.SaveChangesAsync();
+
+        return (session, userId);
+    }
+
+    /// <summary>Проект и документ по версии <see cref="FreeSchemaCode"/>.</summary>
+    private async Task<long> CreateDocumentAsync(Session session)
+    {
+        await SeedSchemaAsync();
+
+        using var project = await session.PostAsync(
+            "/api/v1/projects",
+            new
+            {
+                name = $"Админка {Guid.NewGuid():N}"[..20],
+                objectName = "Многоквартирный жилой дом",
+                workType = "Construction",
+                objectKind = "NonIndustrial",
+                addressText = "г. Екатеринбург, ул. Ленина, 15",
+            });
+
+        var projectRaw = await project.Content.ReadAsStringAsync();
+        Assert.True(project.StatusCode == HttpStatusCode.Created, $"Проект не создан: {projectRaw}");
+        var projectId = JsonSerializer.Deserialize<ProjectDetailsHttpResponse>(projectRaw, Json)!.Project.Id;
+
+        using var document = await session.PostAsync(
+            $"/api/v1/projects/{projectId}/documents",
+            new { title = $"Записка {Guid.NewGuid():N}", schemaCode = FreeSchemaCode });
+
+        var documentRaw = await document.Content.ReadAsStringAsync();
+        Assert.True(document.StatusCode == HttpStatusCode.Created, $"Документ не создан: {documentRaw}");
+
+        return JsonSerializer.Deserialize<DocumentHttpResponse>(documentRaw, Json)!.Id;
+    }
+
+    /// <summary>Версия схемы без документов: её можно удалить.</summary>
+    private async Task SeedSchemaAsync()
+    {
+        await using var context = _fixture.NewContext();
+
+        if (await context.SchemaVersions.AnyAsync(version => version.Code == FreeSchemaCode))
+            return;
+
+        context.SchemaVersions.Add(Build(FreeSchemaCode, isDefault: false));
+        context.SchemaVersions.Add(Build(DefaultSchemaCode, isDefault: false));
+        await context.SaveChangesAsync();
+    }
+
+    /// <summary>Версия по умолчанию: удалять нельзя, пока не назначена другая.</summary>
+    private async Task SeedDefaultSchemaAsync()
+    {
+        await using var context = _fixture.NewContext();
+
+        if (await context.SchemaVersions.AnyAsync(version => version.Code == "03.43"))
+            return;
+
+        context.SchemaVersions.Add(Build("03.43", isDefault: true));
+        await context.SaveChangesAsync();
+    }
+
+    private static SchemaVersion Build(string code, bool isDefault)
+    {
+        var now = DateTime.UtcNow;
+        var schema = SchemaVersion.Register(DocumentKinds.Default, code, $"Редакция {code}", now, now, "test");
+
+        schema.MarkCompiled(
+            "main.xsd",
+            $"urn:{code}",
+            [SchemaField.Define("tep.area", "tep", "Площадь", FieldKind.Number, required: false, sortOrder: 1)],
+            now,
+            "test");
+
+        if (isDefault)
+            schema.MarkDefault(now, "test");
+
+        return schema;
+    }
+}

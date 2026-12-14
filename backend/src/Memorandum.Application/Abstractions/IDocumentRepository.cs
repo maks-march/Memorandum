@@ -37,9 +37,21 @@ public sealed record DocumentAdminQuery(
     DocumentStatus? Status = null,
     DocumentKind? Kind = null,
     long? ProjectId = null,
+    long? OrganizationId = null,
+    string? SchemaCode = null,
     string? Search = null,
+    AdminSort Sort = AdminSort.LastUpdatedFirst,
     int Page = 1,
     int PageSize = 20);
+
+/// <summary>Сортировка админского перечня: колонки таблицы и их направление.</summary>
+public enum AdminSort
+{
+    LastUpdatedFirst = 1,
+    LastUpdatedLast = 2,
+    TitleFirst = 3,
+    TitleLast = 4,
+}
 
 public interface IDocumentRepository : IRepository<Document>
 {

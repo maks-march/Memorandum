@@ -17,6 +17,17 @@ public sealed record AuditEntryHttpResponse(
     string? OrganizationName,
     DateTime CreatedAt)
 {
+    /// <summary>Запись журнала из приложения.</summary>
+    public static AuditEntryHttpResponse From(Memorandum.Application.Administration.AdminAuditEntryDto dto) =>
+        new(
+            dto.Id,
+            dto.Entity,
+            dto.EntityId,
+            dto.Action,
+            dto.UserName,
+            dto.OrganizationName,
+            dto.CreatedAt);
+
     /// <summary>Моковая запись аудита.</summary>
     public static AuditEntryHttpResponse Mock(long id = 1) =>
         new(

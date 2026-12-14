@@ -19,6 +19,18 @@ public sealed record AppErrorHttpResponse(
     int RepeatCount,
     DateTime LastOccurredAt)
 {
+    /// <summary>Ошибка из журнала приложения.</summary>
+    public static AppErrorHttpResponse From(Memorandum.Application.Administration.AdminErrorDto dto) =>
+        new(
+            dto.Id,
+            dto.Level,
+            dto.Code,
+            dto.Message,
+            dto.Path,
+            dto.TraceId,
+            dto.RepeatCount,
+            dto.LastOccurredAt);
+
     /// <summary>Моковая ошибка.</summary>
     public static AppErrorHttpResponse Mock(long id = 1) =>
         new(

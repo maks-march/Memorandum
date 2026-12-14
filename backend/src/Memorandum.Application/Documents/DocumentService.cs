@@ -2,6 +2,7 @@ using FluentValidation;
 using Memorandum.Application.Abstractions;
 using Memorandum.Application.Common;
 using Memorandum.Application.Documents.Models;
+using Memorandum.Domain.Admin;
 using Memorandum.Domain.Common;
 using Memorandum.Domain.Documents;
 using Memorandum.Domain.Interfaces;
@@ -15,6 +16,7 @@ public sealed class DocumentService(
     IProjectRepository projects,
     IOrganizationRepository organizations,
     ISchemaVersionRepository schemas,
+    IAuditLog audit,
     IUnitOfWork unitOfWork,
     ICurrentUser currentUser,
     TimeProvider timeProvider,
@@ -144,6 +146,15 @@ public sealed class DocumentService(
         }
 
         await documents.AddAsync(document, cancellationToken);
+
+        // Журнал админки показывает, кто и когда завёл документ.
+        // Идентификатор проставит БД: запись ссылается на организацию и заголовок.
+        audit.Record(
+            "Document",
+            null,
+            AuditAction.Created,
+            document.OrganizationId,
+            new { document.Title, schemaCode = schema.Code });
 
         var saved = await unitOfWork.TrySaveAsync(cancellationToken);
         if (saved.IsFailure)

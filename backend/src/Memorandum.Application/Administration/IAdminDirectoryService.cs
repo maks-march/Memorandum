@@ -28,7 +28,107 @@ public interface IAdminDirectoryService
 
     /// <summary>Исключение сотрудника из организации: участие становится неактивным.</summary>
     Task<Result> RemoveMemberAsync(long userId, CancellationToken cancellationToken = default);
+
+    /// <summary>Все пользователи сервиса с организацией и ролью: экран «Пользователи».</summary>
+    Task<Result<IReadOnlyList<AdminUserDto>>> GetUsersAsync(
+        AdminUserRequest request,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Блокировка и разблокировка учётной записи.</summary>
+    Task<Result<AdminUserDto>> SetUserActiveAsync(
+        long userId,
+        bool isActive,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Удаление версии схемы: запрещено, пока по ней есть документы.</summary>
+    Task<Result> DeleteSchemaVersionAsync(
+        string code,
+        string? kind = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Журнал действий: кто, что и когда сделал.</summary>
+    Task<Result<AdminPageDto<AdminAuditEntryDto>>> GetAuditAsync(
+        AdminAuditRequest request,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Журнал ошибок приложения: уровень, код, путь и число повторов.</summary>
+    Task<Result<AdminPageDto<AdminErrorDto>>> GetErrorsAsync(
+        AdminErrorRequest request,
+        CancellationToken cancellationToken = default);
 }
+
+/// <summary>Страница админского перечня.</summary>
+public sealed record AdminPageDto<T>(IReadOnlyList<T> Items, int Total, int Page, int PageSize);
+
+/// <summary>Пользователь в админском перечне: организация и роль — его текущее участие.</summary>
+/// <param name="Id">Идентификатор.</param>
+/// <param name="FullName">ФИО.</param>
+/// <param name="Email">Адрес входа.</param>
+/// <param name="OrganizationId">Текущая организация; <c>null</c> — нет участия.</param>
+/// <param name="OrganizationName">Название организации.</param>
+/// <param name="Role">Роль в организации кодом домена.</param>
+/// <param name="IsActive">Учётная запись открыта.</param>
+/// <param name="IsServiceAdmin">Администратор сервиса.</param>
+/// <param name="CreatedAt">Когда заведена учётная запись.</param>
+public sealed record AdminUserDto(
+    long Id,
+    string FullName,
+    string Email,
+    long? OrganizationId,
+    string? OrganizationName,
+    string? Role,
+    bool IsActive,
+    bool IsServiceAdmin,
+    DateTime CreatedAt);
+
+/// <summary>Фильтры перечня пользователей.</summary>
+/// <param name="Search">Поиск по ФИО и адресу.</param>
+/// <param name="OrganizationId">Организация; <c>null</c> — все.</param>
+/// <param name="Role">Роль кодом домена.</param>
+/// <param name="IsActive">Состояние учётной записи; <c>null</c> — все.</param>
+public sealed record AdminUserRequest(
+    string? Search = null,
+    long? OrganizationId = null,
+    string? Role = null,
+    bool? IsActive = null);
+
+/// <summary>Запись аудита для экрана журнала действий.</summary>
+public sealed record AdminAuditEntryDto(
+    long Id,
+    string Entity,
+    long? EntityId,
+    string Action,
+    string? UserName,
+    string? OrganizationName,
+    DateTime CreatedAt,
+    string? PayloadJson = null);
+
+/// <summary>Фильтры журнала действий.</summary>
+public sealed record AdminAuditRequest(
+    string? Entity = null,
+    long? EntityId = null,
+    long? UserId = null,
+    int Page = 1,
+    int PageSize = 20);
+
+/// <summary>Ошибка приложения для экрана журнала ошибок.</summary>
+public sealed record AdminErrorDto(
+    long Id,
+    string Level,
+    string Code,
+    string Message,
+    string? Path,
+    string? TraceId,
+    int RepeatCount,
+    DateTime LastOccurredAt);
+
+/// <summary>Фильтры журнала ошибок.</summary>
+public sealed record AdminErrorRequest(
+    string? Level = null,
+    DateTime? From = null,
+    DateTime? To = null,
+    int Page = 1,
+    int PageSize = 20);
 
 /// <summary>Версия схемы в админском перечне.</summary>
 /// <param name="Code">Код версии.</param>
@@ -65,14 +165,20 @@ public sealed record AdminSchemaVersionDto(
 /// <param name="Status">Код статуса: <c>draft</c>, <c>verified</c>, <c>has_errors</c>, <c>archived</c>.</param>
 /// <param name="Kind">Код вида документа.</param>
 /// <param name="ProjectId">Проект: ограничивает перечень его документами.</param>
+/// <param name="OrganizationId">Организация: тот же фильтр, что «Организация» на экране.</param>
+/// <param name="SchemaCode">Код версии схемы.</param>
 /// <param name="Search">Поиск по заголовку документа.</param>
+/// <param name="Sort">Сортировка: lastUpdatedFirst, lastUpdatedLast, titleFirst, titleLast.</param>
 /// <param name="Page">Страница, с единицы.</param>
 /// <param name="PageSize">Размер страницы.</param>
 public sealed record AdminDocumentRequest(
     string? Status = null,
     string? Kind = null,
     long? ProjectId = null,
+    long? OrganizationId = null,
+    string? SchemaCode = null,
     string? Search = null,
+    string? Sort = null,
     int Page = 1,
     int PageSize = 20);
 

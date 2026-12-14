@@ -41,6 +41,7 @@ public static class DependencyInjection
         services.AddDbContext<AppDbContext>(options => ConfigureProvider(options, connectionString));
 
         services.AddScoped<IUserRepository, UserRepository>();
+        services.AddScoped<IAdminLogRepository, AdminLogRepository>();
         services.AddScoped<IOrganizationRepository, OrganizationRepository>();
         services.AddScoped<IProjectRepository, ProjectRepository>();
         services.AddScoped<IDocumentRepository, DocumentRepository>();

@@ -100,6 +100,15 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
         if (query.Kind is { } kind)
             documents = documents.Where(document => document.Kind == kind);
 
+        if (query.OrganizationId is { } organizationId)
+            documents = documents.Where(document => document.OrganizationId == organizationId);
+
+        if (!string.IsNullOrWhiteSpace(query.SchemaCode))
+        {
+            var schemaCode = query.SchemaCode.Trim();
+            documents = documents.Where(document => document.SchemaVersion!.Code == schemaCode);
+        }
+
         if (query.Search is { Length: > 0 } search)
         {
             var pattern = $"%{Escape(search.Trim())}%";
@@ -109,7 +118,7 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
         var total = await documents.CountAsync(cancellationToken);
 
         // Организация нужна в строке: перечень не ограничен одной организацией.
-        var rows = await documents
+        var ordered = documents
             .Join(Db.Projects.AsNoTracking(),
                 document => document.ProjectId,
                 project => project.Id,
@@ -127,9 +136,20 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
                     .Where(user => user.FullName == row.document.UpdatedBy)
                     .Select(user => user.FullName)
                     .FirstOrDefault(),
-            })
-            .OrderByDescending(row => row.document.UpdatedAt)
-            .ThenByDescending(row => row.document.Id)
+            });
+
+        var orderedRows = query.Sort switch
+        {
+            AdminSort.LastUpdatedLast => ordered.OrderBy(row => row.document.UpdatedAt),
+            AdminSort.TitleFirst => ordered.OrderBy(row => row.document.Title),
+            AdminSort.TitleLast => ordered.OrderByDescending(row => row.document.Title),
+            _ => ordered.OrderByDescending(row => row.document.UpdatedAt),
+        };
+
+        // Идентификатор добивает порядок: без него строки с одинаковым временем
+        // переезжают между страницами.
+        var rows = await orderedRows
+            .ThenBy(row => row.document.Id)
             .Skip((query.Page - 1) * query.PageSize)
             .Take(query.PageSize)
             .ToListAsync(cancellationToken);

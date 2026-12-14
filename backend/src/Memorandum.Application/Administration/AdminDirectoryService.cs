@@ -1,9 +1,11 @@
 using Memorandum.Application.Abstractions;
 using Memorandum.Application.Common;
+using Memorandum.Domain.Admin;
 using Memorandum.Domain.Common;
 using Memorandum.Domain.Documents;
 using Memorandum.Domain.Interfaces;
 using Memorandum.Domain.Organizations;
+using Memorandum.Domain.Schemas;
 
 namespace Memorandum.Application.Administration;
 
@@ -20,6 +22,7 @@ public sealed class AdminDirectoryService(
     IDocumentRepository documents,
     IOrganizationRepository organizations,
     IUserRepository users,
+    IAdminLogRepository logs,
     ICurrentUser currentUser,
     IUnitOfWork unitOfWork,
     TimeProvider timeProvider) : IAdminDirectoryService
@@ -80,12 +83,20 @@ public sealed class AdminDirectoryService(
         var page = Math.Max(1, request.Page);
         var pageSize = Math.Clamp(request.PageSize, 1, 100);
 
+        var sort = ParseSort(request.Sort);
+
+        if (sort.IsFailure)
+            return Result<AdminDocumentPageDto>.Failure(sort.Error);
+
         var result = await documents.GetAdminPageAsync(
             new DocumentAdminQuery(
                 status.Value,
                 kind.Value,
                 request.ProjectId,
+                request.OrganizationId,
+                request.SchemaCode,
                 request.Search,
+                sort.Value,
                 page,
                 pageSize),
             cancellationToken);
@@ -160,6 +171,281 @@ public sealed class AdminDirectoryService(
         return saved.IsSuccess ? Result.Success() : Result.Failure(saved.Error);
     }
 
+    public async Task<Result<IReadOnlyList<AdminUserDto>>> GetUsersAsync(
+        AdminUserRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var forbidden = await EnsureServiceAdminAsync(cancellationToken);
+
+        if (forbidden is not null)
+            return Result<IReadOnlyList<AdminUserDto>>.Failure(forbidden);
+
+        var role = ParseRole(request.Role);
+
+        if (role.IsFailure)
+            return Result<IReadOnlyList<AdminUserDto>>.Failure(role.Error);
+
+        var items = await users.GetAdminListAsync(
+            request.Search,
+            request.OrganizationId,
+            role.Value,
+            request.IsActive,
+            cancellationToken);
+
+        return Result<IReadOnlyList<AdminUserDto>>.Success(items
+            .Select(item => new AdminUserDto(
+                item.Id,
+                item.FullName,
+                item.Email,
+                item.OrganizationId,
+                item.OrganizationName,
+                item.Role,
+                item.IsActive,
+                item.IsServiceAdmin,
+                item.CreatedAt))
+            .ToArray());
+    }
+
+    public async Task<Result<AdminUserDto>> SetUserActiveAsync(
+        long userId,
+        bool isActive,
+        CancellationToken cancellationToken = default)
+    {
+        Guard.PositiveId(userId, "Пользователь");
+
+        var forbidden = await EnsureServiceAdminAsync(cancellationToken);
+
+        if (forbidden is not null)
+            return Result<AdminUserDto>.Failure(forbidden);
+
+        // Свою же учётную запись закрыть нельзя: админка осталась бы без администратора.
+        if (userId == currentUser.Id)
+            return Result<AdminUserDto>.Failure(Error.Business(
+                ErrorCodes.ReferenceInUse,
+                "Нельзя закрыть доступ собственной учётной записи."));
+
+        var user = await users.GetTrackedAsync(userId, cancellationToken);
+
+        if (user is null)
+            return Result<AdminUserDto>.Failure(Error.NotFound("Пользователь", userId));
+
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+
+        if (isActive)
+            user.Activate(now, currentUser.Name);
+        else
+            user.Deactivate(now, currentUser.Name);
+
+        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+
+        if (saved.IsFailure)
+            return Result<AdminUserDto>.Failure(saved.Error);
+
+        // Ответ — строка перечня: фронт заменяет ею запись в таблице.
+        var items = await users.GetAdminListAsync(null, null, null, null, cancellationToken);
+        var item = items.First(entry => entry.Id == userId);
+
+        return Result<AdminUserDto>.Success(new AdminUserDto(
+            item.Id,
+            item.FullName,
+            item.Email,
+            item.OrganizationId,
+            item.OrganizationName,
+            item.Role,
+            item.IsActive,
+            item.IsServiceAdmin,
+            item.CreatedAt));
+    }
+
+    public async Task<Result> DeleteSchemaVersionAsync(
+        string code,
+        string? kind = null,
+        CancellationToken cancellationToken = default)
+    {
+        var forbidden = await EnsureServiceAdminAsync(cancellationToken);
+
+        if (forbidden is not null)
+            return Result.Failure(forbidden);
+
+        var found = await ResolveSchemaAsync(code, kind, cancellationToken);
+
+        if (found.IsFailure)
+            return Result.Failure(found.Error);
+
+        var version = found.Value;
+
+        if (version.PackageFiles.Count > 0 || version.PublishedAt is not null)
+        {
+            // Опубликованный комплект неизменяем: удалять его можно только пустым.
+            if (await documents.CountBySchemaAsync(version.Kind, version.Code, cancellationToken) > 0)
+                return Result.Failure(Error.Business(
+                    ErrorCodes.SchemaInUse,
+                    $"По версии {version.Code} заполняются документы: удаление запрещено."));
+        }
+
+        try
+        {
+            version.EnsureDeletable(
+                await documents.CountBySchemaAsync(version.Kind, version.Code, cancellationToken));
+        }
+        catch (DomainException exception)
+        {
+            return Result.Failure(Error.FromDomainException(exception));
+        }
+
+        schemas.Remove(version);
+
+        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+
+        return saved.IsSuccess ? Result.Success() : Result.Failure(saved.Error);
+    }
+
+    public async Task<Result<AdminPageDto<AdminAuditEntryDto>>> GetAuditAsync(
+        AdminAuditRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var forbidden = await EnsureServiceAdminAsync(cancellationToken);
+
+        if (forbidden is not null)
+            return Result<AdminPageDto<AdminAuditEntryDto>>.Failure(forbidden);
+
+        var (page, pageSize) = Page(request.Page, request.PageSize);
+
+        var result = await logs.GetAuditAsync(
+            request.Entity,
+            request.EntityId,
+            request.UserId,
+            page,
+            pageSize,
+            cancellationToken);
+
+        return Result<AdminPageDto<AdminAuditEntryDto>>.Success(new AdminPageDto<AdminAuditEntryDto>(
+            result.Items
+                .Select(item => new AdminAuditEntryDto(
+                    item.Entry.Id,
+                    item.Entry.Entity,
+                    item.Entry.EntityId,
+                    item.Entry.Action,
+                    item.UserName,
+                    item.OrganizationName,
+                    item.Entry.CreatedAt,
+                    item.Entry.PayloadJson))
+                .ToArray(),
+            result.Total,
+            page,
+            pageSize));
+    }
+
+    public async Task<Result<AdminPageDto<AdminErrorDto>>> GetErrorsAsync(
+        AdminErrorRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var forbidden = await EnsureServiceAdminAsync(cancellationToken);
+
+        if (forbidden is not null)
+            return Result<AdminPageDto<AdminErrorDto>>.Failure(forbidden);
+
+        var level = ParseLevel(request.Level);
+
+        if (level.IsFailure)
+            return Result<AdminPageDto<AdminErrorDto>>.Failure(level.Error);
+
+        var (page, pageSize) = Page(request.Page, request.PageSize);
+
+        var result = await logs.GetErrorsAsync(
+            level.Value,
+            request.From,
+            request.To,
+            page,
+            pageSize,
+            cancellationToken);
+
+        return Result<AdminPageDto<AdminErrorDto>>.Success(new AdminPageDto<AdminErrorDto>(
+            result.Items
+                .Select(error => new AdminErrorDto(
+                    error.Id,
+                    error.Level.ToString(),
+                    error.Code,
+                    error.Message,
+                    error.Path,
+                    error.TraceId,
+                    error.RepeatCount,
+                    error.LastOccurredAt ?? error.CreatedAt))
+                .ToArray(),
+            result.Total,
+            page,
+            pageSize));
+    }
+
+    /// <summary>Версия по коду с комплектом: удаление решает по файлам и документам.</summary>
+    private async Task<Result<SchemaVersion>> ResolveSchemaAsync(
+        string code,
+        string? kind,
+        CancellationToken cancellationToken)
+    {
+        var normalized = code?.Trim() ?? string.Empty;
+
+        if (normalized.Length == 0)
+            return Result<SchemaVersion>.Failure(Error.Business(
+                ErrorCodes.Validation,
+                "Код версии схемы обязателен."));
+
+        DocumentKind target;
+
+        try
+        {
+            target = string.IsNullOrWhiteSpace(kind)
+                ? DocumentKinds.Default
+                : DocumentKinds.ParseOrThrow(kind);
+        }
+        catch (DomainException exception)
+        {
+            return Result<SchemaVersion>.Failure(Error.FromDomainException(exception));
+        }
+
+        var version = await schemas.GetWithPackageAsync(target, normalized, cancellationToken);
+
+        return version is null
+            ? Result<SchemaVersion>.Failure(Error.NotFound("Версия схемы", normalized))
+            : Result<SchemaVersion>.Success(version);
+    }
+
+    /// <summary>Роль кодом домена: перечень ролей один — тот, что в приглашениях.</summary>
+    private static Result<string?> ParseRole(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return Result<string?>.Success(null);
+
+        return Enum.TryParse<OrganizationRole>(value, ignoreCase: true, out var role)
+            ? Result<string?>.Success(role.ToString())
+            : Result<string?>.Failure(Error.Business(
+                ErrorCodes.InvalidFormat,
+                $"Роль «{value}» неизвестна: допустимые — {string.Join(", ", Enum.GetNames<OrganizationRole>())}."));
+    }
+
+    /// <summary>Уровень ошибки: <c>Warning</c>, <c>Error</c> или <c>Fatal</c>.</summary>
+    private static Result<AppErrorLevel?> ParseLevel(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return Result<AppErrorLevel?>.Success(null);
+
+        return Enum.TryParse<AppErrorLevel>(value, ignoreCase: true, out var level)
+            ? Result<AppErrorLevel?>.Success(level)
+            : Result<AppErrorLevel?>.Failure(Error.Business(
+                ErrorCodes.InvalidFormat,
+                $"Уровень «{value}» неизвестен: допустимые — {string.Join(", ", Enum.GetNames<AppErrorLevel>())}."));
+    }
+
+    /// <summary>Страница и размер: размер ограничен, чтобы журнал не выгружался целиком.</summary>
+    private static (int Page, int PageSize) Page(int page, int pageSize) =>
+        (Math.Max(1, page), Math.Clamp(pageSize, 1, 100));
+
     private static AdminDocumentDto ToDto(DocumentListItem item) =>
         new(
             item.Document.Id,
@@ -186,6 +472,22 @@ public sealed class AdminDirectoryService(
                 ErrorCodes.InvalidFormat,
                 $"Статус «{value}» неизвестен: допустимые — {string.Join(", ", DocumentStatusCodes.AllCodes)}."));
     }
+
+    /// <summary>
+    /// Коды сортировки фронта — это имя колонки с направлением: неизвестный код
+    /// отвергается, иначе список молча вернулся бы в порядке по умолчанию.
+    /// </summary>
+    private static Result<AdminSort> ParseSort(string? value) => value switch
+    {
+        null or "" => Result<AdminSort>.Success(AdminSort.LastUpdatedFirst),
+        "-updatedAt" => Result<AdminSort>.Success(AdminSort.LastUpdatedFirst),
+        "updatedAt" => Result<AdminSort>.Success(AdminSort.LastUpdatedLast),
+        "title" => Result<AdminSort>.Success(AdminSort.TitleFirst),
+        "-title" => Result<AdminSort>.Success(AdminSort.TitleLast),
+        _ => Result<AdminSort>.Failure(Error.Business(
+            ErrorCodes.InvalidFormat,
+            $"Сортировка «{value}» неизвестна: допустимые — title, -title, updatedAt, -updatedAt.")),
+    };
 
     /// <summary>Вид документа: неизвестный код — 400, как и у остальных фильтров.</summary>
     private static Result<DocumentKind?> ParseKind(string? value)
