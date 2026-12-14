@@ -294,3 +294,20 @@
   margin-left: 2px;
   color: #C2410C;
 }
+
+/* Кнопка скачивания загруженного файла на экране успеха. */
+.savedDownload {
+  padding: 8px 14px;
+  border: 1px solid var(--color-border, #D8DCE3);
+  border-radius: 8px;
+  background: var(--color-surface, #FFFFFF);
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--color-text-primary, #1F2328);
+  cursor: pointer;
+}
+
+.savedDownload:hover {
+  border-color: var(--color-accent, #2C6BED);
+  color: var(--color-accent, #2C6BED);
+}

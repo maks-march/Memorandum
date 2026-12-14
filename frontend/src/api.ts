@@ -39,7 +39,8 @@ export type HealthResult =
  */
 export type OrganizationRoleName = 'OrgAdmin' | 'Editor' | 'Viewer';
 
-const ROLE_BY_NUMBER: Record<number, OrganizationRoleName> = {
+/** Номер роли из API (`/me`, вход) → код роли домена. */
+export const ROLE_BY_NUMBER: Record<number, OrganizationRoleName> = {
   1: 'OrgAdmin',
   2: 'Editor',
   3: 'Viewer',
@@ -2026,6 +2027,288 @@ export async function getSchemaVersionsAdmin(
   return { ok: true, data: result.data.filter((version) => schemaKindOf(version) === kind) };
 }
 
+/**
+ * Перечень видов документа: `GET /document-kinds`.
+ *
+ * Сервер отдаёт только виды, у которых есть активная версия схемы: форма создания
+ * документа не предложит вид без шаблона. Коды и названия — из ответа, поэтому вид,
+ * загруженный администратором, подписан так, как его назвали.
+ */
+export type DocumentKindItem = { code: string; title: string };
+
+export async function getDocumentKinds(): Promise<ApiResult<DocumentKindItem[]>> {
+  const result = await getJson<DocumentKindItem[]>('/api/v1/document-kinds');
+
+  if (result.ok) {
+    rememberKindTitles(result.data.map((item) => ({ kind: item.code, kindTitle: item.title })));
+  }
+
+  return result;
+}
+
+/**
+ * Удаление версии схемы: `DELETE /admin/schema-versions/{code}?kind=`.
+ *
+ * Удалить можно только версию без документов и не выбранную по умолчанию —
+ * иначе 409: сервер объясняет причину в тексте ошибки.
+ */
+export async function deleteSchemaVersion(
+  code: string,
+  kind?: DocumentKindCode
+): Promise<ApiResult<void>> {
+  const query = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+
+  return sendMutation<void>(
+    `/api/v1/admin/schema-versions/${encodeURIComponent(code)}${query}`,
+    { method: 'DELETE' }
+  );
+}
+
+/** Файл схемы версии: `GET /admin/schema-versions/{code}/files/{path}` — сам XSD. */
+export async function downloadSchemaFile(
+  code: string,
+  path: string,
+  kind?: DocumentKindCode
+): Promise<ApiResult<string>> {
+  const query = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+
+  try {
+    const response = await fetch(
+      `/api/v1/admin/schema-versions/${encodeURIComponent(code)}/files/${path
+        .split('/')
+        .map(encodeURIComponent)
+        .join('/')}${query}`,
+      { method: 'GET', credentials: 'include', signal: AbortSignal.timeout(TIMEOUT_MS) }
+    );
+
+    if (!response.ok) return await parseErrorResult(response);
+
+    return { ok: true, data: await response.text() };
+  } catch (error) {
+    return networkError(error);
+  }
+}
+
+/** Пользователь сервиса в админском перечне: `GET /admin/users`. */
+export type AdminUserItem = {
+  id: number;
+  fullName: string;
+  email: string;
+  organizationId: number | null;
+  organizationName: string | null;
+  role: string | null;
+  isActive: boolean;
+  isServiceAdmin: boolean;
+  createdAt: string;
+};
+
+/**
+ * Перечень пользователей: `GET /admin/users`.
+ *
+ * Фильтры серверные: `q` — ФИО или адрес, `orgId`, `role`, `isActive`.
+ * Страницы нет: экран показывает перечень одной таблицей.
+ */
+export async function getAdminUsers(params?: {
+  q?: string;
+  orgId?: number;
+  role?: string;
+  isActive?: boolean;
+}): Promise<ApiResult<AdminUserItem[]>> {
+  const query = new URLSearchParams();
+
+  if (params?.q?.trim()) query.set('q', params.q.trim());
+  if (params?.orgId) query.set('orgId', String(params.orgId));
+  if (params?.role) query.set('role', params.role);
+  if (params?.isActive !== undefined) query.set('isActive', String(params.isActive));
+
+  const suffix = query.toString() ? `?${query}` : '';
+
+  return getJson<AdminUserItem[]>(`/api/v1/admin/users${suffix}`);
+}
+
+/** Блокировка и разблокировка учётной записи: `PATCH /admin/users/{id}`. */
+export async function setUserActive(
+  userId: number,
+  isActive: boolean
+): Promise<ApiResult<AdminUserItem>> {
+  return sendMutation<AdminUserItem>(`/api/v1/admin/users/${userId}`, {
+    method: 'PATCH',
+    jsonBody: { isActive },
+  });
+}
+
+/** Запись журнала действий: кто, что и когда сделал. */
+export type AuditEntryItem = {
+  id: number;
+  entity: string;
+  entityId: number | null;
+  action: string;
+  userName: string | null;
+  organizationName: string | null;
+  createdAt: string;
+};
+
+export type AuditPage = {
+  items: AuditEntryItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+};
+
+/** Журнал действий: `GET /admin/audit?entity&entityId&userId&page&pageSize`. */
+export async function getAdminAudit(params?: {
+  entity?: string;
+  entityId?: number;
+  userId?: number;
+  page?: number;
+  pageSize?: number;
+}): Promise<ApiResult<AuditPage>> {
+  const query = new URLSearchParams();
+
+  if (params?.entity?.trim()) query.set('entity', params.entity.trim());
+  if (params?.entityId) query.set('entityId', String(params.entityId));
+  if (params?.userId) query.set('userId', String(params.userId));
+  query.set('page', String(params?.page ?? 1));
+  query.set('pageSize', String(params?.pageSize ?? 20));
+
+  return getJson<AuditPage>(`/api/v1/admin/audit?${query}`);
+}
+
+/** Ошибка приложения из журнала: код, путь, traceId и число повторов. */
+export type AppErrorItem = {
+  id: number;
+  level: string;
+  code: string;
+  message: string;
+  path: string | null;
+  traceId: string | null;
+  repeatCount: number;
+  lastOccurredAt: string;
+};
+
+export type AppErrorPage = {
+  items: AppErrorItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+};
+
+/** Журнал ошибок: `GET /admin/errors?level&from&to&page&pageSize`. */
+export async function getAdminErrors(params?: {
+  level?: string;
+  from?: string;
+  to?: string;
+  page?: number;
+  pageSize?: number;
+}): Promise<ApiResult<AppErrorPage>> {
+  const query = new URLSearchParams();
+
+  if (params?.level) query.set('level', params.level);
+  if (params?.from) query.set('from', params.from);
+  if (params?.to) query.set('to', params.to);
+  query.set('page', String(params?.page ?? 1));
+  query.set('pageSize', String(params?.pageSize ?? 20));
+
+  return getJson<AppErrorPage>(`/api/v1/admin/errors?${query}`);
+}
+
+/** Файл комплекта схемы: что именно загрузили и в каком виде оно лежит. */
+export type SchemaPackageFile = {
+  kind: 'Xsd' | 'Xsl' | 'Other' | string;
+  path: string;
+  sizeBytes: number;
+  sha256?: string | null;
+};
+
+/**
+ * Версия схемы с состоянием комплекта: ответ на загрузку файла
+ * (`POST /admin/schema-versions`) — отдаёт файлы, хеш и число полей каталога.
+ */
+export type SchemaVersionDetails = {
+  code: string;
+  title: string;
+  kind: string;
+  kindTitle: string;
+  effectiveFrom: string;
+  publishedAt: string | null;
+  isActive: boolean;
+  isDefault: boolean;
+  sha256?: string | null;
+  entryPoint?: string | null;
+  targetNamespace?: string | null;
+  compileMessage?: string | null;
+  compiledAt?: string | null;
+  files?: SchemaPackageFile[];
+  fieldCount?: number;
+  registryCode?: string | null;
+  effectiveTo?: string | null;
+  isPublic?: boolean;
+};
+
+/**
+ * Файл схемы ровно в том виде, в каком его загрузили:
+ * `GET /admin/schema-versions/{code}/files/{*path}`. Хеш приходит в `ETag`.
+ */
+export async function downloadSchemaFileWithHash(
+  code: string,
+  path: string,
+  kind?: DocumentKindCode
+): Promise<ApiResult<{ text: string; etag: string | null }>> {
+  const query = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+
+  try {
+    const response = await fetch(
+      `/api/v1/admin/schema-versions/${encodeURIComponent(code)}/files/${path
+        .split('/')
+        .map(encodeURIComponent)
+        .join('/')}${query}`,
+      { method: 'GET', credentials: 'include', signal: AbortSignal.timeout(TIMEOUT_MS) }
+    );
+
+    if (!response.ok) return await parseErrorResult(response);
+
+    return {
+      ok: true,
+      data: { text: await response.text(), etag: response.headers.get('ETag') },
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      error:
+        error instanceof Error && error.name === 'TimeoutError'
+          ? 'Сервер не ответил вовремя: попробуйте ещё раз.'
+          : 'Сервер недоступен: проверьте подключение.',
+      status: 0,
+    };
+  }
+}
+
+/** Что изменилось в каталоге полей между версиями: `state` — added/removed/changed. */
+export type SchemaManifestDiffItem = {
+  fieldId: string;
+  state: 'added' | 'removed' | 'changed' | string;
+  from?: string | null;
+  to?: string | null;
+};
+
+/**
+ * Сравнение каталогов двух версий: `GET /admin/schema-versions/{code}/manifest/diff?from=`.
+ * Версии разных видов не сравниваются — сервер отвечает 409.
+ */
+export async function getSchemaManifestDiff(
+  code: string,
+  from: string,
+  kind?: DocumentKindCode
+): Promise<ApiResult<SchemaManifestDiffItem[]>> {
+  const query = new URLSearchParams({ from });
+
+  if (kind) query.set('kind', kind);
+
+  return getJson<SchemaManifestDiffItem[]>(
+    `/api/v1/admin/schema-versions/${encodeURIComponent(code)}/manifest/diff?${query}`
+  );
+}
+
 /** Каталог комплекта: что объявляет схема и что из этого ушло в словари. */
 export type SchemaCatalog = {
   complexTypes: string[];
@@ -2083,7 +2366,10 @@ export type SchemaUploadInput = {
   kind?: DocumentKindCode;
   /** Название вида: сервер использует его для видов, которых ещё не знал. */
   kindTitle?: string;
-  /** Раздел каталога, в который попадут поля из XSD. */
+  /**
+   * Корневой элемент схемы, от которого сервер строит каталог полей. Пусто —
+   * разбираются все глобальные `xs:element` верхнего уровня.
+   */
   rootSection?: string;
 };
 
@@ -2096,7 +2382,7 @@ export type SchemaUploadInput = {
  */
 export async function uploadSchemaVersion(
   input: SchemaUploadInput
-): Promise<ApiResult<SchemaVersionAdminItem>> {
+): Promise<ApiResult<SchemaVersionDetails>> {
   const form = new FormData();
   form.append('xsd', input.file);
   form.append('code', input.code.trim());
@@ -2111,7 +2397,7 @@ export async function uploadSchemaVersion(
   form.append('isDefault', String(input.isDefault ?? false));
   form.append('isPublic', String(input.isPublic ?? true));
 
-  return sendMutation<SchemaVersionAdminItem>('/api/v1/admin/schema-versions', {
+  return sendMutation<SchemaVersionDetails>('/api/v1/admin/schema-versions', {
     method: 'POST',
     body: form,
     timeoutMs: UPLOAD_TIMEOUT_MS,

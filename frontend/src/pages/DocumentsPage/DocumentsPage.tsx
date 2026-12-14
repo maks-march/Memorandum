@@ -9,10 +9,12 @@ import {
   documentKindLabel,
   schemaKindOf,
   getDocuments,
+  getDocumentKinds,
   getSchemaVersions,
   unarchiveDocument,
   DOCUMENT_STATUS_LABELS,
   type DocumentItem,
+  type DocumentKindItem,
   type DocumentStatusCode,
 } from '@/api';
 import {
@@ -75,8 +77,9 @@ export const DocumentsPage: React.FC = () => {
   const [schemaOptions, setSchemaOptions] = useState<
     { code: string; kind: string; title: string }[]
   >([]);
-  // Виды документа, под которые загружены схемы: из них строится меню «Создать».
-  const [availableKinds, setAvailableKinds] = useState<string[]>([]);
+  // Виды документа из GET /document-kinds: из них строится меню «Создать» и фильтр.
+  const [kindItems, setKindItems] = useState<DocumentKindItem[]>([]);
+  const availableKinds = useMemo(() => kindItems.map((item) => item.code), [kindItems]);
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [actionError, setActionError] = useState<Failure | null>(null);
   const [busyDocId, setBusyDocId] = useState<number | null>(null);
@@ -208,10 +211,19 @@ export const DocumentsPage: React.FC = () => {
             title: schema.title,
           }))
         );
-        setAvailableKinds(
-          Array.from(new Set(result.data.map((schema) => schemaKindOf(schema))))
-        );
       }
+    });
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  // Виды документа для меню «Создать» и фильтра — отдельной ручкой: сервер отдаёт
+  // код и название вида, которое задал администратор при загрузке схемы.
+  useEffect(() => {
+    let isMounted = true;
+    getDocumentKinds().then((result) => {
+      if (isMounted && result.ok) setKindItems(result.data);
     });
     return () => {
       isMounted = false;
@@ -307,15 +319,18 @@ export const DocumentsPage: React.FC = () => {
 
   const sortOptions = useMemo(() => SORT_OPTIONS, []);
 
-  // Виды для фильтра: из активных схем, иначе — из уже пришедших документов.
+  // Виды для фильтра: перечень с сервера, иначе — из активных схем, иначе —
+  // из уже пришедших документов, чтобы фильтр не пустовал без ручки видов.
   const availableKindsForFilter = useMemo(() => {
+    if (availableKinds.length > 0) return availableKinds;
+
     const fromSchemas = Array.from(new Set(schemaOptions.map((option) => option.kind)));
     if (fromSchemas.length > 0) return fromSchemas;
 
     return Array.from(
       new Set(documents.map((doc) => doc.kind).filter((kind): kind is string => Boolean(kind)))
     );
-  }, [schemaOptions, documents]);
+  }, [availableKinds, schemaOptions, documents]);
 
   return (
     <div className={styles.container}>
@@ -370,7 +385,8 @@ export const DocumentsPage: React.FC = () => {
                         className={styles.createMenuItem}
                         onClick={() => setCreateMenuOpen(false)}
                       >
-                        {documentKindLabel(kind)}
+                        {kindItems.find((item) => item.code === kind)?.title ??
+                          documentKindLabel(kind)}
                       </Link>
                     )
                   )}
@@ -457,8 +473,14 @@ export const DocumentsPage: React.FC = () => {
           {/* Вид — отдельной строкой, его версии — вложенными: сервер фильтрует
               только по коду схемы и не знает вида, поэтому отбор идёт на клиенте. */}
           {availableKindsForFilter.map((kind) => (
-            <optgroup key={kind} label={documentKindLabel(kind)}>
-              <option value={`kind:${kind}`}>Все версии · {documentKindLabel(kind)}</option>
+            <optgroup
+              key={kind}
+              label={kindItems.find((item) => item.code === kind)?.title ?? documentKindLabel(kind)}
+            >
+              <option value={`kind:${kind}`}>
+                Все версии ·{' '}
+                {kindItems.find((item) => item.code === kind)?.title ?? documentKindLabel(kind)}
+              </option>
               {schemaOptions
                 .filter((option) => option.kind === kind)
                 .map((option) => (

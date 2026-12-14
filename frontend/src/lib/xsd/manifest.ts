@@ -24,20 +24,6 @@ export const FIELD_KIND = {
 
 export type FieldKindName = (typeof FIELD_KIND)[keyof typeof FIELD_KIND];
 
-/** Разделы, которые сервер принимает у комплекта без sections — разделы записки. */
-const NOTE_SECTIONS = [
-  'object',
-  'participants',
-  'specialists',
-  'basis',
-  'tep',
-  'composition',
-  'normatives',
-  'surveys',
-  'climate',
-  'extra',
-] as const;
-
 /** Пределы сервера: длиннее — поле не сохранится. */
 const LIMITS = {
   fieldId: 100,
@@ -49,9 +35,12 @@ const LIMITS = {
   maxFields: 2000,
 };
 
+/**
+ * Поле каталога. Раздела здесь нет: `section` — понятие сервера, он раскладывает
+ * поля по разделам сам, а каталог читается только для предпросмотра.
+ */
 export type GeneratedField = {
   fieldId: string;
-  section: string;
   label: string;
   kind: FieldKindName;
   required: boolean;
@@ -74,30 +63,55 @@ export type GeneratedManifest = {
 
 export type GenerateManifestOptions = {
   schemaCode?: string;
-  /** Раздел, в который попадут поля: по умолчанию разделы записки — object. */
-  rootSection?: string;
+  /**
+   * Корневой элемент схемы: сервер разбирает каталог от него. Пусто — все
+   * глобальные `xs:element` верхнего уровня, как делает SchemaFieldCatalog.Roots.
+   */
+  rootElement?: string;
 };
 
-/** Выбор раздела: поле не может лежать вне разделов, известных серверу. */
-export const SECTION_CHOICES = NOTE_SECTIONS.map((code) => ({ code, title: sectionTitle(code) }));
+/** Корневые элементы схемы: то, что сервер принимает в поле `rootSection`. */
+export type SchemaRoot = { name: string; label: string; paths: number };
 
-/** Те же подписи, что в форме редактора, — чтобы список разделов был узнаваемым. */
-export function sectionTitle(code: string): string {
-  const titles: Record<string, string> = {
-    object: 'Общие сведения об объекте',
-    participants: 'Участники',
-    specialists: 'Ответственные специалисты',
-    basis: 'Основания для разработки',
-    tep: 'Технико-экономические показатели',
-    composition: 'Состав проектной документации',
-    normatives: 'Нормативные документы',
-    surveys: 'Инженерные изыскания',
-    climate: 'Климатическая характеристика',
-    extra: 'Прочие сведения',
-  };
+/**
+ * Корневые объявления схемы и число полей под каждым. Повторяет правило сервера:
+ * `rootSection` — имя глобального `xs:element`, а не раздел формы.
+ */
+export function readSchemaRoots(xsd: string): SchemaRoot[] {
+  const parser = new DOMParser();
+  const document = parser.parseFromString(xsd, 'application/xml');
+  const parseError = document.getElementsByTagName('parsererror')[0];
 
-  return titles[code] ?? code;
+  if (parseError) return [];
+
+  const globals = children(document.documentElement, 'element');
+
+  return globals
+    .map((element) => {
+      const name = attr(element, 'name') ?? '';
+      const label = readDocumentation(element) ?? name;
+
+      let paths = 0;
+
+      try {
+        paths = countLeaves(name, xsd);
+      } catch {
+        paths = 0;
+      }
+
+      return { name, label, paths };
+    })
+    .filter((root) => root.name !== '');
 }
+
+/** Число простых полей под корнем: тот же обход, что и в сборке каталога. */
+function countLeaves(rootElement: string, xsd: string): number {
+  if (!rootElement) return generateManifest(xsd).fields.length;
+
+  return generateManifest(xsd, { rootElement }).fields.length;
+}
+
+/** Выбор раздела: поле не может лежать вне разделов, известных серверу. */
 
 /** Локальное имя без префикса пространства имён: `xs:element` → `element`. */
 function localName(node: Element): string {
@@ -331,7 +345,6 @@ export function generateManifest(
     throw new Error('Это не XSD: корневой элемент файла — не xs:schema.');
   }
 
-  const section = options.rootSection ?? 'object';
   const notes: string[] = [];
   // Замечаний может быть много одинаковых: показываем каждое один раз.
   const note = (text: string) => {
@@ -353,7 +366,21 @@ export function generateManifest(
     );
   }
 
-  const root = globals[0];
+  // Корень выбирает администратор: имя элемента схемы. Клиент повторяет правило
+  // сервера — неизвестное имя означает весь каталог верхнего уровня с замечанием.
+  const roots = options.rootElement
+    ? globals.filter(
+        (element) =>
+          (attr(element, 'name') ?? '').toLowerCase() === options.rootElement!.trim().toLowerCase() ||
+          (readDocumentation(element) ?? '').toLowerCase() === options.rootElement!.trim().toLowerCase()
+      )
+    : globals;
+
+  if (options.rootElement && roots.length === 0) {
+    note(
+      `В схеме нет элемента «${options.rootElement.trim()}»: показан весь каталог верхнего уровня.`
+    );
+  }
 
   const registry = buildRegistry(schema);
 
@@ -411,7 +438,6 @@ export function generateManifest(
     );
     const field: GeneratedField = {
       fieldId,
-      section,
       label: label.slice(0, LIMITS.label),
       kind: kind.kind,
       required: attr(element, 'minOccurs') !== '0' && attr(source, 'minOccurs') !== '0',
@@ -425,7 +451,7 @@ export function generateManifest(
     fields.push(field);
   };
 
-  walk(root, [], 0, new Set());
+  for (const root of roots.length > 0 ? roots : globals) walk(root, [], 0, new Set());
 
   if (fields.length === 0) {
     throw new Error('В схеме не нашлось ни одного простого поля: каталог получился пустым.');
@@ -471,10 +497,6 @@ export function validateManifest(manifest: GeneratedManifest): string[] {
 
   if (manifest.fields.length > LIMITS.maxFields) {
     problems.push(`Полей больше ${LIMITS.maxFields}: сервер откажет в приёме.`);
-  }
-
-  if (!manifest.fields.every((field) => NOTE_SECTIONS.includes(field.section as never))) {
-    problems.push('Есть поля с разделом, которого сервер не знает.');
   }
 
   return problems;

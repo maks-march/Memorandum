@@ -17,8 +17,10 @@ import {
   unarchiveDocument,
   DOCUMENT_STATUS_LABELS,
   DOCUMENT_KIND_LABELS,
+  getDocumentKinds,
   documentKindLabel,
   type DocumentItem,
+  type DocumentKindItem,
   type DocumentKindCode,
   type DocumentStatusCode,
 } from '@/api';
@@ -54,6 +56,20 @@ export const AdminDocumentsTab: React.FC = () => {
   const [openMenuId, setOpenMenuId] = useState<number | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [pendingDelete, setPendingDelete] = useState<DocumentItem | null>(null);
+  /** Виды документа из GET /document-kinds: подписи задаёт администратор при загрузке. */
+  const [kinds, setKinds] = useState<DocumentKindItem[]>([]);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    getDocumentKinds().then((result) => {
+      if (isMounted && result.ok) setKinds(result.data);
+    });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -135,7 +151,11 @@ export const AdminDocumentsTab: React.FC = () => {
     void load();
   };
 
-  const kindOptions = Object.entries(DOCUMENT_KIND_LABELS);
+  /** Виды для фильтра: перечень сервера, иначе — известные клиенту подписи. */
+  const kindOptions: [string, string][] =
+    kinds.length > 0
+      ? kinds.map((item) => [item.code, item.title])
+      : Object.entries(DOCUMENT_KIND_LABELS);
   const lastPage = Math.max(1, Math.ceil(total / pageSize));
 
   return (

@@ -13,6 +13,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import clsx from 'clsx';
 import {
   compileSchemaVersion,
+  deleteSchemaVersion,
   getSchemaManifest,
   getSchemaVersionsAdmin,
   updateSchemaVersion,
@@ -28,11 +29,13 @@ import {
   InfoAlert,
   LoadingSkeleton,
   SuccessAlert,
+  ConfirmDialog,
 } from '@/components/ui/Ui';
 import ui from '@/components/ui/ui.module.css';
 import { Link } from 'react-router-dom';
 import { formatDate } from '@/lib/format';
 import { toFailure, type Failure } from '@/lib/errors';
+import { SchemaCatalogDialog } from './SchemaCatalogDialog';
 import styles from './AdminPage.module.css';
 
 type SchemasTabProps = {
@@ -61,6 +64,10 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
   const [saving, setSaving] = useState(false);
 
   const [busyCode, setBusyCode] = useState<string | null>(null);
+  /** Версия, которую собираются удалить: удаление необратимо, нужен подтверждающий шаг. */
+  const [pendingDelete, setPendingDelete] = useState<SchemaVersionAdminItem | null>(null);
+  /** Версия, для которой открыт состав комплекта и сравнение каталогов. */
+  const [catalogOf, setCatalogOf] = useState<SchemaVersionAdminItem | null>(null);
 
   const canManage = currentUser?.isServiceAdmin === true;
 
@@ -129,13 +136,28 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
   };
 
   /**
-   * Снятие версии с публикации: отдельной ручки в API нет — снимают повторной
-   * загрузкой комплекта с выключенной доступностью.
+   * Удаление версии (DELETE /admin/schema-versions/{code}). Сервер разрешает его,
+   * только пока по версии нет документов и она не выбрана по умолчанию: иначе 409
+   * с объяснением — версию тогда снимают с публикации новой загрузкой.
    */
-  const explainWithdraw = (version: SchemaVersionAdminItem) => {
-    setNotice(
-      `Версия ${version.code} снимается повторной загрузкой комплекта с выключенной доступностью.`
-    );
+  const removeVersion = async () => {
+    const version = pendingDelete;
+
+    if (!version) return;
+
+    setPendingDelete(null);
+    setBusyCode(version.code);
+
+    const result = await deleteSchemaVersion(version.code, schemaKindOf(version));
+    setBusyCode(null);
+
+    if (!result.ok) {
+      setFailure(toFailure(result));
+      return;
+    }
+
+    setNotice(`Версия ${version.code} удалена`);
+    void load();
   };
 
   const startEdit = (version: SchemaVersionAdminItem) => {
@@ -191,9 +213,15 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
           hint={
             failure.action === 'forbidden'
               ? 'Управлять комплектами может администратор сервиса.'
-              : failure.action === 'conflict'
-                ? 'Версия используется документами: правка запрещена, изменения оформляются новой версией схемы.'
-                : undefined
+              : failure.code === 'SCHEMA_IN_USE'
+                ? 'По версии уже заполняются документы: удалить её нельзя. Изменения оформляются новой версией схемы.'
+                : failure.code === 'REFERENCE_IN_USE'
+                  ? 'Версия выбрана по умолчанию: сначала назначьте другую актуальную версию.'
+                  : failure.code === 'SCHEMA_AMBIGUOUS'
+                    ? 'Код версии есть у нескольких видов документа: вид не определился, повторите действие из группы нужного вида.'
+                    : failure.action === 'conflict'
+                      ? 'Версия опубликована: правка и удаление запрещены, изменения оформляются новой версией схемы.'
+                      : undefined
           }
         />
       )}
@@ -287,12 +315,26 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
                           </button>
                           <button
                             type="button"
-                            className={clsx(styles.pillAction, styles.pillDanger)}
-                            disabled={!canManage || busyCode === version.code || inactive}
-                            title="Версия снимается с публикации и перестаёт предлагаться при создании документа"
-                            onClick={() => explainWithdraw(version)}
+                            className={styles.pillAction}
+                            title="Состав комплекта: типы, словари и элементы из XSD, сравнение с другой версией"
+                            onClick={() => setCatalogOf(version)}
                           >
-                            Снять
+                            Состав
+                          </button>
+                          <button
+                            type="button"
+                            className={clsx(styles.pillAction, styles.pillDanger)}
+                            disabled={
+                              !canManage || busyCode === version.code || (version.documentsCount ?? 0) > 0
+                            }
+                            title={
+                              (version.documentsCount ?? 0) > 0
+                                ? `По версии заполняется документов: ${version.documentsCount}. Удалить нельзя — снимите с публикации новой загрузкой`
+                                : 'Удалить версию схемы вместе с каталогом полей. Версию по умолчанию сервер удалить не даст: 409'
+                            }
+                            onClick={() => setPendingDelete(version)}
+                          >
+                            Удалить
                           </button>
                         </td>
                       </tr>
@@ -386,6 +428,28 @@ export const AdminSchemasTab: React.FC<SchemasTabProps> = ({ currentUser }) => {
         </div>
       )}
 
+      {catalogOf && (
+        <SchemaCatalogDialog
+          version={catalogOf}
+          versions={versions}
+          onClose={() => setCatalogOf(null)}
+        />
+      )}
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="Удалить версию схемы?"
+        text={
+          pendingDelete
+            ? `Версия ${pendingDelete.code} (${documentKindLabel(schemaKindOf(pendingDelete))}) будет удалена вместе с каталогом полей. Действие необратимо.`
+            : ''
+        }
+        confirmLabel="Удалить"
+        variant="danger"
+        busy={pendingDelete !== null && busyCode === pendingDelete.code}
+        onConfirm={() => void removeVersion()}
+        onCancel={() => setPendingDelete(null)}
+      />
     </>
   );
 };

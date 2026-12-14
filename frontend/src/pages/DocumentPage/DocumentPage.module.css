@@ -1483,3 +1483,402 @@
   border-color: var(--color-primary);
   background: #F5FAFF;
 }
+
+/* ---------------------------------------------------------------
+   Панель документа: поиск, представление, фильтры.
+   Нужна потому, что каталог поля приходит из XSD и бывает любого объёма.
+   --------------------------------------------------------------- */
+
+.toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  background: #FFFFFF;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+}
+
+.toolbarTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.toolbarSearch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.searchInput {
+  flex: 1 1 220px;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  font-family: inherit;
+  font-size: 13.5px;
+  color: var(--color-text-primary);
+  background: #FFFFFF;
+  border: 1px solid #D2D2D7;
+  border-radius: 10px;
+}
+
+.searchInput:focus {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.12);
+}
+
+.toolbarActions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.toolbarFilters {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  background: #F2F2F7;
+  border-radius: 10px;
+}
+
+.segment {
+  padding: 6px 12px;
+  font-family: inherit;
+  font-size: 13px;
+  color: #48484A;
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.segmentActive {
+  color: var(--color-text-primary);
+  background: #FFFFFF;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.chips {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.chip {
+  padding: 5px 12px;
+  font-family: inherit;
+  font-size: 12.5px;
+  color: #48484A;
+  background: #FFFFFF;
+  border: 1px solid #D2D2D7;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.chip:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.chipActive {
+  color: #FFFFFF;
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+}
+
+.matchedCount {
+  font-size: 12.5px;
+  color: var(--color-text-secondary);
+}
+
+.editorSectionMeta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sectionCounter {
+  font-size: 12.5px;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------
+   Таблица полей: строка — поле, значение правится на месте.
+   --------------------------------------------------------------- */
+
+.fieldTableWrapper {
+  overflow-x: auto;
+  background: #FFFFFF;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+}
+
+.fieldTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.fieldTable thead th {
+  padding: 10px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  text-align: left;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  background: #FAFAFC;
+  border-bottom: 1px solid var(--color-border);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.fieldTableRow:hover {
+  background: #FAFAFC;
+}
+
+.fieldTableName {
+  width: 34%;
+  padding: 10px 14px;
+  text-align: left;
+  font-weight: 400;
+  vertical-align: top;
+  border-bottom: 1px solid #F0F0F4;
+}
+
+.fieldTableLabel {
+  display: block;
+  color: var(--color-text-primary);
+}
+
+.fieldTableRequired {
+  margin-left: 2px;
+  color: #C2410C;
+}
+
+.fieldTableHint {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
+}
+
+.fieldTableError {
+  display: block;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--color-status-error);
+}
+
+.fieldTableCell {
+  padding: 8px 14px;
+  vertical-align: top;
+  border-bottom: 1px solid #F0F0F4;
+}
+
+.fieldTableInput {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--color-text-primary);
+  background: #FFFFFF;
+  border: 1px solid #D2D2D7;
+  border-radius: 8px;
+}
+
+.fieldTableInput[type='checkbox'] {
+  width: 18px;
+  height: 18px;
+}
+
+.fieldTableInput:focus {
+  outline: none;
+  border-color: var(--color-primary);
+}
+
+.fieldTableInputError {
+  border-color: var(--color-status-error);
+}
+
+.fieldTableComplex {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.fieldTableValue {
+  color: var(--color-text-primary);
+}
+
+.fieldTableOpen {
+  font-family: inherit;
+  font-size: 12.5px;
+  color: var(--color-primary);
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.fieldTableKind {
+  width: 110px;
+  padding: 10px 14px;
+  font-size: 12.5px;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  border-bottom: 1px solid #F0F0F4;
+}
+
+.fieldTablePath {
+  width: 26%;
+  padding: 10px 14px;
+  border-bottom: 1px solid #F0F0F4;
+}
+
+.fieldTablePath code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  color: #6B7480;
+  word-break: break-all;
+}
+
+/* ---------------------------------------------------------------
+   Список полей: компактные строки с раскрытием.
+   --------------------------------------------------------------- */
+
+.fieldList {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.fieldListItem + .fieldListItem {
+  border-top: 1px solid #F0F0F4;
+}
+
+.fieldListItemError {
+  background: #FFF7F7;
+}
+
+.fieldListHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 14px;
+  font-family: inherit;
+  text-align: left;
+  background: #FFFFFF;
+  border: none;
+  cursor: pointer;
+}
+
+.fieldListHeader:hover {
+  background: #FAFAFC;
+}
+
+.fieldListTitleBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.fieldListLabel {
+  font-size: 13.5px;
+  color: var(--color-text-primary);
+}
+
+.fieldListPath {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: #8A8A8E;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 42ch;
+}
+
+.fieldListRight {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.fieldListValue {
+  max-width: 32ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--color-text-primary);
+}
+
+.fieldListValueEmpty {
+  color: #A1A1A6;
+}
+
+.fieldListValueError {
+  color: var(--color-status-error);
+}
+
+.fieldListKind {
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.fieldListChevron {
+  color: #8A8A8E;
+  transition: transform 160ms ease;
+}
+
+.fieldListChevronOpen {
+  transform: rotate(180deg);
+}
+
+.fieldListBody {
+  padding: 4px 14px 16px;
+  background: #FCFCFD;
+  border-top: 1px solid #F0F0F4;
+}
+
+@media (max-width: 900px) {
+  .fieldTableKind,
+  .fieldTablePath {
+    display: none;
+  }
+
+  .fieldListPath {
+    max-width: 24ch;
+  }
+}

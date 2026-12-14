@@ -22,6 +22,7 @@ import {
   unarchiveDocument,
   DOCUMENT_STATUS_LABELS,
   documentKindLabel,
+  DEFAULT_DOCUMENT_KIND,
   PARTICIPANT_KIND_LABELS,
   type DocumentDetails,
   type DocumentParticipant,
@@ -289,6 +290,9 @@ export const DocumentPage: React.FC = () => {
 
   const { document: meta, object, completion, participants, canDownloadXml } = details;
   const isArchived = meta.status === 'archived';
+  // Объект капитального строительства — раздел пояснительной записки: остальные
+  // виды его не показывают, их поля приходят схемой.
+  const isNoteKind = (meta.kind ?? DEFAULT_DOCUMENT_KIND) === DEFAULT_DOCUMENT_KIND;
 
   return (
     <div className={styles.container}>
@@ -357,7 +361,9 @@ export const DocumentPage: React.FC = () => {
         />
       )}
 
-      {/* Блок «Объект» */}
+      {/* Блок «Объект» — часть пояснительной записки: у другого вида документа
+          сведения об объекте приходят полями схемы, и дублировать их не нужно. */}
+      {isNoteKind && (
       <div className={ui.card}>
         <div className={ui.cardHeader}>
           <h2 className={ui.cardTitle}>Объект капитального строительства</h2>
@@ -400,6 +406,7 @@ export const DocumentPage: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
 
       {/* Прогресс */}
       <div className={ui.card}>

@@ -3,11 +3,13 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   createDocument,
+  getDocumentKinds,
   getSchemaFields,
   getSchemaVersions,
   DEFAULT_DOCUMENT_KIND,
   documentKindLabel,
   schemaKindOf,
+  type DocumentKindItem,
   type SchemaVersionItem,
 } from '@/api';
 import { useProjectTitle } from '@/pages/DocumentsPage/documentHelpers';
@@ -46,6 +48,8 @@ export const NewDocumentPage: React.FC = () => {
   const requestedKind = searchParams.get('kind') ?? locationState?.kind ?? null;
 
   const [schemas, setSchemas] = useState<SchemaVersionItem[]>([]);
+  /** Виды документа из GET /document-kinds: код и название, которое задал админ. */
+  const [kindItems, setKindItems] = useState<DocumentKindItem[]>([]);
   const [kind, setKind] = useState<string>(requestedKind ?? DEFAULT_DOCUMENT_KIND);
   // Заголовок заполняется по виду документа и остаётся правимым.
   const [title, setTitle] = useState(documentKindLabel(requestedKind ?? DEFAULT_DOCUMENT_KIND));
@@ -65,7 +69,21 @@ export const NewDocumentPage: React.FC = () => {
     document.title = `Создание: ${documentKindLabel(kind).toLowerCase()} | Memorandum`;
   }, [kind]);
 
-  // Схемы загружаются один раз, все виды сразу: список видов строится по ним.
+  // Перечень видов — отдельная ручка: сервер отдаёт код и название вида для тех
+  // видов, у которых есть активная версия схемы. Загружается параллельно со схемами.
+  useEffect(() => {
+    let isMounted = true;
+
+    getDocumentKinds().then((res) => {
+      if (isMounted && res.ok) setKindItems(res.data);
+    });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  // Схемы загружаются один раз, все виды сразу: по ним строится список версий.
   useEffect(() => {
     let isMounted = true;
     getSchemaVersions().then((res) => {
@@ -81,12 +99,14 @@ export const NewDocumentPage: React.FC = () => {
     };
   }, []);
 
-  // Виды, под которые в сервисе есть действующие схемы. Список — из ответа сервера:
-  // если комплект заключения не загружен, вид не предлагается, а не падает в 422.
-  const kinds = useMemo(
-    () => Array.from(new Set(schemas.map((schema) => schemaKindOf(schema)))),
-    [schemas]
-  );
+  // Виды, под которые в сервисе есть действующие схемы. Основной источник —
+  // GET /document-kinds; если ручка не ответила, список выводится из схем,
+  // чтобы форма оставалась рабочей.
+  const kinds = useMemo(() => {
+    if (kindItems.length > 0) return kindItems.map((item) => item.code);
+
+    return Array.from(new Set(schemas.map((schema) => schemaKindOf(schema))));
+  }, [kindItems, schemas]);
 
   // Схемы выбранного вида: коды версий у видов совпадают, поэтому фильтр обязателен.
   const kindSchemas = useMemo(
@@ -260,7 +280,9 @@ export const NewDocumentPage: React.FC = () => {
                         onChange={() => setKind(code)}
                         className={styles.radioInput}
                       />
-                      <span className={styles.radioText}>{documentKindLabel(code)}</span>
+                      <span className={styles.radioText}>
+                        {kindItems.find((item) => item.code === code)?.title ?? documentKindLabel(code)}
+                      </span>
                     </label>
                   ))}
                 </div>

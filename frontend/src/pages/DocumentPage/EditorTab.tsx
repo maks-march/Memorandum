@@ -1,16 +1,18 @@
 // frontend/src/pages/DocumentPage/EditorTab.tsx
 //
-// Редактор пояснительной записки — экран из макета 13. Форма строится
-// по манифесту версии схемы: разделы, группы колонок и виджеты полей
-// приходят с сервера, экран не знает названий полей.
+// Рабочая область документа: поля схемы, сгруппированные по разделам.
 //
-// Три вещи, которые задаёт макет:
-// 1. Карточки разделов сворачиваются, в шапке — жирный заголовок и галочка;
-// 2. Справа — оглавление с номерами и отметками «раздел заполнен»;
-// 3. Вверху — состояние автосохранения, «Сохранить» и «Проверить».
+// Экран не знает ни одного названия поля: каталог приходит манифестом версии
+// схемы. Поэтому схемы бывают любые — от пояснительной записки Минстроя до
+// собственной XSD администратора, — а представление подстраивается под объём:
+//   • карточки — форма раздела (маленькие каталоги, как в макете 13);
+//   • список   — компактные строки «подпись — значение», правка по раскрытию;
+//   • таблица  — поле в строке, правка на месте (один раздел, много полей).
+// Поиск идёт по подписи, пути в XML и идентификатору поля: при 2000 полей
+// это единственный способ что-то найти.
 //
-// Правка возвращает документ в draft на сервере (домен Reopen), поэтому
-// после сохранения отметка проверки снимается: XML снова недоступен.
+// Правка возвращает документ в draft на сервере (домен Reopen), поэтому после
+// сохранения отметка проверки снимается: XML снова недоступен.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
@@ -18,50 +20,30 @@ import {
   getFormManifest,
   saveDocumentSection,
   validateDocumentSection,
-  ROOT_SECTION,
   type DocumentDetails,
   type FormField,
   type FormManifest,
-  type FormSection,
   type ValidationResult,
 } from '@/api';
 import { Button, EmptyState, ErrorAlert, InfoAlert, LoadingSkeleton } from '@/components/ui/Ui';
-import ui from '@/components/ui/ui.module.css';
-import { formatSavedAt, toFailure, type Failure } from '@/lib/errors';
+import { toFailure, type Failure } from '@/lib/errors';
 import { FieldControl } from './FieldControl';
+import { FieldList } from './FieldList';
+import { FieldTable } from './FieldTable';
+import { DocumentToolbar, type SaveState } from './DocumentToolbar';
+import { isFilledValue, parseSection, shortKey, type SectionData } from './formData';
 import {
-  isFilledValue,
-  parseSection,
-  shortKey,
-  type SectionData,
-} from './formData';
+  defaultViewMode,
+  groupFields,
+  sectionLabel,
+  viewCapabilities,
+  type DocumentViewMode,
+} from './documentView';
 import styles from './DocumentPage.module.css';
-
-type SaveState = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 
 const AUTOSAVE_DELAY_MS = 2000;
 
-/**
- * Заголовки разделов, если манифест не отдал своих. Это подсказка для схемы
- * пояснительной записки: у другого вида документа разделы приходят только
- * из манифеста, и гадать по коду нельзя.
- */
-const SECTION_TITLE_HINTS: Record<string, string> = {
-  [ROOT_SECTION]: 'Корневой элемент — пояснительная записка',
-  object: 'Общие сведения об объекте',
-  participants: 'Сведения об участниках подготовки проектной документации',
-  specialists: 'Сведения о лицах, подписавших документацию',
-  basis: 'Исходные данные и документы',
-  tep: 'Основные технико-экономические показатели',
-  composition: 'Состав проектной документации',
-  normatives: 'Применяемые нормативные документы',
-  surveys: 'Отчёты по инженерным изысканиям',
-  climate: 'Климатическая и инженерно-геологическая характеристика',
-  extra: 'Дополнительные сведения и разделы',
-};
-
-/** Порядок по умолчанию — только для схемы ПЗ, когда манифест не задал `order`. */
-const SECTION_ORDER_HINTS = Object.keys(SECTION_TITLE_HINTS);
+type ViewFilter = 'all' | 'required' | 'empty';
 
 type EditorTabProps = {
   details: DocumentDetails;
@@ -78,6 +60,17 @@ type EditorTabProps = {
   /** Результат проверки раздела после автосохранения: подсветка без полной проверки. */
   onSectionChecked?: (section: string, result: ValidationResult) => void;
 };
+
+/** Совпадает ли поле с поисковой строкой: подпись, путь в XML, идентификатор. */
+function matchesQuery(field: FormField, query: string): boolean {
+  const needle = query.trim().toLowerCase();
+
+  if (!needle) return true;
+
+  return [field.label, field.xmlPath, field.fieldId, field.hint]
+    .filter(Boolean)
+    .some((value) => String(value).toLowerCase().includes(needle));
+}
 
 export const EditorTab: React.FC<EditorTabProps> = ({
   details,
@@ -106,6 +99,13 @@ export const EditorTab: React.FC<EditorTabProps> = ({
   const [saveFailure, setSaveFailure] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
+  // Представление и поиск: выбор пользователя главнее эвристики по объёму.
+  const [viewOverride, setViewOverride] = useState<DocumentViewMode | null>(null);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<ViewFilter>('all');
+  /** Раздел, выбранный в табличном представлении. */
+  const [tableSectionChoice, setTableSectionChoice] = useState<string | null>(null);
+
   const timers = useRef<Record<string, number>>({});
 
   // Исходное содержимое разделов приходит в карточке документа.
@@ -114,11 +114,13 @@ export const EditorTab: React.FC<EditorTabProps> = ({
   useEffect(() => {
     setDraft((prev) => {
       const next: Record<string, SectionData> = {};
+
       for (const section of details.sections) {
         next[section.code] = dirty[section.code]
           ? (prev[section.code] ?? {})
           : parseSection(section.dataJson);
       }
+
       return next;
     });
     // dirty читается как снимок: перезапись нужна только при новых данных с сервера.
@@ -150,6 +152,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
 
   useEffect(() => {
     const pending = timers.current;
+
     return () => {
       for (const timer of Object.values(pending)) window.clearTimeout(timer);
     };
@@ -193,11 +196,14 @@ export const EditorTab: React.FC<EditorTabProps> = ({
     [persist, readOnly]
   );
 
-  const changeSection = (section: string, next: SectionData) => {
-    setDraft((prev) => ({ ...prev, [section]: next }));
-    setDirty((prev) => ({ ...prev, [section]: true }));
-    scheduleSave(section, next);
-  };
+  const changeSection = useCallback(
+    (section: string, next: SectionData) => {
+      setDraft((prev) => ({ ...prev, [section]: next }));
+      setDirty((prev) => ({ ...prev, [section]: true }));
+      scheduleSave(section, next);
+    },
+    [scheduleSave]
+  );
 
   const saveNow = async (section?: string) => {
     const targets = section ? [section] : Object.keys(dirty).filter((code) => dirty[code]);
@@ -207,6 +213,9 @@ export const EditorTab: React.FC<EditorTabProps> = ({
       await persist(code, draft[code] ?? {});
     }
   };
+
+  const capabilities = useMemo(() => viewCapabilities(manifest), [manifest]);
+  const viewMode = viewOverride ?? defaultViewMode(manifest);
 
   // Поля по разделам: порядок задаёт sortOrder манифеста.
   const fieldsBySection = useMemo(() => {
@@ -223,10 +232,7 @@ export const EditorTab: React.FC<EditorTabProps> = ({
     return result;
   }, [manifest]);
 
-  /**
-   * Порядок разделов: манифест (`sections[].order`) → подсказки ПЗ → порядок
-   * прихода. Схема другого вида документа задаёт порядок сама.
-   */
+  // Разделы упорядочены манифестом; у схемы без разделов он один.
   const sectionCodes = useMemo(() => {
     const fromManifest = manifest?.sections ?? [];
     const all = new Set<string>([
@@ -235,32 +241,52 @@ export const EditorTab: React.FC<EditorTabProps> = ({
       ...details.sections.map((section) => section.code),
     ]);
 
-    const declaredOrder = new Map(
-      fromManifest.map((section, index) => [section.code, section.order ?? index + 1])
-    );
+    const order = new Map(fromManifest.map((section, index) => [section.code, section.order ?? index + 1]));
 
     return [...all].sort((left, right) => {
-      const leftOrder = declaredOrder.get(left) ?? hintOrder(left);
-      const rightOrder = declaredOrder.get(right) ?? hintOrder(right);
+      const leftOrder = order.get(left) ?? Number.MAX_SAFE_INTEGER;
+      const rightOrder = order.get(right) ?? Number.MAX_SAFE_INTEGER;
       if (leftOrder !== rightOrder) return leftOrder - rightOrder;
       return left.localeCompare(right, 'ru');
     });
   }, [manifest, fieldsBySection, details.sections]);
 
-  const sectionTitle = useCallback(
-    (code: string): string => {
-      const fromManifest = manifest?.sections?.find((section: FormSection) => section.code === code);
-      return (
-        fromManifest?.title ??
-        SECTION_TITLE_HINTS[code] ??
-        details.sections.find((section) => section.code === code)?.title ??
-        code
-      );
-    },
-    [manifest, details.sections]
+  // Подписи разделов: манифест → подпись раздела документа → код.
+  const sectionTitles = useMemo(
+    () => new Map(details.sections.map((section) => [section.code, section.title])),
+    [details.sections]
   );
 
-  // Переход из таблицы замечаний: сначала к полю, иначе — к началу раздела.
+  const visibleFields = useMemo(() => {
+    const bySection: Record<string, FormField[]> = {};
+    let matched = 0;
+
+    for (const code of sectionCodes) {
+      const data = draft[code] ?? {};
+      const list = (fieldsBySection[code] ?? []).filter((field) => {
+        if (!matchesQuery(field, query)) return false;
+        if (filter === 'required' && !field.required) return false;
+        if (filter === 'empty' && isFilledValue(data[shortKey(code, field.fieldId)])) return false;
+
+        return true;
+      });
+
+      if (list.length > 0) bySection[code] = list;
+      matched += list.length;
+    }
+
+    return { bySection, matched };
+  }, [sectionCodes, fieldsBySection, draft, query, filter]);
+
+  /** Раздел, к которому ведёт ссылка из проверки: его и показываем в таблице. */
+  const tableSection =
+    (tableSectionChoice && visibleFields.bySection[tableSectionChoice] && tableSectionChoice) ||
+    (focusSection && visibleFields.bySection[focusSection] && focusSection) ||
+    Object.keys(visibleFields.bySection)[0] ||
+    sectionCodes[0] ||
+    'object';
+
+  // Переход из таблицы замечаний: к полю, иначе — к началу раздела.
   useEffect(() => {
     if (!focusSection) return;
 
@@ -269,223 +295,263 @@ export const EditorTab: React.FC<EditorTabProps> = ({
       window.document.getElementById(`section-${focusSection}`);
 
     target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [focusSection, focusField, loading]);
+  }, [focusSection, focusField, loading, viewMode]);
 
   if (loading) return <LoadingSkeleton blocks={3} />;
   if (failure) return <ErrorAlert message={failure.message} />;
 
-  const visibleSections = sectionCodes.filter((code) => (fieldsBySection[code] ?? []).length > 0);
+  const sections = Object.entries(visibleFields.bySection);
   const manifestEmpty = (manifest?.fields.length ?? 0) === 0;
 
   return (
     <div className={styles.editorLayout}>
       <div className={styles.editorMain}>
-        <div className={styles.editorToolbar}>
-          <span
-            className={clsx(
-              styles.saveState,
-              saveState === 'error' && styles.saveStateError,
-              saveState === 'saved' && styles.saveStateOk
-            )}
-            role="status"
-          >
-            {saveState === 'pending'
-              ? 'Есть изменения…'
-              : saveState === 'saving'
-                ? 'Автосохранение…'
-                : saveState === 'error'
-                  ? 'Не сохранено'
-                  : savedAt
-                    ? `Автосохранено ${formatSavedAt(savedAt)}`
-                    : 'Изменения сохраняются автоматически'}
-          </span>
-
-          <div className={styles.editorToolbarActions}>
-            <Button
-              variant="secondary"
-              onClick={() => void saveNow()}
-              disabled={readOnly || !Object.values(dirty).some(Boolean)}
-            >
-              Сохранить
-            </Button>
-            {onRunCheck && (
-              <Button variant="primary" onClick={onRunCheck} disabled={checking || readOnly}>
-                {checking ? 'Проверяем…' : 'Проверить'}
-              </Button>
-            )}
-          </div>
-        </div>
+        <DocumentToolbar
+          manifest={manifest}
+          capabilities={capabilities}
+          viewMode={viewMode}
+          onViewMode={setViewOverride}
+          query={query}
+          onQuery={setQuery}
+          filter={filter}
+          onFilter={setFilter}
+          matched={visibleFields.matched}
+          saveState={saveState}
+          savedAt={savedAt}
+          dirty={Object.values(dirty).some(Boolean)}
+          readOnly={readOnly}
+          checking={checking}
+          onSave={() => void saveNow()}
+          onRunCheck={onRunCheck}
+        />
 
         {saveFailure && <ErrorAlert message={saveFailure} />}
 
         {manifestEmpty && (
           <InfoAlert
-            message="Каталог полей не загружен"
-            hint={`Для версии схемы ${schemaCode} нет манифеста: форма не строится. Администратор сервиса загружает комплект с manifest.json.`}
+            message="Шаблон полей не загружен"
+            hint={`Для версии схемы ${schemaCode} нет каталога полей: форма не строится. Схема загружается на странице «XML-схемы» — шаблон собирается из XSD.`}
           />
         )}
 
-        {visibleSections.map((code) => {
-          const fields = fieldsBySection[code] ?? [];
-          const data = draft[code] ?? {};
-          const isCollapsed = collapsed[code] === true;
-
-          // Группировка: group из манифеста, иначе всё в одну группу.
-          const groups = new Map<string, FormField[]>();
-          for (const field of fields) {
-            const key = field.group ?? '';
-            const list = groups.get(key);
-            if (list) list.push(field);
-            else groups.set(key, [field]);
-          }
-
-          return (
-            <section
-              key={code}
-              id={`section-${code}`}
-              className={clsx(
-                styles.editorSection,
-                focusSection === code && styles.editorSectionFocused
-              )}
-            >
-              <div className={styles.editorSectionHeader}>
-                <h2 className={styles.editorSectionTitle}>
-                  {sectionTitle(code)}
-                  {requiredSection(manifest, code) && <span className={ui.required}>*</span>}
-                </h2>
-                <button
-                  type="button"
-                  className={styles.collapseButton}
-                  aria-expanded={!isCollapsed}
-                  aria-label={isCollapsed ? 'Развернуть раздел' : 'Свернуть раздел'}
-                  onClick={() => setCollapsed((prev) => ({ ...prev, [code]: !isCollapsed }))}
-                >
-                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                    <path
-                      d={isCollapsed ? 'M3 6l5 5 5-5' : 'M3 10l5-5 5 5'}
-                      stroke="currentColor"
-                      strokeWidth="1.8"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                </button>
+        {/* Таблица: одно представление на весь документ, с переключателем раздела. */}
+        {viewMode === 'table' && sections.length > 0 && (
+          <>
+            {sections.length > 1 && (
+              <div className={styles.chips} role="group" aria-label="Раздел">
+                {sections.map(([code]) => (
+                  <button
+                    key={code}
+                    type="button"
+                    className={clsx(styles.chip, tableSection === code && styles.chipActive)}
+                    aria-pressed={tableSection === code}
+                    onClick={() => setTableSectionChoice(code)}
+                  >
+                    {sectionLabel(code, manifest, sectionTitles)}
+                  </button>
+                ))}
               </div>
+            )}
 
-              {!isCollapsed && (
-                <div className={styles.editorSectionBody}>
-                  {[...groups.entries()].map(([group, groupFields]) => (
-                    <React.Fragment key={group || 'default'}>
-                      {group && <div className={styles.editorGroupTitle}>{group}</div>}
-                      <div className={styles.editorGrid}>
-                        {groupFields.map((field) => {
-                          const focused = focusSection === code && focusField === field.fieldId;
+            <FieldTable
+              fields={visibleFields.bySection[tableSection] ?? []}
+              section={tableSection}
+              data={draft[tableSection] ?? {}}
+              readOnly={readOnly}
+              fieldErrors={fieldErrors}
+              onChange={(next) => changeSection(tableSection, next)}
+              onOpenCard={(fieldId) => {
+                setViewOverride('form');
+                window.setTimeout(() => {
+                  window.document
+                    .getElementById(`field-${tableSection}-${fieldId}`)
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }, 60);
+              }}
+            />
+          </>
+        )}
 
-                          return (
-                            <div
-                              key={field.fieldId}
-                              id={`field-${code}-${field.fieldId}`}
-                              className={clsx(
-                                styles.editorField,
-                                (field.kind === 'Table' || field.multiple) && styles.editorFieldFull,
-                                focused && styles.editorFieldFocused
-                              )}
-                            >
-                              <FieldControl
-                                documentId={documentId}
-                                field={field}
-                                section={code}
-                                data={data}
-                                schemaCode={schemaCode}
-                                readOnly={readOnly}
-                                error={fieldErrors[`${code}::${field.fieldId}`]}
-                                onChange={(next) => changeSection(code, next)}
-                              />
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </React.Fragment>
-                  ))}
+        {/* Карточки и список: по разделу, с оглавлением справа. */}
+        {viewMode !== 'table' &&
+          sections.map(([code, fields]) => {
+            const data = draft[code] ?? {};
+            const isCollapsed = collapsed[code] === true;
+            const required = fields.filter((field) => field.required);
+            const filledRequired = required.filter((field) =>
+              isFilledValue(data[shortKey(code, field.fieldId)])
+            ).length;
+            return (
+              <section
+                key={code}
+                id={`section-${code}`}
+                className={clsx(
+                  styles.editorSection,
+                  focusSection === code && styles.editorSectionFocused
+                )}
+              >
+                <div className={styles.editorSectionHeader}>
+                  <h2 className={styles.editorSectionTitle}>{sectionLabel(code, manifest, sectionTitles)}</h2>
+
+                  <div className={styles.editorSectionMeta}>
+                    <span className={styles.sectionCounter}>
+                      {filledRequired} / {required.length || fields.length}
+                      {required.length === 0 && ' заполнено'}
+                    </span>
+                    <button
+                      type="button"
+                      className={styles.collapseButton}
+                      aria-expanded={!isCollapsed}
+                      aria-label={isCollapsed ? 'Развернуть раздел' : 'Свернуть раздел'}
+                      onClick={() => setCollapsed((prev) => ({ ...prev, [code]: !isCollapsed }))}
+                    >
+                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <path
+                          d={isCollapsed ? 'M3 6l5 5 5-5' : 'M3 10l5-5 5 5'}
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </button>
+                  </div>
                 </div>
-              )}
-            </section>
-          );
-        })}
 
-        {!manifestEmpty && visibleSections.length === 0 && (
+                {!isCollapsed && (
+                  <div className={styles.editorSectionBody}>
+                    {viewMode === 'list' ? (
+                      <FieldList
+                        fields={fields}
+                        section={code}
+                        data={data}
+                        schemaCode={schemaCode}
+                        documentId={documentId}
+                        readOnly={readOnly}
+                        fieldErrors={fieldErrors}
+                        // Таймеры автосохранения читаются внутри setTimeout, а не в рендере:
+                        // правило refs здесь срабатывает ложно.
+                        // eslint-disable-next-line react-hooks/refs
+                        onChange={(next) => changeSection(code, next)}
+                        focusField={focusSection === code ? focusField : null}
+                      />
+                    ) : (
+                      groupFields(fields).map(([group, groupFields]) => (
+                        <React.Fragment key={group || 'default'}>
+                          {group && <div className={styles.editorGroupTitle}>{group}</div>}
+                          <div className={styles.editorGrid}>
+                            {groupFields.map((field) => {
+                              const focused = focusSection === code && focusField === field.fieldId;
+
+                              return (
+                                <div
+                                  key={field.fieldId}
+                                  id={`field-${code}-${field.fieldId}`}
+                                  className={clsx(
+                                    styles.editorField,
+                                    (field.kind === 'Table' || field.multiple) && styles.editorFieldFull,
+                                    focused && styles.editorFieldFocused
+                                  )}
+                                >
+                                  <FieldControl
+                                    documentId={documentId}
+                                    field={field}
+                                    section={code}
+                                    data={data}
+                                    schemaCode={schemaCode}
+                                    readOnly={readOnly}
+                                    error={fieldErrors[`${code}::${field.fieldId}`]}
+                                    onChange={(next) => changeSection(code, next)}
+                                  />
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </React.Fragment>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {/* Сквозная нумерация при большом каталоге: где мы внутри раздела. */}
+                {!isCollapsed && viewMode === 'list' && (
+                  <div className={styles.editorSectionFooter}>
+                    <span className={styles.sectionProgressNumbers}>
+                      В разделе: {fields.length} · обязательных: {required.length}
+                    </span>
+                    <Button
+                      variant="secondary"
+                      onClick={() => setFilter('empty')}
+                      disabled={filledRequired === required.length && required.length > 0}
+                    >
+                      Показать незаполненные
+                    </Button>
+                  </div>
+                )}
+              </section>
+            );
+          })}
+
+        {!manifestEmpty && sections.length === 0 && (
           <EmptyState
-            title="Полей в манифесте нет"
-            hint="Проверьте значения section у полей каталога схемы."
+            title="Под фильтр ничего не подходит"
+            hint="Измените запрос или сбросьте фильтр — поля есть, но все заполнены или не соответствуют условию."
           />
         )}
       </div>
 
-      <aside className={styles.editorAside} aria-label="Разделы документа">
-        <ul className={styles.sectionNav}>
-          {visibleSections.map((code) => {
-            const fields = fieldsBySection[code] ?? [];
-            const data = draft[code] ?? {};
-            const required = fields.filter((field) => field.required);
-            const filled = required.filter((field) =>
-              isFilledValue(data[shortKey(code, field.fieldId)])
-            ).length;
-            const done = required.length === 0 ? hasAnyValue(fields, code, data) : filled === required.length;
-            // У раздела «Исходные данные и документы» в макете видна расшифровка.
-            const hint =
-              code === 'basis' && required.length > filled
-                ? 'Исходно-разрешительная документация'
-                : undefined;
-            const order = manifest?.sections?.find((section) => section.code === code)?.order ?? 0;
+      {/* Оглавление: только когда разделов несколько. */}
+      {viewMode !== 'table' && capabilities.multiSection && (
+        <aside className={styles.editorAside} aria-label="Разделы документа">
+          <ul className={styles.sectionNav}>
+            {sections.map(([code, fields]) => {
+              const data = draft[code] ?? {};
+              const required = fields.filter((field) => field.required);
+              const filled = required.filter((field) =>
+                isFilledValue(data[shortKey(code, field.fieldId)])
+              ).length;
+              const done =
+                required.length === 0
+                  ? fields.some((field) => isFilledValue(data[shortKey(code, field.fieldId)]))
+                  : filled === required.length;
 
-            return (
-              <li key={code}>
-                <button
-                  type="button"
-                  className={styles.sectionNavItem}
-                  onClick={() => {
-                    setCollapsed((prev) => ({ ...prev, [code]: false }));
-                    window.document
-                      .getElementById(`section-${code}`)
-                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                  }}
-                >
-                  <span
-                    className={clsx(
-                      styles.sectionNavMark,
-                      done && styles.sectionNavMarkDone
-                    )}
-                    aria-hidden="true"
+              return (
+                <li key={code}>
+                  <button
+                    type="button"
+                    className={styles.sectionNavItem}
+                    onClick={() => {
+                      setCollapsed((prev) => ({ ...prev, [code]: false }));
+                      window.document
+                        .getElementById(`section-${code}`)
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }}
                   >
-                    {done ? '✓' : order > 0 ? order : '·'}
-                  </span>
-                  <span className={styles.sectionNavText}>
-                    <span className={styles.sectionNavTitle}>{sectionTitle(code)}</span>
-                    {hint && <span className={styles.sectionNavHint}>{hint}</span>}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      </aside>
+                    <span
+                      className={clsx(styles.sectionNavMark, done && styles.sectionNavMarkDone)}
+                      aria-hidden="true"
+                    >
+                      {done ? '✓' : '·'}
+                    </span>
+                    <span className={styles.sectionNavText}>
+                      <span className={styles.sectionNavTitle}>
+                        {sectionLabel(code, manifest, sectionTitles)}
+                      </span>
+                      <span className={styles.sectionNavHint}>
+                        {required.length > 0
+                          ? `${filled} из ${required.length} обязательных · всего полей ${fields.length}`
+                          : `полей ${fields.length}`}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </aside>
+      )}
     </div>
   );
 };
-
-/** Позиция подсказки: разделы ПЗ идут как в макете, остальные — после них. */
-function hintOrder(code: string): number {
-  const index = SECTION_ORDER_HINTS.indexOf(code);
-  return index >= 0 ? index + 1 : SECTION_ORDER_HINTS.length + 100;
-}
-
-function requiredSection(manifest: FormManifest | null, code: string): boolean {
-  return manifest?.sections?.find((section) => section.code === code)?.required === true;
-}
-
-/** Раздел без обязательных полей считается заполненным, если в нём есть хоть что-то. */
-function hasAnyValue(fields: FormField[], section: string, data: SectionData): boolean {
-  return fields.some((field) => isFilledValue(data[shortKey(section, field.fieldId)]));
-}
 
 export default EditorTab;

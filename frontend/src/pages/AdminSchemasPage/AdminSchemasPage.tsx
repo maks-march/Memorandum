@@ -20,13 +20,15 @@ import {
 } from '@/api';
 import { Button, ErrorAlert, Field, InfoAlert, SuccessAlert } from '@/components/ui/Ui';
 import ui from '@/components/ui/ui.module.css';
+import { downloadSchemaFile, type SchemaVersionDetails } from '@/api';
 import { formatBytes } from '@/lib/format';
 import { toFailure, type Failure } from '@/lib/errors';
 import {
   generateManifest,
-  SECTION_CHOICES,
+  readSchemaRoots,
   validateManifest,
   type GeneratedManifest,
+  type SchemaRoot,
 } from '@/lib/xsd/manifest';
 import styles from './AdminSchemasPage.module.css';
 
@@ -82,11 +84,13 @@ export const AdminSchemasPage: React.FC = () => {
   const [file, setFile] = useState<ParsedFile | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
-  const [saved, setSaved] = useState<string | null>(null);
+  const [saved, setSaved] = useState<SchemaVersionDetails | null>(null);
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-  /** Раздел, в который попадут поля собранного каталога. */
-  const [rootSection, setRootSection] = useState('object');
+  /** Корневой элемент схемы: от него сервер строит каталог полей. */
+  const [rootElement, setRootElement] = useState('');
+  /** Корни прочитанной схемы: администратор выбирает, если их несколько. */
+  const [roots, setRoots] = useState<SchemaRoot[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepth = useRef(0);
@@ -100,10 +104,13 @@ export const AdminSchemasPage: React.FC = () => {
   const setField = <K extends keyof UploadForm>(key: K, value: UploadForm[K]) =>
     setForm((prev) => ({ ...prev, [key]: value }));
 
-  /** Каталог по прочитанной схеме: пересобирается при смене раздела. */
-  const applySchema = (source: File, xsd: string, section: string) => {
+  /** Каталог по прочитанной схеме: пересобирается при смене корневого элемента. */
+  const applySchema = (source: File, xsd: string, root?: string) => {
     try {
-      const manifest = generateManifest(xsd, { rootSection: section, schemaCode: form.code.trim() });
+      const manifest = generateManifest(xsd, {
+        rootElement: root || undefined,
+        schemaCode: form.code.trim(),
+      });
 
       setFile({ file: source, xsd, manifest, error: null });
     } catch (error) {
@@ -129,8 +136,14 @@ export const AdminSchemasPage: React.FC = () => {
     }
 
     const xsd = await next.text();
+    const found = readSchemaRoots(xsd);
+    // Корень по умолчанию — первый глобальный элемент: так же действует сервер,
+    // когда rootSection не передан.
+    const first = found[0]?.name ?? '';
 
-    applySchema(next, xsd, rootSection);
+    setRoots(found);
+    setRootElement(first);
+    applySchema(next, xsd, first);
   };
 
   const pickFile = (next: File | null) => {
@@ -139,6 +152,8 @@ export const AdminSchemasPage: React.FC = () => {
 
     if (!next) {
       setFile(null);
+      setRoots([]);
+      setRootElement('');
       return;
     }
 
@@ -152,11 +167,11 @@ export const AdminSchemasPage: React.FC = () => {
     void readFile(next);
   };
 
-  /** Смена раздела: каталог пересобирается по уже прочитанной схеме. */
-  const changeSection = (section: string) => {
-    setRootSection(section);
+  /** Смена корневого элемента: каталог пересобирается по уже прочитанной схеме. */
+  const changeRoot = (element: string) => {
+    setRootElement(element);
 
-    if (file?.xsd) applySchema(file.file, file.xsd, section);
+    if (file?.xsd) applySchema(file.file, file.xsd, element);
   };
 
   const onDrop = (event: React.DragEvent<HTMLDivElement>) => {
@@ -207,8 +222,9 @@ export const AdminSchemasPage: React.FC = () => {
       isDefault: form.isDefault,
       kind: kindCode,
       kindTitle: isCustomKind ? kindTitle : undefined,
-      // Раздел, в который сервер положит поля схемы.
-      rootSection,
+      // Сервер трактует rootSection как имя корневого элемента схемы: от него
+      // строится каталог полей. Пусто — весь каталог верхнего уровня.
+      rootSection: rootElement || undefined,
     };
 
     setUploading(true);
@@ -220,16 +236,59 @@ export const AdminSchemasPage: React.FC = () => {
       return;
     }
 
-    setSaved(result.data.code);
+    setSaved(result.data);
   };
 
   if (saved) {
+    const entry = saved.files?.find((item) => item.path === saved.entryPoint) ?? saved.files?.[0];
+
     return (
       <div className={styles.container}>
         <SuccessAlert
-          message={`Версия ${saved} (${kindTitle}) сохранена`}
-          hint="Схема скомпилирована: вид появится в списке при создании документа. Документы создаются по этой версии и проверяются по её каталогу полей."
+          message={`Версия ${saved.code} (${saved.kindTitle || kindTitle}) сохранена`}
+          hint={
+            saved.compileMessage
+              ? `Схема загружена, но комплект не собрался: ${saved.compileMessage}`
+              : 'Схема скомпилирована: вид появится в списке при создании документа. Документы создаются по этой версии и проверяются по её каталогу полей.'
+          }
         />
+
+        <div className={styles.catalogBlock}>
+          <div className={styles.catalogHeader}>
+            <span className={styles.catalogTitle}>
+              Что сохранилось: {saved.fieldCount ?? 0} полей каталога
+            </span>
+            {entry && (
+              <button
+                type="button"
+                className={styles.savedDownload}
+                onClick={() => void downloadSchemaFile(saved.code, entry.path, saved.kind)}
+              >
+                Скачать {entry.path.split('/').pop()}
+              </button>
+            )}
+          </div>
+
+          <ul className={styles.catalogList}>
+            <li className={styles.catalogItem}>
+              <span className={styles.catalogLabel}>Корневой XSD</span>
+              <code className={styles.catalogPath}>{saved.entryPoint ?? entry?.path ?? '—'}</code>
+            </li>
+            <li className={styles.catalogItem}>
+              <span className={styles.catalogLabel}>Пространство имён</span>
+              <code className={styles.catalogPath}>{saved.targetNamespace ?? '—'}</code>
+            </li>
+            <li className={styles.catalogItem}>
+              <span className={styles.catalogLabel}>Хеш файла</span>
+              <code className={styles.catalogPath}>{saved.sha256 ?? '—'}</code>
+            </li>
+            <li className={styles.catalogItem}>
+              <span className={styles.catalogLabel}>Файлов в комплекте</span>
+              <code className={styles.catalogPath}>{saved.files?.length ?? 0}</code>
+            </li>
+          </ul>
+        </div>
+
         <div className={ui.buttonRow}>
           <Button variant="primary" onClick={() => navigate('/admin?tab=schemas')}>
             К списку версий
@@ -240,6 +299,8 @@ export const AdminSchemasPage: React.FC = () => {
               setSaved(null);
               setForm(EMPTY_FORM);
               setFile(null);
+              setRoots([]);
+              setRootElement('');
             }}
           >
             Добавить ещё
@@ -432,23 +493,26 @@ export const AdminSchemasPage: React.FC = () => {
             <div className={styles.catalogHeader}>
               <span className={styles.catalogTitle}>
                 Каталог полей: {fields.length}
-                {fields.length > 0 ? ` · раздел «${rootSection}»` : ''}
+                {rootElement ? ` · корневой элемент «${rootElement}»` : ''}
               </span>
 
-              <label className={styles.catalogSection}>
-                <span>Раздел формы</span>
-                <select
-                  className={styles.catalogSelect}
-                  value={rootSection}
-                  onChange={(event) => changeSection(event.target.value)}
-                >
-                  {SECTION_CHOICES.map((section) => (
-                    <option key={section.code} value={section.code}>
-                      {section.title}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              {roots.length > 1 && (
+                <label className={styles.catalogSection}>
+                  <span>Корневой элемент</span>
+                  <select
+                    className={styles.catalogSelect}
+                    value={rootElement}
+                    onChange={(event) => changeRoot(event.target.value)}
+                  >
+                    {roots.map((root) => (
+                      <option key={root.name} value={root.name}>
+                        {root.name === root.label ? root.name : `${root.name} — ${root.label}`}
+                        {root.paths > 0 ? ` · полей: ${root.paths}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
             </div>
 
             {preview.length > 0 && (

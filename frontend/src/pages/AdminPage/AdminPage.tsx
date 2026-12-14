@@ -1,7 +1,7 @@
 // frontend/src/pages/AdminPage/AdminPage.tsx
 //
 // Администрирование (/admin) — экраны 14–17: одна страница с вкладками
-// «Организации», «Документы», «XML-схемы».
+// «Организации», «Документы», «XML-схемы», «Пользователи», «Журнал», «Ошибки».
 //
 // Почему вкладки, а не отдельные разделы сайдбара: в макете это один пункт
 // «Администрирование», внутри — переключатель слева от кнопки действия.
@@ -24,16 +24,22 @@ import { EmptyState, ErrorAlert, InfoAlert, LoadingSkeleton } from '@/components
 import { toFailure, type Failure } from '@/lib/errors';
 import { AdminDocumentsTab } from './AdminDocumentsTab';
 import { AdminSchemasTab } from './AdminSchemasTab';
+import { AdminUsersTab } from './AdminUsersTab';
+import { AdminAuditTab } from './AdminAuditTab';
+import { AdminErrorsTab } from './AdminErrorsTab';
 import styles from './AdminPage.module.css';
 
-type TabCode = 'organizations' | 'documents' | 'schemas';
+type TabCode = 'organizations' | 'documents' | 'schemas' | 'users' | 'audit' | 'errors';
 
-// «Пользователей» в перечне нет: глобального списка сотрудников всех организаций
-// в API не существует, а сотрудники организации живут на её собственной странице.
 const TABS: { code: TabCode; label: string }[] = [
   { code: 'organizations', label: 'Организации' },
   { code: 'documents', label: 'Документы' },
   { code: 'schemas', label: 'XML-схемы' },
+  // Пользователи, журнал и ошибки — разделы администратора сервиса: сервер
+  // отвечает на них 403 всем остальным, экран показывает текст ошибки.
+  { code: 'users', label: 'Пользователи' },
+  { code: 'audit', label: 'Журнал' },
+  { code: 'errors', label: 'Ошибки' },
 ];
 
 /** Вкладка из адреса: ссылки на схемы и пользователей приходят с других экранов. */
@@ -45,6 +51,7 @@ function initialTab(): TabCode {
 export const AdminPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [organizations, setOrganizations] = useState<{ id: number; name: string }[]>([]);
   const [tab, setTab] = useState<TabCode>(() => {
     const fromQuery = searchParams.get('tab');
     return TABS.some((item) => item.code === fromQuery) ? (fromQuery as TabCode) : initialTab();
@@ -53,6 +60,13 @@ export const AdminPage: React.FC = () => {
   useEffect(() => {
     document.title = 'Администрирование | Memorandum';
     void getCurrentUser().then(setUser);
+  }, []);
+
+  // Организации нужны фильтрам вкладок: грузятся один раз на страницу.
+  useEffect(() => {
+    void getAdminOrganizations().then((result) => {
+      if (result.ok) setOrganizations(result.data.map((item) => ({ id: item.id, name: item.name })));
+    });
   }, []);
 
   const switchTab = (next: TabCode) => {
@@ -84,6 +98,9 @@ export const AdminPage: React.FC = () => {
       {tab === 'organizations' && <OrganizationsTab />}
       {tab === 'documents' && <AdminDocumentsTab />}
       {tab === 'schemas' && <AdminSchemasTab currentUser={user} />}
+      {tab === 'users' && <AdminUsersTab currentUser={user} organizations={organizations} />}
+      {tab === 'audit' && <AdminAuditTab />}
+      {tab === 'errors' && <AdminErrorsTab />}
     </div>
   );
 };
