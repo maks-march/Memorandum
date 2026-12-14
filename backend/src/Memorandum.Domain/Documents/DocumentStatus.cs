@@ -144,7 +144,7 @@ public static class DocumentSections
 
         return pair.Key == 0
             ? throw new Common.ValidationException(
-                Common.ErrorCodes.SectionUnknown,
+                Common.ErrorCodes.SectionNotFound,
                 $"Неизвестный раздел «{normalized}»: допустимые — {string.Join(", ", All)}.")
             : pair.Key;
     }

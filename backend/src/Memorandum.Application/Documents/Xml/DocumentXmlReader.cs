@@ -13,7 +13,8 @@ namespace Memorandum.Application.Documents.Xml;
 public sealed record SchemaReading(
     string Code,
     string? TargetNamespace,
-    IReadOnlyList<SchemaField> Fields);
+    IReadOnlyList<SchemaField> Fields,
+    string Kind);
 
 /// <summary>Итог разбора XML: содержимое по разделам и замечания по несопоставленным узлам.</summary>
 /// <param name="DataJson">Содержимое документа: JSON каталога полей.</param>
@@ -27,7 +28,8 @@ public sealed record XmlReadResult(
     int ImportedFields,
     IReadOnlyList<XmlReadWarning> Warnings,
     string? Error = null,
-    bool UnknownVersion = false)
+    bool UnknownVersion = false,
+    bool KindAmbiguous = false)
 {
     public bool IsValid => Error is null;
 }
@@ -46,7 +48,10 @@ public sealed record XmlReadWarning(string Path, string Reason);
 /// </remarks>
 public static class DocumentXmlReader
 {
-    public static XmlReadResult Read(byte[] content, IReadOnlyList<SchemaReading> schemas)
+    public static XmlReadResult Read(
+        byte[] content,
+        IReadOnlyList<SchemaReading> schemas,
+        string? kindHint = null)
     {
         ArgumentNullException.ThrowIfNull(content);
         ArgumentNullException.ThrowIfNull(schemas);
@@ -67,7 +72,21 @@ public static class DocumentXmlReader
         if (document.Root is not { } root)
             return new XmlReadResult("{}", null, 0, [], "XML без корневого элемента.");
 
-        var schema = Match(schemas, root);
+        // Вид документа: из подсказки запроса, иначе — по корню файла.
+        var matches = Match(schemas, root, kindHint);
+
+        if (matches.Count > 1)
+            return new XmlReadResult(
+                "{}",
+                null,
+                0,
+                [],
+                $"Не удалось определить вид документа: {string.Join(" и ", matches.Select(item => item.Code))} " +
+                $"подходит для нескольких видов ({string.Join(", ", matches.Select(item => item.Kind))}). " +
+                "Укажите вид параметром kind.",
+                KindAmbiguous: true);
+
+        var schema = matches.FirstOrDefault();
 
         if (schema is null)
             return new XmlReadResult(
@@ -110,11 +129,21 @@ public static class DocumentXmlReader
             warnings);
     }
 
-    /// <summary>Версия схемы по пространству имён корня: так определяется редакция файла.</summary>
-    private static SchemaReading? Match(IReadOnlyList<SchemaReading> schemas, XElement root) =>
-        schemas.FirstOrDefault(schema =>
-            !string.IsNullOrWhiteSpace(schema.TargetNamespace)
-            && string.Equals(schema.TargetNamespace, root.Name.NamespaceName, StringComparison.Ordinal));
+    /// <summary>
+    /// Версии по пространству имён корня: у заключения и пояснительной записки оно может
+    /// совпадать, поэтому вид сужает поиск, а неоднозначность возвращается вызывающему.
+    /// </summary>
+    private static IReadOnlyList<SchemaReading> Match(
+        IReadOnlyList<SchemaReading> schemas,
+        XElement root,
+        string? kindHint) =>
+        schemas
+            .Where(schema =>
+                !string.IsNullOrWhiteSpace(schema.TargetNamespace)
+                && string.Equals(schema.TargetNamespace, root.Name.NamespaceName, StringComparison.Ordinal))
+            .Where(schema => string.IsNullOrWhiteSpace(kindHint)
+                             || string.Equals(schema.Kind, kindHint, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
 
     /// <summary>Узел по пути каталога: имена сравниваются без учёта регистра и пространства имён.</summary>
     private static XElement? Find(XElement root, string xmlPath)

@@ -2,6 +2,7 @@ using Memorandum.Application.Abstractions;
 using Memorandum.Application.Common;
 using Memorandum.Application.Documents.Xml;
 using Memorandum.Domain.Common;
+using Memorandum.Domain.Documents;
 using Memorandum.Domain.Interfaces;
 using Memorandum.Domain.Schemas;
 
@@ -27,6 +28,7 @@ public sealed class SchemaAdminService(
 {
     public async Task<Result<SchemaCompileDto>> CompileAsync(
         string code,
+        string? kind = null,
         CancellationToken cancellationToken = default)
     {
         var forbidden = await EnsureServiceAdminAsync(cancellationToken);
@@ -34,10 +36,12 @@ public sealed class SchemaAdminService(
         if (forbidden is not null)
             return Result<SchemaCompileDto>.Failure(forbidden);
 
-        var version = await schemas.GetWithPackageAsync(code, cancellationToken);
+        var found = await ResolveAsync(code, kind, withPackage: true, cancellationToken);
 
-        if (version is null)
-            return Result<SchemaCompileDto>.Failure(Error.NotFound("Версия схемы", code));
+        if (found.IsFailure)
+            return Result<SchemaCompileDto>.Failure(found.Error);
+
+        var version = found.Value!;
 
         if (version.PackageFiles.Count == 0)
             return Result<SchemaCompileDto>.Failure(
@@ -72,7 +76,8 @@ public sealed class SchemaAdminService(
                 archive.Fields,
                 now,
                 currentUser.Name,
-                archive.ManifestSha256);
+                archive.ManifestSha256,
+                archive.Sections);
         }
         catch (DomainException exception)
         {
@@ -94,6 +99,7 @@ public sealed class SchemaAdminService(
 
     public async Task<Result<SchemaCatalogDto>> GetCatalogAsync(
         string code,
+        string? kind = null,
         CancellationToken cancellationToken = default)
     {
         var forbidden = await EnsureServiceAdminAsync(cancellationToken);
@@ -101,10 +107,12 @@ public sealed class SchemaAdminService(
         if (forbidden is not null)
             return Result<SchemaCatalogDto>.Failure(forbidden);
 
-        var version = await schemas.GetWithPackageAsync(code, cancellationToken);
+        var found = await ResolveAsync(code, kind, withPackage: true, cancellationToken);
 
-        if (version is null)
-            return Result<SchemaCatalogDto>.Failure(Error.NotFound("Версия схемы", code));
+        if (found.IsFailure)
+            return Result<SchemaCatalogDto>.Failure(found.Error);
+
+        var version = found.Value!;
 
         if (version.PackageFiles.Count == 0)
             return Result<SchemaCatalogDto>.Failure(
@@ -126,6 +134,7 @@ public sealed class SchemaAdminService(
     public async Task<Result<SchemaPackageContentDto>> GetFileAsync(
         string code,
         string path,
+        string? kind = null,
         CancellationToken cancellationToken = default)
     {
         var forbidden = await EnsureServiceAdminAsync(cancellationToken);
@@ -133,10 +142,12 @@ public sealed class SchemaAdminService(
         if (forbidden is not null)
             return Result<SchemaPackageContentDto>.Failure(forbidden);
 
-        var version = await schemas.GetWithPackageAsync(code, cancellationToken);
+        var found = await ResolveAsync(code, kind, withPackage: true, cancellationToken);
 
-        if (version is null)
-            return Result<SchemaPackageContentDto>.Failure(Error.NotFound("Версия схемы", code));
+        if (found.IsFailure)
+            return Result<SchemaPackageContentDto>.Failure(found.Error);
+
+        var version = found.Value!;
 
         var file = version.PackageFiles.FirstOrDefault(
             item => string.Equals(item.Path, path?.Trim(), StringComparison.OrdinalIgnoreCase));
@@ -155,6 +166,7 @@ public sealed class SchemaAdminService(
     public async Task<Result<IReadOnlyList<SchemaManifestDiffDto>>> GetManifestDiffAsync(
         string code,
         string from,
+        string? kind = null,
         CancellationToken cancellationToken = default)
     {
         var forbidden = await EnsureServiceAdminAsync(cancellationToken);
@@ -162,27 +174,40 @@ public sealed class SchemaAdminService(
         if (forbidden is not null)
             return Result<IReadOnlyList<SchemaManifestDiffDto>>.Failure(forbidden);
 
-        var target = await schemas.GetByCodeAsync(code, cancellationToken);
+        var targetResult = await ResolveAsync(code, kind, withPackage: false, cancellationToken);
 
-        if (target is null)
-            return Result<IReadOnlyList<SchemaManifestDiffDto>>.Failure(Error.NotFound("Версия схемы", code));
+        if (targetResult.IsFailure)
+            return Result<IReadOnlyList<SchemaManifestDiffDto>>.Failure(targetResult.Error);
 
-        var source = await schemas.GetByCodeAsync(from, cancellationToken);
+        var target = targetResult.Value!;
 
-        if (source is null)
-            return Result<IReadOnlyList<SchemaManifestDiffDto>>.Failure(Error.NotFound("Версия схемы", from));
+        // Сравнивать можно только комплекты одного вида: разделы и поля у видов разные.
+        var sourceResult = await ResolveAsync(from, kind, withPackage: false, cancellationToken);
+
+        if (sourceResult.IsFailure)
+            return Result<IReadOnlyList<SchemaManifestDiffDto>>.Failure(sourceResult.Error);
+
+        var source = sourceResult.Value!;
+
+        if (source.Kind != target.Kind)
+            return Result<IReadOnlyList<SchemaManifestDiffDto>>.Failure(Error.Business(
+                ErrorCodes.SchemaMismatch,
+                $"Версии {from} и {code} относятся к разным видам документа: сравнение манифестов невозможно."));
 
         return Result<IReadOnlyList<SchemaManifestDiffDto>>.Success(Diff(source, target));
     }
 
     public async Task<Result<SchemaManifestDto>> GetManifestAsync(
         string code,
+        string? kind = null,
         CancellationToken cancellationToken = default)
     {
-        var version = await schemas.GetByCodeAsync(code, cancellationToken);
+        var found = await ResolveAsync(code, kind, withPackage: false, cancellationToken);
 
-        if (version is null)
-            return Result<SchemaManifestDto>.Failure(Error.NotFound("Версия схемы", code));
+        if (found.IsFailure)
+            return Result<SchemaManifestDto>.Failure(found.Error);
+
+        var version = found.Value!;
 
         return Result<SchemaManifestDto>.Success(
             new SchemaManifestDto(
@@ -190,6 +215,64 @@ public sealed class SchemaAdminService(
                 version.ManifestVersion,
                 version.CompiledAt,
                 SchemaVersionService.Map(version)));
+    }
+
+    /// <summary>
+    /// Версия по коду и виду: админка принимает <c>?kind=</c>, без него код ищется
+    /// среди всех видов, а неоднозначность требует уточнения.
+    /// </summary>
+    private async Task<Result<SchemaVersion?>> ResolveAsync(
+        string code,
+        string? kind,
+        bool withPackage,
+        CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(kind))
+        {
+            DocumentKind parsed;
+
+            try
+            {
+                parsed = DocumentKinds.ParseOrThrow(kind);
+            }
+            catch (DomainException exception)
+            {
+                return Result<SchemaVersion?>.Failure(Error.FromDomainException(exception));
+            }
+
+            var exact = withPackage
+                ? await schemas.GetWithPackageAsync(parsed, code, cancellationToken)
+                : await schemas.GetByCodeAsync(parsed, code, cancellationToken);
+
+            return exact is null
+                ? Result<SchemaVersion?>.Failure(Error.NotFound("Версия схемы", code))
+                : Result<SchemaVersion?>.Success(exact);
+        }
+
+        var all = await schemas.GetActiveAsync(cancellationToken: cancellationToken);
+        var matches = all
+            .Where(version => string.Equals(version.Code, code, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        if (matches.Length > 1)
+            return Result<SchemaVersion?>.Failure(Error.Business(
+                ErrorCodes.SchemaAmbiguous,
+                $"Комплект {code} есть у нескольких видов документа: " +
+                string.Join(", ", matches.Select(version => DocumentKinds.ToCode(version.Kind))) +
+                ". Укажите вид документа параметром kind."));
+
+        if (matches.Length == 0)
+            return Result<SchemaVersion?>.Failure(Error.NotFound("Версия схемы", code));
+
+        // Вид найден — версию берём тем же запросом, что и при явном виде: у админки
+        // он тянет файлы комплекта, без которых пересборка и каталог не работают.
+        var version = withPackage
+            ? await schemas.GetWithPackageAsync(matches[0].Kind, code, cancellationToken)
+            : matches[0];
+
+        return version is null
+            ? Result<SchemaVersion?>.Failure(Error.NotFound("Версия схемы", code))
+            : Result<SchemaVersion?>.Success(version);
     }
 
     /// <summary>Разница каталогов: появившиеся, исчезнувшие и изменённые поля.</summary>

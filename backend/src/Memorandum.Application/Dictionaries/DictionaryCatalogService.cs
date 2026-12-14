@@ -121,7 +121,7 @@ public sealed class DictionaryCatalogService(
         }
         else
         {
-            var active = await schemas.GetActiveAsync(cancellationToken);
+            var active = await schemas.GetActiveAsync(cancellationToken: cancellationToken);
             var defaultCode = active.FirstOrDefault(version => version.IsDefault)?.Code;
 
             // Без версии — редакция по умолчанию, иначе всё, что наполнено:

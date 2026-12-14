@@ -30,6 +30,7 @@ public sealed class DocumentImportService(
         long projectId,
         ImportFile file,
         string? title,
+        string? kind = null,
         CancellationToken cancellationToken = default)
     {
         if (currentUser.Id is not { } userId)
@@ -64,18 +65,29 @@ public sealed class DocumentImportService(
                     $"Файл импорта больше {MaxFileBytes / (1024 * 1024)} МБ или пуст."));
 
         // Разбор без сети и без сущностей: чужой XML не должен читать файлы сервера.
-        var readings = (await schemas.GetActiveAsync(cancellationToken))
-            .Select(version => new SchemaReading(version.Code, version.TargetNamespace, version.Fields.ToArray()))
+        var readings = (await schemas.GetActiveAsync(cancellationToken: cancellationToken))
+            .Select(version => new SchemaReading(
+                version.Code,
+                version.TargetNamespace,
+                version.Fields.ToArray(),
+                DocumentKinds.ToCode(version.Kind)))
             .ToArray();
 
-        var read = DocumentXmlReader.Read(file.Content, readings);
+        var read = DocumentXmlReader.Read(file.Content, readings, kind);
 
         if (!read.IsValid)
             return Result<DocumentImportDto>.Failure(Error.Business(
                 read.UnknownVersion ? ErrorCodes.ImportUnknownVersion : ErrorCodes.InvalidXml,
                 read.Error!));
 
-        var schema = await schemas.GetByCodeAsync(read.DetectedSchemaCode!, cancellationToken);
+        // Вид уже выяснен разбором: код версии без него неоднозначен.
+        var kindOfSchema = readings
+            .First(reading => string.Equals(reading.Code, read.DetectedSchemaCode, StringComparison.Ordinal)).Kind;
+
+        var schema = await schemas.GetByCodeAsync(
+            DocumentKinds.ParseOrThrow(kindOfSchema),
+            read.DetectedSchemaCode!,
+            cancellationToken);
 
         if (schema is null)
             return Result<DocumentImportDto>.Failure(Error.Business(

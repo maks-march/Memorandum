@@ -94,20 +94,47 @@ public sealed class DocumentPreviewService(
                     participant.NrsNopriz,
                     participant.Order))
                 .ToArray(),
-            Enum.GetValues<DocumentSectionCode>()
-                .Select(section => Section(section, sections, schema))
-                .ToArray());
+            Sections(sections, schema));
     }
 
+    /// <summary>
+    /// Разделы печатной формы: из манифеста комплекта, а без них — десять разделов ПЗ.
+    /// </summary>
+    private static IReadOnlyList<DocumentPreviewSectionDto> Sections(
+        Dictionary<string, System.Text.Json.JsonElement> data,
+        SchemaVersion? schema)
+    {
+        // Комплект второго вида документа объявляет свои разделы: код, подпись и порядок.
+        if (schema is { Sections.Count: > 0 })
+            return schema.Sections
+                .OrderBy(section => section.Order)
+                .ThenBy(section => section.Code, StringComparer.Ordinal)
+                .Select(section => Section(section.Code, section.Title, data, schema))
+                .ToArray();
+
+        return Enum.GetValues<DocumentSectionCode>()
+            .Select(section => Section(
+                DocumentSections.ToCode(section),
+                Title(section),
+                data,
+                schema))
+            .ToArray();
+    }
+
+    /// <summary>Подпись раздела ПЗ: у комплектов без манифеста разделов другого источника нет.</summary>
+#pragma warning disable CS0618
+    private static string Title(DocumentSectionCode section) => FormSectionTitles.Of(section);
+#pragma warning restore CS0618
+
     private static DocumentPreviewSectionDto Section(
-        DocumentSectionCode section,
+        string code,
+        string title,
         Dictionary<string, System.Text.Json.JsonElement> sections,
         SchemaVersion? schema)
     {
-        var code = DocumentSections.ToCode(section);
         sections.TryGetValue(code, out var data);
 
-        var fields = SchemaFields.Of(schema, section)
+        var fields = SchemaFields.Of(schema, code)
             .Select(field => new DocumentPreviewFieldDto(
                 field.FieldId,
                 field.Label,
@@ -119,7 +146,7 @@ public sealed class DocumentPreviewService(
         // Каталога нет: показываем раздел как есть, без подписей.
         return new DocumentPreviewSectionDto(
             code,
-            FormSectionTitles.Of(section),
+            title,
             fields.Length > 0
                 ? fields.Any(field => field.Value.Length > 0)
                 : data.ValueKind != System.Text.Json.JsonValueKind.Undefined,

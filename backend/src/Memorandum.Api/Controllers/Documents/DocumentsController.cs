@@ -495,20 +495,16 @@ public sealed class DocumentsController(
         [FromBody] ValidateDocumentHttpRequest? request,
         CancellationToken cancellationToken)
     {
-        if (Domain.Documents.DocumentSections.ParseCode(section) is not { } parsed)
-            return Problem(
-                title: "Ошибка валидации",
-                detail: $"Неизвестный раздел «{section}»: допустимо {string.Join(", ", Domain.Documents.DocumentSections.All)}.",
-                statusCode: StatusCodes.Status400BadRequest);
-
-        return await ValidateAsync(id, request, parsed, cancellationToken);
+        // Разделы объявляет манифест версии схемы: проверка их состава — в Application,
+        // там же, где проверяется запись раздела.
+        return await ValidateAsync(id, request, section, cancellationToken);
     }
 
     /// <summary>Общий разбор тела проверки: неизвестный контур — ошибка 400.</summary>
     private async Task<IActionResult> ValidateAsync(
         long id,
         ValidateDocumentHttpRequest? request,
-        Domain.Documents.DocumentSectionCode? section,
+        string? section,
         CancellationToken cancellationToken)
     {
         var contours = new List<Domain.Documents.DocumentContour>();

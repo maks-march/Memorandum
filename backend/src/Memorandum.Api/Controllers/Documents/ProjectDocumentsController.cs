@@ -69,7 +69,10 @@ public sealed class ProjectDocumentsController(
     {
         var result = await documentService.CreateAsync(
             projectId,
-            new Memorandum.Application.Documents.Models.CreateDocumentRequest(request.Title, request.SchemaCode),
+            new Memorandum.Application.Documents.Models.CreateDocumentRequest(
+                request.Title,
+                request.SchemaCode,
+                request.Kind),
             cancellationToken);
 
         return result.IsSuccess
@@ -109,6 +112,7 @@ public sealed class ProjectDocumentsController(
     public async Task<IActionResult> Import(
         long projectId,
         [FromForm] DocumentImportForm form,
+        [FromQuery] string? kind,
         CancellationToken cancellationToken)
     {
         if (form.File is null || form.File.Length == 0)
@@ -129,6 +133,7 @@ public sealed class ProjectDocumentsController(
             projectId,
             new ImportFile(Path.GetFileName(form.File.FileName), content),
             form.Title,
+            form.Kind ?? kind,
             cancellationToken);
 
         return result.IsSuccess

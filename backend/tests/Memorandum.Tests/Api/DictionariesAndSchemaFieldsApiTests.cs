@@ -1,3 +1,4 @@
+using Memorandum.Domain.Documents;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -189,7 +190,7 @@ public sealed class DictionariesAndSchemaFieldsApiTests : IClassFixture<ApiFixtu
             return;
 
         var now = DateTime.UtcNow;
-        var schema = SchemaVersion.Register("01.07", "Редакция 01.07", now, now, "test");
+        var schema = SchemaVersion.Register(DocumentKinds.Default, "01.07", "Редакция 01.07", now, now, "test");
 
         schema.Publish(
             new string('a', 64),

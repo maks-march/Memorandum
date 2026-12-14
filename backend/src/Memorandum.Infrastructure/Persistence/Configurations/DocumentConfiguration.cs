@@ -30,6 +30,14 @@ public sealed class DocumentConfiguration : IEntityTypeConfiguration<Document>
             .HasColumnName("schema_version_id")
             .IsRequired();
 
+        builder.Property(document => document.Kind)
+            .HasColumnName("kind")
+            .HasMaxLength(40)
+            .HasConversion(
+                kind => DocumentKinds.ToCode(kind),
+                code => DocumentKinds.ParseOrThrow(code))
+            .IsRequired();
+
         builder.Property(document => document.Status)
             .HasColumnName("status")
             .HasMaxLength(16)
@@ -162,6 +170,10 @@ public sealed class DocumentConfiguration : IEntityTypeConfiguration<Document>
         // Список документов проекта и организации — самые частые запросы.
         builder.HasIndex(document => new { document.ProjectId, document.Status })
             .HasDatabaseName("ix_documents_project_id_status");
+
+        // Фильтр списка по виду документа: без него каждая строка тянет версию схемы.
+        builder.HasIndex(document => new { document.Kind, document.Status })
+            .HasDatabaseName("ix_documents_kind_status");
 
         builder.HasIndex(document => new { document.OrganizationId, document.DeletedAt })
             .HasDatabaseName("ix_documents_organization_id_deleted_at");

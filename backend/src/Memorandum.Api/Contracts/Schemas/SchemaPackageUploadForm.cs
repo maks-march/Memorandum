@@ -16,6 +16,10 @@ public sealed class SchemaPackageUploadForm
     [FromForm(Name = "code")]
     public string? Code { get; init; }
 
+    /// <summary>Вид документа: code уникален внутри вида. Пусто — пояснительная записка.</summary>
+    [FromForm(Name = "kind")]
+    public string? Kind { get; init; }
+
     [FromForm(Name = "title")]
     public string? Title { get; init; }
 
@@ -47,6 +51,10 @@ public sealed class SchemaPackageUploadForm
 /// </remarks>
 public sealed class SchemaVersionEditForm
 {
+    /// <summary>Вид документа: уточняет версию, если код есть у нескольких видов.</summary>
+    [FromForm(Name = "kind")]
+    public string? Kind { get; init; }
+
     [FromForm(Name = "registryCode")]
     public string? RegistryCode { get; init; }
 

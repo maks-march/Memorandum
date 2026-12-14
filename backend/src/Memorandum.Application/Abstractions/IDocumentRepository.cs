@@ -32,6 +32,15 @@ public sealed record DocumentListItem(
 
 public sealed record DocumentPage(IReadOnlyList<DocumentListItem> Items, int Total);
 
+/// <summary>Фильтры админского перечня: организации в условии нет — смотрит администратор сервиса.</summary>
+public sealed record DocumentAdminQuery(
+    DocumentStatus? Status = null,
+    DocumentKind? Kind = null,
+    long? ProjectId = null,
+    string? Search = null,
+    int Page = 1,
+    int PageSize = 20);
+
 public interface IDocumentRepository : IRepository<Document>
 {
     Task<DocumentPage> GetPageAsync(
@@ -55,7 +64,22 @@ public interface IDocumentRepository : IRepository<Document>
     /// Сколько документов заполняется по версии схемы. Нужно при загрузке комплекта:
     /// у опубликованной версии уже есть документы, её комплект неизменяем.
     /// </summary>
-    Task<int> CountBySchemaAsync(string schemaCode, CancellationToken cancellationToken = default);
+    /// <summary>Сколько документов заполняется по версии: код версии уникален внутри вида.</summary>
+    Task<int> CountBySchemaAsync(
+        Memorandum.Domain.Documents.DocumentKind kind,
+        string schemaCode,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Документы всех организаций: админский перечень с фильтрами и страницей.</summary>
+    Task<DocumentPage> GetAdminPageAsync(
+        DocumentAdminQuery query,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Сколько документов заполняется по каждой версии схемы: ключ — «вид:код».
+    /// Админскому перечню версий счётчик нужен в одной выборке, а не по запросу на строку.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, int>> CountBySchemasAsync(CancellationToken cancellationToken = default);
 
     /// <summary>Документы проекта в статусе архива — источник фильтра по умолчанию.</summary>
     Task<int> CountAsync(

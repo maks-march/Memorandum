@@ -36,6 +36,12 @@ public sealed class Document : AuditableEntity
     public string Title { get; private set; } = null!;
 
     /// <summary>
+    /// Вид документа: определён версией схемы и дальше не меняется. Нужен спискам
+    /// и фильтрам, чтобы не джойнить версию на каждую строку.
+    /// </summary>
+    public DocumentKind Kind { get; private set; } = DocumentKinds.Default;
+
+    /// <summary>
     /// Версия схемы фиксируется при создании: смена схемы — это другой документ,
     /// иначе уже проверенный XML перестанет соответствовать содержимому.
     /// </summary>
@@ -131,6 +137,8 @@ public sealed class Document : AuditableEntity
             ProjectId = project.Id,
             SchemaVersion = schemaVersion,
             SchemaVersionId = schemaVersion.Id,
+            // Вид документа — от версии схемы: документ живёт по своему комплекту.
+            Kind = schemaVersion.Kind,
             Title = Guard.Required(title, "Заголовок документа", TitleMaxLength),
             Status = DocumentStatus.Draft,
             DataJson = "{}",
@@ -188,11 +196,22 @@ public sealed class Document : AuditableEntity
     }
 
     /// <summary>Автосохранение одного раздела редактора.</summary>
-    public void FillSection(DocumentSectionCode section, string? dataJson, DateTime utcNow, string? updatedBy = null)
+    /// <summary>
+    /// Содержимое раздела по строковому коду: у комплекта второго вида документа
+    /// разделы свои, и перечисления для них нет.
+    /// </summary>
+    public string? SectionData(string code) =>
+        DocumentData.Section(DataJson, code);
+
+    public void FillSection(DocumentSectionCode section, string? dataJson, DateTime utcNow, string? updatedBy = null) =>
+        FillSection(DocumentSections.ToCode(section), dataJson, utcNow, updatedBy);
+
+    /// <summary>Запись раздела по коду из манифеста версии.</summary>
+    public void FillSection(string sectionCode, string? dataJson, DateTime utcNow, string? updatedBy = null)
     {
         EnsureContentEditable("Нельзя изменить архивный документ.");
 
-        DataJson = DocumentData.WithSection(DataJson, section, dataJson);
+        DataJson = DocumentData.WithSection(DataJson, sectionCode, dataJson);
         Reopen();
         Touch(utcNow, updatedBy);
     }

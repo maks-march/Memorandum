@@ -85,12 +85,14 @@ public sealed class DocumentCheckIssue
         DocumentSectionCode? section = null,
         string? field = null,
         DocumentContour contour = DocumentContour.Fields,
-        string? xmlPath = null)
+        string? xmlPath = null,
+        string? sectionCode = null)
     {
         Severity = severity;
         Code = Common.Guard.Required(code, "Код замечания", 50);
         Message = Common.Guard.Required(message, "Текст замечания", 500);
         Section = section;
+        SectionCode = Common.Guard.Optional(sectionCode, "Код раздела", 50);
         Field = Common.Guard.Optional(field, "Поле", 100);
         Contour = contour;
         XmlPath = Common.Guard.Optional(xmlPath, "Путь в XML", 500);
@@ -104,6 +106,12 @@ public sealed class DocumentCheckIssue
     public string Message { get; private set; } = null!;
 
     public DocumentSectionCode? Section { get; private set; }
+
+    /// <summary>
+    /// Код раздела из манифеста версии: у комплектов второго вида документа разделы
+    /// свои, и перечислением они не описываются.
+    /// </summary>
+    public string? SectionCode { get; private set; }
 
     /// <summary>Путь к полю внутри раздела, например <c>items[0].power</c>.</summary>
     public string? Field { get; private set; }

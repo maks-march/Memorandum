@@ -68,7 +68,7 @@ internal static class ResultMapping
             or ErrorCodes.ProjectHasDocuments or ErrorCodes.DocumentArchived
             or ErrorCodes.DocumentNotEditable or ErrorCodes.DocumentTitleDuplicate
             or ErrorCodes.DocumentNotVerified or ErrorCodes.SchemaInUse
-            or ErrorCodes.SchemaImmutable
+            or ErrorCodes.SchemaImmutable or ErrorCodes.SchemaAmbiguous
             or ErrorCodes.ParticipantDuplicateGip or ErrorCodes.StaleVersion
             or ErrorCodes.AttachmentLimit
             => StatusCodes.Status409Conflict,

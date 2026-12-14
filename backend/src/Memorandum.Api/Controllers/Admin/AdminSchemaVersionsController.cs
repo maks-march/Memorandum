@@ -73,7 +73,8 @@ public sealed class AdminSchemaVersionsController(
             form.IsDefault,
             form.RegistryCode,
             form.EffectiveTo,
-            form.IsPublic);
+            form.IsPublic,
+            form.Kind);
 
         var result = await packageService.UploadAsync(request, package.Value, cancellationToken);
 
@@ -108,6 +109,7 @@ public sealed class AdminSchemaVersionsController(
         var result = await versionService.UpdateAsync(
             code,
             new UpdateSchemaVersionRequest(form.RegistryCode, form.EffectiveTo, form.IsPublic),
+            form.Kind,
             cancellationToken);
 
         return result.IsSuccess
@@ -133,9 +135,12 @@ public sealed class AdminSchemaVersionsController(
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status422UnprocessableEntity)]
-    public async Task<IActionResult> Compile(string code, CancellationToken cancellationToken)
+    public async Task<IActionResult> Compile(
+        string code,
+        [FromQuery] string? kind,
+        CancellationToken cancellationToken)
     {
-        var result = await adminService.CompileAsync(code, cancellationToken);
+        var result = await adminService.CompileAsync(code, kind, cancellationToken);
 
         return result.IsSuccess
             ? Ok(SchemaCompileHttpResponse.From(result.Value))
@@ -158,9 +163,12 @@ public sealed class AdminSchemaVersionsController(
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status422UnprocessableEntity)]
-    public async Task<IActionResult> Catalog(string code, CancellationToken cancellationToken)
+    public async Task<IActionResult> Catalog(
+        string code,
+        [FromQuery] string? kind,
+        CancellationToken cancellationToken)
     {
-        var result = await adminService.GetCatalogAsync(code, cancellationToken);
+        var result = await adminService.GetCatalogAsync(code, kind, cancellationToken);
 
         return result.IsSuccess
             ? Ok(SchemaCatalogHttpResponse.From(result.Value))
@@ -181,9 +189,13 @@ public sealed class AdminSchemaVersionsController(
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> File(string code, string path, CancellationToken cancellationToken)
+    public async Task<IActionResult> File(
+        string code,
+        string path,
+        [FromQuery] string? kind,
+        CancellationToken cancellationToken)
     {
-        var result = await adminService.GetFileAsync(code, path, cancellationToken);
+        var result = await adminService.GetFileAsync(code, path, kind, cancellationToken);
 
         if (result.IsFailure)
             return result.Error.ToProblem(this);
@@ -204,15 +216,18 @@ public sealed class AdminSchemaVersionsController(
     /// <response code="401">Нет cookie или сессия отозвана.</response>
     /// <response code="403">Пользователь не администратор сервиса.</response>
     /// <response code="404">Одной из версий нет.</response>
+    /// <response code="409">Код есть у нескольких видов; сравнение разных видов не делается.</response>
     [HttpGet("{code}/manifest/diff")]
     [ProducesResponseType<IReadOnlyList<SchemaManifestDiffHttpResponse>>(StatusCodes.Status200OK)]
     [ProducesResponseType<HttpValidationProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> ManifestDiff(
         string code,
         [FromQuery] string? from,
+        [FromQuery] string? kind,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(from))
@@ -221,7 +236,7 @@ public sealed class AdminSchemaVersionsController(
                 detail: "Укажите версию для сравнения: параметр «from».",
                 statusCode: StatusCodes.Status400BadRequest);
 
-        var result = await adminService.GetManifestDiffAsync(code, from, cancellationToken);
+        var result = await adminService.GetManifestDiffAsync(code, from, kind, cancellationToken);
 
         return result.IsSuccess
             ? Ok(result.Value.Select(SchemaManifestDiffHttpResponse.Of).ToArray())

@@ -14,11 +14,11 @@ namespace Memorandum.Application.Documents;
 
 /// <summary>Что проверять: контуры, раздел и обход кэша.</summary>
 /// <param name="Contours">Контуры в порядке проверки; пусто — все три.</param>
-/// <param name="Section">Раздел для проверки одного раздела.</param>
+/// <param name="Section">Код раздела для проверки одного раздела — из манифеста версии.</param>
 /// <param name="Force">Проверить заново, не используя кэш по версии содержимого.</param>
 public sealed record DocumentValidationRequest(
     IReadOnlyCollection<DocumentContour>? Contours = null,
-    DocumentSectionCode? Section = null,
+    string? Section = null,
     bool Force = false)
 {
     /// <summary>Контуры запроса: по умолчанию все, в порядке контракта.</summary>
@@ -89,10 +89,18 @@ public sealed class DocumentValidationService(
 
         // Один раздел: смотрим только его поля и только его замечания правил.
         // Полный документ проверяется всеми контурами и целиком.
-        var partial = request.Section is { } section;
+        var sectionCode = request.Section;
+
+        if (sectionCode is { Length: > 0 }
+            && !SchemaSections.Codes(schema).Contains(sectionCode, StringComparer.OrdinalIgnoreCase))
+            return Result<DocumentCheckDto>.Failure(Error.Business(
+                ErrorCodes.SectionNotFound,
+                $"Раздел «{sectionCode}» не объявлен в версии схемы {schema?.Code ?? "—"}."));
+
+        var partial = sectionCode is { Length: > 0 };
 
         if (request.Includes(DocumentContour.Fields))
-            issues.AddRange(DocumentCheckRules.Inspect(document.DataJson, schema, request.Section));
+            issues.AddRange(DocumentCheckRules.Inspect(document.DataJson, schema, sectionCode));
 
         // Правила читают весь документ: условие правила может жить в другом разделе,
         // а замечания при проверке раздела остаются только по самому разделу.
@@ -102,8 +110,9 @@ public sealed class DocumentValidationService(
 
             var rules = DocumentRuleSet.Inspect(context, schema, dictionaryValues);
 
-            if (request.Section is { } rulesSection)
-                rules = rules.Where(issue => issue.Section == rulesSection);
+            if (sectionCode is { Length: > 0 } rulesSection)
+                rules = rules.Where(issue =>
+                    string.Equals(issue.SectionCode, rulesSection, StringComparison.OrdinalIgnoreCase));
 
             issues.AddRange(rules);
         }
@@ -202,20 +211,20 @@ internal static class DocumentCheckRules
     public static IReadOnlyCollection<DocumentCheckIssue> Inspect(
         string? dataJson,
         SchemaVersion? schema,
-        DocumentSectionCode? only = null)
+        string? only = null)
     {
         var sections = DocumentFields.Sections(dataJson);
         var issues = new List<DocumentCheckIssue>();
         var catalogFields = 0;
 
-        foreach (var section in Enum.GetValues<DocumentSectionCode>())
+        // Разделы берутся из манифеста версии: у второго вида документа они свои.
+        foreach (var code in SchemaSections.Codes(schema))
         {
             // Проверка одного раздела: остальные не считаются, иначе счётчики врут.
-            if (only is not null && section != only)
+            if (only is { Length: > 0 } && !string.Equals(code, only, StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            var code = DocumentSections.ToCode(section);
-            var fields = SchemaFields.Of(schema, section);
+            var fields = SchemaFields.Of(schema, code);
             catalogFields += fields.Count;
 
             sections.TryGetValue(code, out var data);
@@ -224,17 +233,16 @@ internal static class DocumentCheckRules
             // проверка у документа без единой проверенной строки выглядит как гарантия.
             if (fields.Count == 0)
             {
-                issues.Add(new DocumentCheckIssue(
-                    DocumentIssueSeverity.Warning,
+                issues.Add(SectionIssue(
                     DocumentIssueCodes.PartialCheck,
                     $"Каталог полей раздела «{code}» не загружен: раздел проверен только на заполненность.",
-                    section));
+                    code));
 
                 continue;
             }
 
             foreach (var field in fields)
-                issues.AddRange(Check(data, section, field));
+                issues.AddRange(Check(data, code, field));
         }
 
         if (catalogFields == 0 && only is null)
@@ -247,12 +255,26 @@ internal static class DocumentCheckRules
     }
 
     /// <summary>Замечания по одному полю: пустое обязательное, формат, тип, диапазон, длина.</summary>
+    /// <summary>Замечание по разделу целиком: о поле речи нет, адрес — код раздела.</summary>
+    private static DocumentCheckIssue SectionIssue(string issueCode, string message, string sectionCode) =>
+        DocumentSections.ParseCode(sectionCode) is { } section
+            ? new DocumentCheckIssue(
+                DocumentIssueSeverity.Warning,
+                issueCode,
+                message,
+                section,
+                sectionCode: sectionCode)
+            : new DocumentCheckIssue(
+                DocumentIssueSeverity.Warning,
+                issueCode,
+                message,
+                sectionCode: sectionCode);
+
     private static IEnumerable<DocumentCheckIssue> Check(
         System.Text.Json.JsonElement? data,
-        DocumentSectionCode section,
+        string code,
         SchemaField field)
     {
-        var code = DocumentSections.ToCode(section);
         var filled = DocumentFields.TryGetText(data, code, field.FieldId, out var text);
 
         if (!filled)
@@ -261,7 +283,7 @@ internal static class DocumentCheckRules
                 yield return Issue(
                     DocumentIssueCodes.RequiredMissing,
                     $"Заполните поле «{field.Label}».",
-                    section,
+                    code,
                     field);
 
             yield break;
@@ -274,7 +296,7 @@ internal static class DocumentCheckRules
             yield return Issue(
                 DocumentIssueCodes.FormatInvalid,
                 $"Поле «{field.Label}» не соответствует формату «{format}».",
-                section,
+                code,
                 field);
 
             yield break;
@@ -285,7 +307,7 @@ internal static class DocumentCheckRules
             yield return Issue(
                 DocumentIssueCodes.KindInvalid,
                 $"Поле «{field.Label}» должно быть {ValueKinds.Expected(field.Kind)}.",
-                section,
+                code,
                 field);
 
             yield break;
@@ -300,7 +322,7 @@ internal static class DocumentCheckRules
                 DocumentIssueCodes.ValueOutOfRange,
                 $"Поле «{field.Label}» должно быть в диапазоне "
                 + $"{field.Min?.ToString(CultureInfo.InvariantCulture) ?? "—"}…{field.Max?.ToString(CultureInfo.InvariantCulture) ?? "—"}.",
-                section,
+                code,
                 field);
         }
 
@@ -309,7 +331,7 @@ internal static class DocumentCheckRules
             yield return Issue(
                 DocumentIssueCodes.MaxLength,
                 $"Поле «{field.Label}» длиннее {limit} символов.",
-                section,
+                code,
                 field);
         }
     }
@@ -345,16 +367,17 @@ internal static class DocumentCheckRules
     private static DocumentCheckIssue Issue(
         string code,
         string message,
-        DocumentSectionCode section,
+        string sectionCode,
         SchemaField field) =>
         new(
             DocumentIssueSeverity.Error,
             code,
             message,
-            section,
+            DocumentSections.ParseCode(sectionCode),
             field.FieldId,
             DocumentContour.Fields,
-            field.XmlPath);
+            field.XmlPath,
+            sectionCode);
 
     /// <summary>Результат проверки в виде контракта: замечания, счётчики и контуры.</summary>
     public static DocumentCheckDto ToDto(DocumentCheck check, string? schemaCode, int dataVersion) =>
@@ -376,7 +399,9 @@ internal static class DocumentCheckRules
             .OrderBy(issue => issue.ContourOrder)
             .Select(issue => new DocumentCheckIssueDto(
                 issue.Field ?? string.Empty,
-                issue.Section is { } section ? DocumentSections.ToCode(section) : string.Empty,
+                // Код раздела из манифеста; у разделов ПЗ он совпадает с перечислением.
+                issue.SectionCode
+                    ?? (issue.Section is { } section ? DocumentSections.ToCode(section) : string.Empty),
                 issue.Code,
                 issue.Severity.ToString(),
                 issue.Message,

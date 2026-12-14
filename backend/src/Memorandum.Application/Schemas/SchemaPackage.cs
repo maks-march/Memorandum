@@ -38,7 +38,8 @@ public sealed record SchemaPackageArchive(
     string? ManifestSchemaCode = null,
     string? ManifestSha256 = null,
     IReadOnlyList<string>? Warnings = null,
-    IReadOnlyList<SchemaDictionaryValue>? Dictionaries = null)
+    IReadOnlyList<SchemaDictionaryValue>? Dictionaries = null,
+    IReadOnlyList<SchemaSection>? Sections = null)
 {
     public bool IsValid => CompileError is null;
 
@@ -134,7 +135,8 @@ public static class SchemaPackage
             manifest.SchemaCode,
             manifest.Sha256,
             manifest.Warnings,
-            dictionaries);
+            dictionaries,
+            manifest.Sections);
     }
 
     /// <summary>Хеш комплекта: от упорядоченного списка «путь + содержимое».</summary>
@@ -193,7 +195,8 @@ public static class SchemaPackage
             parsed.SchemaCode,
             parsed.Sha256,
             parsed.Warnings,
-            compileError is null ? SchemaDictionaries.Extract(entries, parsed.Fields) : []);
+            compileError is null ? SchemaDictionaries.Extract(entries, parsed.Fields) : [],
+            parsed.Sections);
     }
 
     private static List<SchemaPackageEntry> ReadEntries(ZipArchive zip, out string? manifest)
@@ -302,10 +305,16 @@ public static class SchemaPackage
                     $"{ErrorCodes.ManifestInvalid}: поле «{item.FieldId}» — неизвестный kind «{item.Kind}». "
                     + $"Допустимо: {string.Join(", ", Enum.GetNames<FieldKind>())}.");
 
-            if (!DocumentSections.All.Contains(item.Section ?? string.Empty, StringComparer.OrdinalIgnoreCase))
+            // Разделы объявлены манифестом — сверяем с ними; у старых комплектов ПЗ
+            // разделов нет, и допустимы десять разделов домена.
+            var knownSections = document.Sections is { Count: > 0 }
+                ? document.Sections.Select(section => section.Code ?? string.Empty).ToArray()
+                : DocumentSections.All.ToArray();
+
+            if (!knownSections.Contains(item.Section ?? string.Empty, StringComparer.OrdinalIgnoreCase))
                 throw new SchemaPackageException(
                     $"{ErrorCodes.ManifestInvalid}: поле «{item.FieldId}» — неизвестный section «{item.Section}». "
-                    + $"Допустимо: {string.Join(", ", DocumentSections.All)}.");
+                    + $"Допустимо: {string.Join(", ", knownSections)}.");
 
             var format = item.Format;
 
@@ -349,7 +358,56 @@ public static class SchemaPackage
             throw new SchemaPackageException(
                 $"{ErrorCodes.ManifestInvalid}: повторяющиеся fieldId — {string.Join(", ", duplicates)}.");
 
-        return new SchemaManifest(fields, document.SchemaCode, Hash(manifestJson), warnings);
+        // Разделы формы: комплект второго вида приходит со своими, у ПЗ их нет —
+        // тогда форма собирается из десяти разделов домена.
+        var sections = new List<Domain.Schemas.SchemaSection>();
+
+        foreach (var (section, index) in (document.Sections ?? []).Select((item, index) => (item, index)))
+        {
+            var code = section.Code?.Trim();
+
+            if (string.IsNullOrWhiteSpace(code))
+            {
+                warnings.Add($"Раздел №{index + 1} без кода — не сохранён.");
+                continue;
+            }
+
+            if (sections.Any(item => string.Equals(item.Code, code, StringComparison.OrdinalIgnoreCase)))
+            {
+                warnings.Add($"Раздел «{code}» объявлен дважды — второй пропущен.");
+                continue;
+            }
+
+            try
+            {
+                sections.Add(Domain.Schemas.SchemaSection.Define(
+                    code,
+                    section.Title,
+                    section.Order == 0 ? index + 1 : section.Order));
+            }
+            catch (Domain.Common.DomainException exception)
+            {
+                warnings.Add($"Раздел «{code}» не сохранён: {exception.Message}");
+            }
+        }
+
+        // Поле обязано принадлежать объявленному разделу: иначе форма его не покажет.
+        if (sections.Count > 0)
+        {
+            var unknown = fields
+                .Where(field => !sections.Any(section =>
+                    string.Equals(section.Code, field.Section, StringComparison.OrdinalIgnoreCase)))
+                .Select(field => field.Section)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            if (unknown.Length > 0)
+                throw new SchemaPackageException(
+                    $"{ErrorCodes.ManifestInvalid}: разделы {string.Join(", ", unknown)} не объявлены в sections. "
+                    + $"Допустимо: {string.Join(", ", sections.Select(item => item.Code))}.");
+        }
+
+        return new SchemaManifest(fields, document.SchemaCode, Hash(manifestJson), warnings, sections);
     }
 
     /// <summary>
@@ -591,7 +649,8 @@ internal sealed record SchemaManifest(
     IReadOnlyList<SchemaField> Fields,
     string? SchemaCode,
     string Sha256,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    IReadOnlyList<Domain.Schemas.SchemaSection> Sections);
 
 /// <summary>
 /// Файл <c>manifest.json</c> целиком: версия схемы и каталог полей.
@@ -600,11 +659,19 @@ internal sealed record SchemaManifest(
 /// <param name="Version">Версия формата манифеста.</param>
 /// <param name="GeneratedAt">Когда манифест собран.</param>
 /// <param name="Fields">Поля каталога.</param>
+/// <param name="Sections">Разделы формы в порядке вывода; пусто — десять разделов ПЗ.</param>
 public sealed record SchemaManifestDocument(
     string? SchemaCode = null,
     int Version = 1,
     DateTime? GeneratedAt = null,
-    IReadOnlyList<SchemaManifestItem>? Fields = null);
+    IReadOnlyList<SchemaManifestItem>? Fields = null,
+    IReadOnlyList<SchemaManifestSection>? Sections = null);
+
+/// <summary>Раздел формы из манифеста: код, подпись и порядок.</summary>
+/// <param name="Code">Код раздела: ключ содержимого документа.</param>
+/// <param name="Title">Подпись раздела в форме и предпросмотре.</param>
+/// <param name="Order">Порядок вывода; 0 — по порядку в файле.</param>
+public sealed record SchemaManifestSection(string? Code, string? Title, int Order = 0);
 
 /// <summary>Строка <c>manifest.json</c>: поле каталога в объявлении схемы.</summary>
 /// <param name="FieldId">Идентификатор поля: «раздел.поле».</param>

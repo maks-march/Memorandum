@@ -53,7 +53,7 @@ public sealed class DocumentAttachmentService(
         if (DocumentSections.ParseCode(upload.Section) is not { } section)
             return Result<DocumentAttachmentDto>.Failure(
                 Error.Business(
-                    ErrorCodes.SectionUnknown,
+                    ErrorCodes.SectionNotFound,
                     $"Неизвестный раздел «{upload.Section}»: допустимые — {string.Join(", ", DocumentSections.All)}."));
 
         // Поле адресуется полным идентификатором каталога: по нему правило находит вложение.
@@ -126,7 +126,7 @@ public sealed class DocumentAttachmentService(
         if (!string.IsNullOrWhiteSpace(section) && DocumentSections.ParseCode(section) is null)
             return Result<IReadOnlyList<DocumentAttachmentDto>>.Failure(
                 Error.Business(
-                    ErrorCodes.SectionUnknown,
+                    ErrorCodes.SectionNotFound,
                     $"Неизвестный раздел «{section}»: допустимые — {string.Join(", ", DocumentSections.All)}."));
 
         // Фильтры необязательны: без них отдаются все вложения документа.

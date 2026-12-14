@@ -103,12 +103,26 @@ public sealed class DocumentService(
         if (await documents.HasTitleAsync(project.Id, request.Title!.Trim(), cancellationToken))
             return Result<DocumentListItemDto>.Failure(TitleDuplicate());
 
-        var schema = await schemas.GetByCodeAsync(request.SchemaCode!.Trim(), cancellationToken);
+        // Вид берётся из запроса, иначе — по умолчанию (ПЗ): старый клиент его не передаёт.
+        DocumentKind kind;
+
+        try
+        {
+            kind = string.IsNullOrWhiteSpace(request.Kind)
+                ? DocumentKinds.Default
+                : DocumentKinds.ParseOrThrow(request.Kind);
+        }
+        catch (DomainException exception)
+        {
+            return Result<DocumentListItemDto>.Failure(Error.FromDomainException(exception));
+        }
+
+        var schema = await schemas.GetByCodeAsync(kind, request.SchemaCode!.Trim(), cancellationToken);
 
         if (schema is null)
             return Result<DocumentListItemDto>.Failure(Error.Business(
                 ErrorCodes.SchemaNotFound,
-                $"Версия схемы {request.SchemaCode} не найдена."));
+                $"Версия схемы {request.SchemaCode} для вида {DocumentKinds.ToCode(kind)} не найдена."));
 
         var organization = await organizations.GetByIdAsync(membership.OrganizationId, cancellationToken);
 
@@ -242,7 +256,9 @@ public sealed class DocumentService(
             item.AuthorName,
             DocumentStatusCodes.ToCode(item.Document.Status),
             item.Document.SchemaVersion?.Code ?? string.Empty,
-            item.Document.UpdatedAt);
+            item.Document.UpdatedAt,
+            DocumentKinds.ToCode(item.Document.Kind),
+            DocumentKinds.ToTitle(item.Document.Kind));
 
     /// <summary>Разбор статуса: наружу и внутрь — один и тот же код (<c>has_errors</c>).</summary>
     /// <remarks>

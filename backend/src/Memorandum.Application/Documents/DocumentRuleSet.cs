@@ -238,13 +238,20 @@ internal static partial class DocumentRuleSet
         string message,
         SchemaField? definition = null,
         string? section = null,
-        string? fieldId = null) =>
+        string? fieldId = null)
+    {
+        // Раздел замечания — код из манифеста: у разделов ПЗ он совпадает с перечислением.
+        var sectionCode = section ?? definition?.Section;
+
+        return
         new(
             DocumentIssueSeverity.Error,
             code,
             message,
-            section: DocumentSections.ParseCode(section ?? definition?.Section),
+            section: DocumentSections.ParseCode(sectionCode),
             field: fieldId ?? definition?.FieldId,
             DocumentContour.Rules,
-            definition?.XmlPath);
+            definition?.XmlPath,
+            sectionCode);
+    }
 }

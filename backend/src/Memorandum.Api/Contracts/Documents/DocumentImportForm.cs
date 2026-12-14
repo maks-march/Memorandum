@@ -12,6 +12,10 @@ public sealed class DocumentImportForm
     /// <summary>Заголовок нового документа; без него берётся имя файла.</summary>
     [FromForm(Name = "title")]
     public string? Title { get; init; }
+
+    /// <summary>Вид документа, если по файлу его определить нельзя (совпали пространства имён).</summary>
+    [FromForm(Name = "kind")]
+    public string? Kind { get; init; }
 }
 
 /// <summary>Итог импорта XML.</summary>

@@ -16,10 +16,12 @@ public sealed class SchemaVersion : AuditableEntity
     public const int NamespaceMaxLength = 300;
     public const int EntryPointMaxLength = 200;
     public const int CompileMessageMaxLength = 1000;
+    public const int KindMaxLength = 40;
 
     private readonly List<SchemaPackageFile> _packageFiles = [];
     private readonly List<SchemaFile> _files = [];
     private readonly List<SchemaField> _fields = [];
+    private readonly List<SchemaSection> _sections = [];
 
     private SchemaVersion()
     {
@@ -27,6 +29,12 @@ public sealed class SchemaVersion : AuditableEntity
 
     /// <summary>Код версии, он же идентификатор в API: «01.07».</summary>
     public string Code { get; private set; } = null!;
+
+    /// <summary>
+    /// Вид документа, под который собран комплект: код версии уникален внутри вида,
+    /// поэтому «01.07» бывает и у пояснительной записки, и у заключения.
+    /// </summary>
+    public Documents.DocumentKind Kind { get; private set; } = Documents.DocumentKinds.Default;
 
     public string Title { get; private set; } = null!;
 
@@ -74,7 +82,14 @@ public sealed class SchemaVersion : AuditableEntity
 
     public IReadOnlyCollection<SchemaField> Fields => _fields;
 
+    /// <summary>
+    /// Разделы формы из манифеста; пусто — у комплекта разделы пояснительной записки,
+    /// и подписи берутся из домена.
+    /// </summary>
+    public IReadOnlyCollection<SchemaSection> Sections => _sections;
+
     public static SchemaVersion Register(
+        Documents.DocumentKind kind,
         string? code,
         string? title,
         DateTime effectiveFrom,
@@ -83,6 +98,7 @@ public sealed class SchemaVersion : AuditableEntity
     {
         var version = new SchemaVersion
         {
+            Kind = kind,
             Code = Guard.Required(code, "Код версии", CodeMaxLength),
             Title = Guard.Required(title, "Название версии", TitleMaxLength),
             EffectiveFrom = effectiveFrom,
@@ -191,7 +207,8 @@ public sealed class SchemaVersion : AuditableEntity
         IReadOnlyCollection<SchemaField>? fields,
         DateTime utcNow,
         string? updatedBy = null,
-        string? manifestSha256 = null)
+        string? manifestSha256 = null,
+        IReadOnlyCollection<SchemaSection>? sections = null)
     {
         ArgumentNullException.ThrowIfNull(fields);
 
@@ -210,6 +227,13 @@ public sealed class SchemaVersion : AuditableEntity
 
         _fields.Clear();
         _fields.AddRange(fields);
+
+        // Разделы — из того же манифеста: пустой список означает, что комплект
+        // их не объявляет, и тогда действуют разделы пояснительной записки.
+        _sections.Clear();
+
+        if (sections is { Count: > 0 })
+            _sections.AddRange(sections);
 
         // Манифест описан каталогом полей: номер правки меняется вместе с ним.
         ManifestVersion++;

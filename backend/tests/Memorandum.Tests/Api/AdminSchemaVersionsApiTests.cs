@@ -1,3 +1,4 @@
+using Memorandum.Domain.Documents;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
@@ -272,7 +273,7 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
             return;
 
         context.SchemaVersions.Add(
-            SchemaVersion.Register(code, title, DateTime.UtcNow, DateTime.UtcNow, "test"));
+            SchemaVersion.Register(DocumentKinds.Default, code, title, DateTime.UtcNow, DateTime.UtcNow, "test"));
 
         await context.SaveChangesAsync();
     }

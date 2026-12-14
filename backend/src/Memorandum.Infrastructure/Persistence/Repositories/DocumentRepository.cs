@@ -82,6 +82,86 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
         return new DocumentPage(items, total);
     }
 
+    public async Task<DocumentPage> GetAdminPageAsync(
+        DocumentAdminQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        var documents = Set
+            .AsNoTracking()
+            .Include(document => document.SchemaVersion)
+            .Where(document => document.DeletedAt == null);
+
+        if (query.ProjectId is { } projectId)
+            documents = documents.Where(document => document.ProjectId == projectId);
+
+        if (query.Status is { } status)
+            documents = documents.Where(document => document.Status == status);
+
+        if (query.Kind is { } kind)
+            documents = documents.Where(document => document.Kind == kind);
+
+        if (query.Search is { Length: > 0 } search)
+        {
+            var pattern = $"%{Escape(search.Trim())}%";
+            documents = documents.Where(document => EF.Functions.ILike(document.Title, pattern));
+        }
+
+        var total = await documents.CountAsync(cancellationToken);
+
+        // Организация нужна в строке: перечень не ограничен одной организацией.
+        var rows = await documents
+            .Join(Db.Projects.AsNoTracking(),
+                document => document.ProjectId,
+                project => project.Id,
+                (document, project) => new { document, project })
+            .Join(Db.Organizations.AsNoTracking(),
+                pair => pair.document.OrganizationId,
+                organization => organization.Id,
+                (pair, organization) => new { pair.document, pair.project, organization })
+            .Select(row => new
+            {
+                row.document,
+                row.project.Name,
+                OrganizationName = row.organization.Name,
+                AuthorName = Db.Users
+                    .Where(user => user.FullName == row.document.UpdatedBy)
+                    .Select(user => user.FullName)
+                    .FirstOrDefault(),
+            })
+            .OrderByDescending(row => row.document.UpdatedAt)
+            .ThenByDescending(row => row.document.Id)
+            .Skip((query.Page - 1) * query.PageSize)
+            .Take(query.PageSize)
+            .ToListAsync(cancellationToken);
+
+        var items = rows
+            .Select(row => new DocumentListItem(
+                row.document,
+                row.Name,
+                row.OrganizationName,
+                row.AuthorName))
+            .ToArray();
+
+        return new DocumentPage(items, total);
+    }
+
+    public async Task<IReadOnlyDictionary<string, int>> CountBySchemasAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var rows = await Db.Documents
+            .AsNoTracking()
+            .Where(document => document.DeletedAt == null)
+            .GroupBy(document => new { document.Kind, document.SchemaVersion!.Code })
+            .Select(group => new { group.Key.Kind, group.Key.Code, Count = group.Count() })
+            .ToListAsync(cancellationToken);
+
+        // Ключ тот же, что у сида: вид и код версии вместе адресуют версию.
+        return rows.ToDictionary(
+            row => $"{row.Kind}:{row.Code}",
+            row => row.Count,
+            StringComparer.OrdinalIgnoreCase);
+    }
+
     public Task<Document?> GetForUpdateAsync(long id, CancellationToken cancellationToken = default) =>
         Set.Include(document => document.SchemaVersion)
             .Include(document => document.Project)
@@ -94,6 +174,9 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
                 .ThenInclude(version => version.PackageFiles)
             .Include(document => document.SchemaVersion!)
                 .ThenInclude(version => version.Fields)
+            // Разделы манифеста: по ним строятся форма, прогресс и предпросмотр.
+            .Include(document => document.SchemaVersion!)
+                .ThenInclude(version => version.Sections)
             .Include(document => document.Project)
             .Include(document => document.Organization)
             .Include(document => document.Participants)
@@ -116,10 +199,15 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
                         && document.Title == title,
             cancellationToken);
 
-    public Task<int> CountBySchemaAsync(string schemaCode, CancellationToken cancellationToken = default) =>
+    public Task<int> CountBySchemaAsync(
+        DocumentKind kind,
+        string schemaCode,
+        CancellationToken cancellationToken = default) =>
         Set.AsNoTracking()
             .CountAsync(
-                document => document.SchemaVersion!.Code == schemaCode && document.DeletedAt == null,
+                document => document.Kind == kind
+                            && document.SchemaVersion!.Code == schemaCode
+                            && document.DeletedAt == null,
                 cancellationToken);
 
     public Task<int> CountAsync(

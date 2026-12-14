@@ -38,8 +38,9 @@ public static class ErrorCodes
     public const string DocumentNotVerified = "DOCUMENT_NOT_VERIFIED";
     public const string DocumentSchemaImmutable = "DOCUMENT_SCHEMA_IMMUTABLE";
     public const string DocumentTitleDuplicate = "DOCUMENT_TITLE_DUPLICATE";
+    /// <summary>Раздел не объявлен в манифесте версии: писать в него некуда.</summary>
+    public const string SectionNotFound = "SECTION_NOT_FOUND";
     public const string SectionDuplicate = "SECTION_DUPLICATE";
-    public const string SectionUnknown = "SECTION_UNKNOWN";
     public const string SectionRequired = "SECTION_REQUIRED";
     public const string SchemaMismatch = "SCHEMA_MISMATCH";
     public const string SchemaVersionInactive = "SCHEMA_VERSION_INACTIVE";
@@ -70,6 +71,9 @@ public static class ErrorCodes
     public const string SchemaInactive = "SCHEMA_INACTIVE";
     public const string SchemaCompileFailed = "SCHEMA_COMPILE_FAILED";
     public const string SchemaInUse = "SCHEMA_IN_USE";
+
+    /// <summary>Код версии есть у нескольких видов документа: запрос без вида неоднозначен.</summary>
+    public const string SchemaAmbiguous = "SCHEMA_AMBIGUOUS";
 
     // импорт
     public const string ImportUnknownVersion = "IMPORT_UNKNOWN_VERSION";

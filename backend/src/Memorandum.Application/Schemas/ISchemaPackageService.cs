@@ -16,7 +16,9 @@ public sealed record UploadSchemaVersionRequest(
     bool IsDefault,
     string? RegistryCode = null,
     DateTime? EffectiveTo = null,
-    bool? IsPublic = null);
+    bool? IsPublic = null,
+    /// <summary>Вид документа; пусто — пояснительная записка.</summary>
+    string? Kind = null);
 
 /// <summary>Итог загрузки комплекта: состояние версии и результат компиляции.</summary>
 /// <param name="Version">Версия схемы с метаданными и каталогом полей.</param>

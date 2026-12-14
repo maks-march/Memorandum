@@ -3,6 +3,7 @@ using Memorandum.Application.Abstractions;
 using Memorandum.Application.Common;
 using Memorandum.Application.Schemas.Validators;
 using Memorandum.Domain.Common;
+using Memorandum.Domain.Documents;
 using Memorandum.Domain.Interfaces;
 using Memorandum.Domain.Schemas;
 using Memorandum.Domain.Users;
@@ -43,7 +44,23 @@ public sealed class SchemaPackageService(
 
         var code = request.Code!.Trim();
         var now = timeProvider.GetUtcNow().UtcDateTime;
-        var existing = await schemas.GetWithPackageAsync(code, cancellationToken);
+
+        // Вид обязателен для поиска: код «01.07» живёт отдельно у каждого вида.
+        DocumentKind kind;
+
+        try
+        {
+            // Без вида — пояснительная записка: старый клиент поле не передаёт.
+            kind = string.IsNullOrWhiteSpace(request.Kind)
+                ? DocumentKinds.Default
+                : DocumentKinds.ParseOrThrow(request.Kind);
+        }
+        catch (DomainException exception)
+        {
+            return Result<SchemaPackageDto>.Failure(Error.FromDomainException(exception));
+        }
+
+        var existing = await schemas.GetWithPackageAsync(kind, code, cancellationToken);
 
         var archive = SchemaPackage.Read(package.Content);
 
@@ -60,7 +77,7 @@ public sealed class SchemaPackageService(
         // документы: иначе уже выгруженный XML перестал бы соответствовать каталогу полей.
         if (existing is not null)
         {
-            var used = await documents.CountBySchemaAsync(code, cancellationToken);
+            var used = await documents.CountBySchemaAsync(kind, code, cancellationToken);
 
             if (existing.PublishedAt is not null || existing.CompiledAt is not null)
                 return Result<SchemaPackageDto>.Failure(
@@ -88,6 +105,7 @@ public sealed class SchemaPackageService(
         try
         {
             version = existing ?? SchemaVersion.Register(
+                kind,
                 code,
                 request.Title,
                 request.EffectiveFrom ?? now,
@@ -117,7 +135,8 @@ public sealed class SchemaPackageService(
                 archive.Fields,
                 now,
                 currentUser.Name,
-                archive.ManifestSha256);
+                archive.ManifestSha256,
+                archive.Sections);
 
             // Реестр и срок действия — часть публикации, а не отдельная правка.
             version.Describe(request.RegistryCode, request.EffectiveTo, request.IsPublic ?? true, now, currentUser.Name);
@@ -160,8 +179,9 @@ public sealed class SchemaPackageService(
         DateTime now,
         CancellationToken cancellationToken)
     {
-        var active = await schemas.GetActiveAsync(cancellationToken);
+        var active = await schemas.GetActiveAsync(version.Kind, cancellationToken);
 
+        // Версия по умолчанию одна на вид документа: у заключения своя.
         foreach (var other in active.Where(item => item.IsDefault && item.Code != version.Code))
             other.UnmarkDefault(now, currentUser.Name);
 

@@ -1,3 +1,4 @@
+using Memorandum.Domain.Documents;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
@@ -279,7 +280,7 @@ public sealed class XmlSecurityApiTests
             return;
 
         var now = DateTime.UtcNow;
-        var schema = SchemaVersion.Register("01.20", "Редакция 01.20", now, now, "test");
+        var schema = SchemaVersion.Register(DocumentKinds.Default, "01.20", "Редакция 01.20", now, now, "test");
 
         // Компиляция фиксирует пространство имён: по нему импорт распознаёт редакцию файла.
         schema.MarkCompiled("01.20.xsd", Namespace, fields, now, "test", new string('b', 64));

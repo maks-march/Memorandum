@@ -150,7 +150,7 @@ public sealed class AttachmentRuleApiTests
             return;
 
         var now = DateTime.UtcNow;
-        var schema = SchemaVersion.Register("01.07", "Редакция 01.07", now, now, "test");
+        var schema = SchemaVersion.Register(DocumentKinds.Default, "01.07", "Редакция 01.07", now, now, "test");
 
         schema.Publish(
             new string('a', 64),

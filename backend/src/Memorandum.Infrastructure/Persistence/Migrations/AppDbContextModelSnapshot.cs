@@ -277,6 +277,12 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("deleted_at");
 
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("kind");
+
                     b.Property<long>("OrganizationId")
                         .HasColumnType("bigint")
                         .HasColumnName("organization_id");
@@ -328,6 +334,9 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                     b.HasIndex("ResponsibleUserId");
 
                     b.HasIndex("SchemaVersionId");
+
+                    b.HasIndex("Kind", "Status")
+                        .HasDatabaseName("ix_documents_kind_status");
 
                     b.HasIndex("OrganizationId", "DeletedAt")
                         .HasDatabaseName("ix_documents_organization_id_deleted_at");
@@ -1271,6 +1280,12 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                         .HasDefaultValue(true)
                         .HasColumnName("is_public");
 
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("kind");
+
                     b.Property<string>("ManifestSha256")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)")
@@ -1318,13 +1333,13 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("Code")
+                    b.HasIndex("Kind", "Code")
                         .IsUnique()
-                        .HasDatabaseName("ux_schema_versions_code");
+                        .HasDatabaseName("ux_schema_versions_kind_code");
 
-                    b.HasIndex("IsDefault")
+                    b.HasIndex("Kind", "IsDefault")
                         .IsUnique()
-                        .HasDatabaseName("ux_schema_versions_is_default")
+                        .HasDatabaseName("ux_schema_versions_kind_default")
                         .HasFilter("is_default");
 
                     b.ToTable("schema_versions", (string)null);
@@ -1900,9 +1915,39 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
                                 .HasForeignKey("schema_version_id");
                         });
 
+                    b.OwnsMany("Memorandum.Domain.Schemas.SchemaSection", "Sections", b1 =>
+                        {
+                            b1.Property<long>("schema_version_id")
+                                .HasColumnType("bigint");
+
+                            b1.Property<string>("Code")
+                                .HasMaxLength(50)
+                                .HasColumnType("character varying(50)")
+                                .HasColumnName("code");
+
+                            b1.Property<int>("Order")
+                                .HasColumnType("integer")
+                                .HasColumnName("sort_order");
+
+                            b1.Property<string>("Title")
+                                .IsRequired()
+                                .HasMaxLength(300)
+                                .HasColumnType("character varying(300)")
+                                .HasColumnName("title");
+
+                            b1.HasKey("schema_version_id", "Code");
+
+                            b1.ToTable("schema_sections", (string)null);
+
+                            b1.WithOwner()
+                                .HasForeignKey("schema_version_id");
+                        });
+
                     b.Navigation("Fields");
 
                     b.Navigation("Files");
+
+                    b.Navigation("Sections");
                 });
 
             modelBuilder.Entity("Memorandum.Domain.Users.Credential", b =>

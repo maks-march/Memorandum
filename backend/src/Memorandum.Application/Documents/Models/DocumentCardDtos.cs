@@ -37,11 +37,25 @@ public sealed record DocumentSectionDto(string Code, string Title, bool Filled, 
 {
     /// <summary>Раздел документа по коду перечисления: подпись берётся из каталога разделов.</summary>
     public static DocumentSectionDto From(Document document, DocumentSectionCode section) =>
-        new(
+        From(
+            document,
             DocumentSections.ToCode(section),
             DocumentSectionTitles.For(section),
-            document.SectionData(section) is not null,
-            document.SectionData(section));
+            section);
+
+    /// <summary>
+    /// Раздел по строковому коду: у комплекта второго вида документа разделы свои,
+    /// поэтому код и подпись приходят из манифеста, а не из перечисления.
+    /// </summary>
+    public static DocumentSectionDto From(Document document, string code, string title) =>
+        new(code, title, document.SectionData(code) is not null, document.SectionData(code));
+
+    private static DocumentSectionDto From(
+        Document document,
+        string code,
+        string title,
+        DocumentSectionCode section) =>
+        new(code, title, document.SectionData(section) is not null, document.SectionData(section));
 }
 
 /// <summary>Прогресс заполнения документа: проценты и разбивка по разделам.</summary>

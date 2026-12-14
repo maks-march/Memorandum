@@ -140,7 +140,7 @@ public sealed class DocumentPreviewRendererTests
     private static SchemaVersion Schema(bool withXsl, string? xsl = null)
     {
         var schema = SchemaVersion
-            .Register("01.40", "Редакция 01.40", TestHelpers.Now, TestHelpers.Now)
+            .Register(DocumentKinds.Default, "01.40", "Редакция 01.40", TestHelpers.Now, TestHelpers.Now)
             .WithId(40);
 
         var files = new List<SchemaPackageFile>

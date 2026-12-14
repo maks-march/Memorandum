@@ -16,6 +16,7 @@ namespace Memorandum.Application.Organizations;
 /// </remarks>
 public sealed class OrganizationService(
     IOrganizationRepository organizations,
+    IUserRepository users,
     IUnitOfWork unitOfWork,
     ICurrentUser currentUser,
     TimeProvider timeProvider) : IOrganizationService
@@ -141,6 +142,53 @@ public sealed class OrganizationService(
             membership.Role.ToString(),
             membership.Position,
             membership.User.IsActive));
+    }
+
+    public async Task<Result> RemoveMemberAsync(long userId, CancellationToken cancellationToken = default)
+    {
+        Guard.PositiveId(userId, "Сотрудник");
+
+        var access = await ResolveAsync(requireOrgAdmin: true, cancellationToken);
+        if (access.IsFailure)
+            return Result.Failure(access.Error);
+
+        var organization = access.Value;
+
+        if (organization.Memberships.All(member => !member.IsActive || member.UserId != userId))
+            return Result.Failure(Error.NotFound("Сотрудник организации", userId));
+
+        try
+        {
+            var now = timeProvider.GetUtcNow().UtcDateTime;
+
+            organization.RemoveMember(userId, now, currentUser.Name);
+
+            // Исключённый не должен входить в организацию, где больше не участвует.
+            await ClearActiveOrganizationAsync(userId, now, cancellationToken);
+        }
+        catch (DomainException exception)
+        {
+            return Result.Failure(Error.FromDomainException(exception));
+        }
+
+        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+
+        return saved.IsSuccess ? Result.Success() : Result.Failure(saved.Error);
+    }
+
+    /// <summary>
+    /// Текущая организация исключённого сбрасывается: иначе следующий вход вёл бы
+    /// в организацию, где участие уже неактивно.
+    /// </summary>
+    private async Task ClearActiveOrganizationAsync(
+        long userId,
+        DateTime utcNow,
+        CancellationToken cancellationToken)
+    {
+        var user = await users.GetTrackedAsync(userId, cancellationToken);
+
+        if (user is not null)
+            user.SetActiveOrganization((long?)null, utcNow, currentUser.Name);
     }
 
     /// <summary>Организация текущего пользователя вместе с участиями.</summary>

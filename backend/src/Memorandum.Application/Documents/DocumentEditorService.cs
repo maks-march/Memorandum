@@ -101,14 +101,24 @@ public sealed class DocumentEditorService(
             return Result<DocumentSectionDto>.Failure(access.Error);
 
         var document = access.Value.Document;
+        var schema = document.SchemaVersion;
+        var code = sectionCode?.Trim() ?? string.Empty;
+
+        // Раздел обязан быть в манифесте версии: у второго вида документа свои коды,
+        // и запись в неизвестный раздел потерялась бы в прогрессе и предпросмотре.
+        var codes = SchemaSections.Codes(schema);
+        var known = codes.FirstOrDefault(item => string.Equals(item, code, StringComparison.OrdinalIgnoreCase));
+
+        if (known is null)
+            return Result<DocumentSectionDto>.Failure(Error.Business(
+                ErrorCodes.SectionNotFound,
+                $"Раздел «{code}» не объявлен в версии схемы {schema?.Code ?? "—"}. " +
+                $"Допустимо: {string.Join(", ", codes)}."));
 
         try
         {
-            // Неизвестный раздел — ошибка валидации с перечнем допустимых кодов.
-            var section = DocumentSections.Parse(sectionCode);
-
             document.FillSection(
-                section,
+                known,
                 request.DataJson,
                 timeProvider.GetUtcNow().UtcDateTime,
                 currentUser.Name);
@@ -122,8 +132,11 @@ public sealed class DocumentEditorService(
         if (saved.IsFailure)
             return Result<DocumentSectionDto>.Failure(saved.Error);
 
-        var code = DocumentSections.Parse(sectionCode);
-        return Result<DocumentSectionDto>.Success(DocumentSectionDto.From(document, code));
+        var title = schema is { Sections.Count: > 0 }
+            ? schema.Sections.First(section => string.Equals(section.Code, known, StringComparison.OrdinalIgnoreCase)).Title
+            : TitleOf(known);
+
+        return Result<DocumentSectionDto>.Success(DocumentSectionDto.From(document, known, title));
     }
 
     public async Task<Result<IReadOnlyList<DocumentParticipantDto>>> GetParticipantsAsync(
@@ -159,7 +172,9 @@ public sealed class DocumentEditorService(
             return Result<DocumentCompletionDto>.Failure(access.Error);
 
         var document = access.Value.Document;
-        var schema = document.SchemaVersion ?? await schemas.GetByCodeAsync(document.SchemaVersion?.Code ?? string.Empty, cancellationToken);
+        // Версия документа уже пришла вместе с ним: без неё ищем по виду и коду.
+        var schema = document.SchemaVersion
+                     ?? await schemas.GetByCodeAsync(document.Kind, document.SchemaVersion?.Code ?? string.Empty, cancellationToken);
 
         return Result<DocumentCompletionDto>.Success(Completion(document, schema));
     }
@@ -337,7 +352,7 @@ public sealed class DocumentEditorService(
                            ?? await organizations.GetByIdAsync(document.OrganizationId, cancellationToken);
 
         var schema = document.SchemaVersion
-                     ?? await schemas.GetByCodeAsync(document.SchemaVersion?.Code ?? string.Empty, cancellationToken);
+                     ?? await schemas.GetByCodeAsync(document.Kind, document.SchemaVersion?.Code ?? string.Empty, cancellationToken);
 
         var listItem = new DocumentListItemDto(
             document.Id,
@@ -348,7 +363,9 @@ public sealed class DocumentEditorService(
             document.UpdatedBy,
             DocumentStatusCodes.ToCode(document.Status),
             document.SchemaVersion?.Code ?? string.Empty,
-            document.UpdatedAt);
+            document.UpdatedAt,
+            DocumentKinds.ToCode(document.Kind),
+            DocumentKinds.ToTitle(document.Kind));
 
         return new DocumentDetailsDto(
             listItem,
@@ -371,10 +388,27 @@ public sealed class DocumentEditorService(
             document.CanDownloadXml);
     }
 
-    private static IReadOnlyList<DocumentSectionDto> Sections(Document document) =>
-        Enum.GetValues<DocumentSectionCode>()
+    /// <summary>Подпись раздела ПЗ: у комплекта без манифеста разделов другого источника нет.</summary>
+    private static string TitleOf(string code) => SchemaSectionTitles.Of(code);
+
+    /// <summary>
+    /// Разделы карточки: из манифеста версии, а без него — десять разделов ПЗ.
+    /// </summary>
+    private static IReadOnlyList<DocumentSectionDto> Sections(Document document)
+    {
+        var schema = document.SchemaVersion;
+
+        if (schema is { Sections.Count: > 0 })
+            return schema.Sections
+                .OrderBy(section => section.Order)
+                .ThenBy(section => section.Code, StringComparer.Ordinal)
+                .Select(section => DocumentSectionDto.From(document, section.Code, section.Title))
+                .ToArray();
+
+        return Enum.GetValues<DocumentSectionCode>()
             .Select(section => DocumentSectionDto.From(document, section))
             .ToArray();
+    }
 
     /// <summary>
     /// Прогресс по каталогу полей версии схемы: заполненным считается поле,
@@ -392,17 +426,16 @@ public sealed class DocumentEditorService(
         var filled = 0;
         var total = 0;
 
-        foreach (var section in Enum.GetValues<DocumentSectionCode>())
+        foreach (var code in SchemaSections.Codes(schema))
         {
-            var code = DocumentSections.ToCode(section);
-            var fields = SchemaFields.Of(schema, section);
+            var fields = SchemaFields.Of(schema, code);
 
             objects.TryGetValue(code, out var data);
 
             if (fields.Count == 0)
             {
                 // Нет каталога: единица измерения прогресса — сам раздел.
-                var isFilled = document.SectionData(section) is not null ? 1 : 0;
+                var isFilled = document.SectionData(code) is not null ? 1 : 0;
                 filled += isFilled;
                 total += 1;
                 sections.Add(new DocumentSectionCompletionDto(code, isFilled, 1, 0));

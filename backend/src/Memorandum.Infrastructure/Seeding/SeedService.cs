@@ -248,6 +248,9 @@ public sealed class SeedService(
         return (organization, true);
     }
 
+    /// <summary>Ключ версии в сиде: код уникален внутри вида документа.</summary>
+    private static string Key(DocumentKind kind, string code) => $"{DocumentKinds.ToCode(kind)}:{code}";
+
     /// <summary>Версии схем по коду: существующие возвращаются как есть.</summary>
     private async Task<(Dictionary<string, SchemaVersion> Versions, int Created)> EnsureSchemasAsync(
         IReadOnlyList<SeedSchemaVersion> seeds,
@@ -260,15 +263,17 @@ public sealed class SeedService(
         foreach (var seed in seeds)
         {
             var code = seed.Code!.Trim();
-            var existing = await schemas.GetByCodeAsync(code, cancellationToken);
+            // Вид в сиде не указан — это пояснительная записка: до разделения видов она одна.
+            var kind = DocumentKinds.ParseCode(seed.Kind) ?? DocumentKinds.Default;
+            var existing = await schemas.GetByCodeAsync(kind, code, cancellationToken);
 
             if (existing is not null)
             {
-                result[code] = existing;
+                result[Key(kind, code)] = existing;
                 continue;
             }
 
-            var version = SchemaVersion.Register(code, seed.Title, seed.EffectiveFrom, now, Author);
+            var version = SchemaVersion.Register(kind, code, seed.Title, seed.EffectiveFrom, now, Author);
 
             if (!seed.IsActive)
                 version.Deactivate(now, Author);
@@ -277,7 +282,7 @@ public sealed class SeedService(
                 version.MarkDefault(now, Author);
 
             await schemas.AddAsync(version, cancellationToken);
-            result[code] = version;
+            result[Key(kind, code)] = version;
             created++;
         }
 
@@ -353,7 +358,8 @@ public sealed class SeedService(
 
         foreach (var seedDocument in seed.Documents)
         {
-            var schema = schemaVersions[seedDocument.SchemaCode!.Trim()];
+            // Документ получает вид своей версии: отдельного поля в сиде нет.
+            var schema = schemaVersions[Key(DocumentKinds.Default, seedDocument.SchemaCode!.Trim())];
 
             var document = Document.Create(project, organization, schema, seedDocument.Title, now, Author);
 

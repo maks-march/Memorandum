@@ -3,7 +3,14 @@ using Memorandum.Application.Common;
 namespace Memorandum.Application.Schemas;
 
 /// <summary>Версия XML-схемы для выбора при создании документа.</summary>
-public sealed record SchemaVersionDto(string Code, string Title, DateTime EffectiveFrom, bool IsDefault);
+public sealed record SchemaVersionDto(
+    string Code,
+    string Title,
+    DateTime EffectiveFrom,
+    bool IsDefault,
+    string Kind,
+    string KindTitle,
+    DateTime? EffectiveTo);
 
 /// <summary>
 /// Поле каталога версии схемы: из него редактор строит форму и считает прогресс.
@@ -65,6 +72,12 @@ public sealed record FormManifestSectionDto(
     int Order,
     IReadOnlyList<SchemaFieldDto> Fields);
 
+/// <summary>Раздел версии схемы: код, подпись и порядок вывода.</summary>
+/// <param name="Code">Код раздела в содержимом документа.</param>
+/// <param name="Title">Название раздела для заголовка формы.</param>
+/// <param name="Order">Порядок раздела в документе, с единицы.</param>
+public sealed record SchemaSectionDto(string Code, string Title, int Order);
+
 /// <summary>Файл комплекта версии схемы.</summary>
 /// <param name="Kind">Xsd, Xsl или Other.</param>
 /// <param name="Path">Путь внутри комплекта.</param>
@@ -109,12 +122,27 @@ public sealed record SchemaVersionDetailsDto(
 
 public interface ISchemaVersionService
 {
-    /// <summary>Активные версии: по ним можно создавать документы.</summary>
-    Task<Result<IReadOnlyList<SchemaVersionDto>>> GetActiveAsync(CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Активные версии: по ним можно создавать документы. <paramref name="kind"/> —
+    /// вид документа; <c>null</c> — все виды (совместимость со старым клиентом).
+    /// </summary>
+    Task<Result<IReadOnlyList<SchemaVersionDto>>> GetActiveAsync(
+        string? kind = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Разделы версии: из манифеста комплекта, а без объявленных разделов — десять
+    /// разделов пояснительной записки. По ним строятся форма, прогресс и предпросмотр.
+    /// </summary>
+    Task<Result<IReadOnlyList<SchemaSectionDto>>> GetSectionsAsync(
+        string code,
+        string? kind = null,
+        CancellationToken cancellationToken = default);
 
     /// <summary>Каталог полей версии: по нему редактор строит разделы и прогресс.</summary>
     Task<Result<IReadOnlyList<SchemaFieldDto>>> GetFieldsAsync(
         string code,
+        string? kind = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -123,6 +151,7 @@ public interface ISchemaVersionService
     /// </summary>
     Task<Result<FormManifestDto>> GetFormManifestAsync(
         string code,
+        string? kind = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -132,6 +161,7 @@ public interface ISchemaVersionService
     Task<Result<SchemaVersionDetailsDto>> UpdateAsync(
         string code,
         UpdateSchemaVersionRequest request,
+        string? kind = null,
         CancellationToken cancellationToken = default);
 }
 

@@ -30,9 +30,14 @@ public sealed record ImportFile(string? FileName, byte[] Content);
 /// </remarks>
 public interface IDocumentImportService
 {
+    /// <summary>
+    /// Импорт: вид документа берётся из файла (пространство имён корня), а если он
+    /// подходит нескольким видам — из <paramref name="kind"/>.
+    /// </summary>
     Task<Result<DocumentImportDto>> ImportAsync(
         long projectId,
         ImportFile file,
         string? title,
+        string? kind = null,
         CancellationToken cancellationToken = default);
 }

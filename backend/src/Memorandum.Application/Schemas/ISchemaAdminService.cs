@@ -42,24 +42,36 @@ public interface ISchemaAdminService
     /// Пересборка набора схем по загруженному комплекту. Успех отмечается в версии,
     /// неудача — <c>SCHEMA_COMPILE_FAILED</c> с текстом ошибки, версия при этом не портится.
     /// </summary>
-    Task<Result<SchemaCompileDto>> CompileAsync(string code, CancellationToken cancellationToken = default);
+    /// <summary>Пересборка набора; вид уточняет версию, если код есть у нескольких видов.</summary>
+    Task<Result<SchemaCompileDto>> CompileAsync(
+        string code,
+        string? kind = null,
+        CancellationToken cancellationToken = default);
 
-    Task<Result<SchemaCatalogDto>> GetCatalogAsync(string code, CancellationToken cancellationToken = default);
+    Task<Result<SchemaCatalogDto>> GetCatalogAsync(
+        string code,
+        string? kind = null,
+        CancellationToken cancellationToken = default);
 
     /// <summary>Файл комплекта по пути внутри архива; неизвестный путь — 404.</summary>
     Task<Result<SchemaPackageContentDto>> GetFileAsync(
         string code,
         string path,
+        string? kind = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>Что изменилось между манифестами двух версий: поля и объявления.</summary>
     Task<Result<IReadOnlyList<SchemaManifestDiffDto>>> GetManifestDiffAsync(
         string code,
         string from,
+        string? kind = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>Манифест версии в формате загрузки: выгружается для миграции и аудита.</summary>
-    Task<Result<SchemaManifestDto>> GetManifestAsync(string code, CancellationToken cancellationToken = default);
+    Task<Result<SchemaManifestDto>> GetManifestAsync(
+        string code,
+        string? kind = null,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Манифест версии схемы в формате загрузки (§13.1).</summary>

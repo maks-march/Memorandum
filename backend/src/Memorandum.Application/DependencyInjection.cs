@@ -1,5 +1,6 @@
 using FluentValidation;
 using Microsoft.Extensions.DependencyInjection;
+using Memorandum.Application.Administration;
 using Memorandum.Application.Auth;
 using Memorandum.Application.PasswordChange;
 using Memorandum.Application.PasswordChange.Models;
@@ -48,6 +49,7 @@ public static class DependencyInjection
         services.AddScoped<ISchemaPackageService, SchemaPackageService>();
         services.AddScoped<ISchemaAdminService, SchemaAdminService>();
         services.AddScoped<IOrganizationService, OrganizationService>();
+        services.AddScoped<IAdminDirectoryService, AdminDirectoryService>();
         services.AddScoped<IDictionaryService, DictionaryService>();
         services.AddScoped<IDictionaryCatalogService, DictionaryCatalogService>();
 
