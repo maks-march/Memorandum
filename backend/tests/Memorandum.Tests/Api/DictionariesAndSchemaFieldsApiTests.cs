@@ -190,7 +190,7 @@ public sealed class DictionariesAndSchemaFieldsApiTests : IClassFixture<ApiFixtu
             return;
 
         var now = DateTime.UtcNow;
-        var schema = SchemaVersion.Register(DocumentKinds.Default, "01.07", "Редакция 01.07", now, now, "test");
+        var schema = SchemaVersion.Register(DocumentKinds.Default, null, "01.07", "Редакция 01.07", now, now, "test");
 
         schema.Publish(
             new string('a', 64),

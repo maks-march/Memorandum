@@ -39,7 +39,7 @@ public sealed class Document : AuditableEntity
     /// Вид документа: определён версией схемы и дальше не меняется. Нужен спискам
     /// и фильтрам, чтобы не джойнить версию на каждую строку.
     /// </summary>
-    public DocumentKind Kind { get; private set; } = DocumentKinds.Default;
+    public string Kind { get; private set; } = DocumentKinds.Default;
 
     /// <summary>
     /// Версия схемы фиксируется при создании: смена схемы — это другой документ,

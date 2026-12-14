@@ -32,8 +32,8 @@ public sealed class SchemaVersionService(
             return Result<IReadOnlyList<SchemaVersionDto>>.Failure(
                 Error.Business(ErrorCodes.Forbidden, "Пользователь не состоит в организации."));
 
-        // Неизвестный вид — ошибка ввода с перечнем кодов, а не пустой список.
-        DocumentKind? filter;
+        // Вид неверной формы — ошибка ввода, а не пустой список.
+        string? filter;
 
         try
         {
@@ -55,8 +55,8 @@ public sealed class SchemaVersionService(
                 version.Title,
                 version.EffectiveFrom,
                 version.IsDefault,
-                DocumentKinds.ToCode(version.Kind),
-                DocumentKinds.ToTitle(version.Kind),
+                version.Kind,
+                version.TitleOfKind,
                 version.EffectiveTo))
             .ToArray();
 
@@ -124,6 +124,8 @@ public sealed class SchemaVersionService(
         new(
             version.Code,
             version.Title,
+            version.Kind,
+            version.TitleOfKind,
             version.EffectiveFrom,
             version.PublishedAt,
             version.IsActive,
@@ -214,6 +216,23 @@ public sealed class SchemaVersionService(
                 fields));
     }
 
+    /// <summary>
+    /// Виды документа с активными версиями: форма создания документа предлагает их
+    /// администратору и вместе с ними — название вида для подписи.
+    /// </summary>
+    public async Task<Result<IReadOnlyList<DocumentKindDto>>> GetKindsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        if (currentUser.Id is null)
+            return Result<IReadOnlyList<DocumentKindDto>>.Failure(
+                Error.Business(ErrorCodes.InvalidCredentials, "Требуется вход."));
+
+        var kinds = await schemas.GetKindsAsync(cancellationToken);
+
+        return Result<IReadOnlyList<DocumentKindDto>>.Success(
+            kinds.Select(item => new DocumentKindDto(item.Code, item.Title)).ToArray());
+    }
+
     /// <summary>Поля каталога в порядке вывода: раздел, затем порядок в разделе.</summary>
     /// <summary>
     /// Разделы формы: из манифеста комплекта, а без них — десять разделов ПЗ домена.
@@ -273,7 +292,7 @@ public sealed class SchemaVersionService(
     {
         if (!string.IsNullOrWhiteSpace(kind))
         {
-            DocumentKind parsed;
+            string parsed;
 
             try
             {
@@ -302,7 +321,7 @@ public sealed class SchemaVersionService(
             return Result<SchemaVersion?>.Failure(Error.Business(
                 ErrorCodes.SchemaAmbiguous,
                 $"Комплект {code} есть у нескольких видов документа: " +
-                string.Join(", ", matches.Select(version => DocumentKinds.ToCode(version.Kind))) +
+                string.Join(", ", matches.Select(version => version.Kind)) +
                 ". Укажите вид документа параметром kind."));
 
         if (matches.Length == 0)

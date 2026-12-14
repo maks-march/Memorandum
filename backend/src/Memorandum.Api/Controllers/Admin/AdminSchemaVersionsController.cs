@@ -8,11 +8,11 @@ using Memorandum.Application.Schemas;
 
 namespace Memorandum.Api.Controllers.Admin;
 
-/// <summary>Публикация версий схем: комплект XSD и каталог полей.</summary>
+/// <summary>Публикация версий схем: файл XSD и каталог полей.</summary>
 /// <remarks>
 /// Доступ — сервисный администратор: версия схемы общая для всех организаций.
-/// Комплект публикуется только целиком: архив распаковывается, набор схем
-/// компилируется, каталог берётся из <c>manifest.json</c>.
+/// Источник шаблона формы — только схема: файл компилируется, а каталог полей
+/// собирается по объявлениям XSD, поэтому архив и манифест не принимаются.
 /// </remarks>
 [ApiController]
 [ApiVersion("1.0")]
@@ -24,21 +24,21 @@ public sealed class AdminSchemaVersionsController(
     ISchemaVersionService versionService,
     ISchemaAdminService adminService) : ControllerBase
 {
-    /// <summary>Загрузить комплект схемы и скомпилировать его.</summary>
+    /// <summary>Загрузить схему документа и скомпилировать её.</summary>
     /// <remarks>
-    /// Форма: <c>zip</c> (архив с XSD, XSL и <c>manifest.json</c>) и метаданные
-    /// <c>code</c>, <c>title</c>, <c>effectiveFrom</c>, <c>isActive</c>, <c>isDefault</c>.
-    /// Корневой XSD — файл, на который не ссылаются другие XSD; набор компилируется
-    /// без обращения к сети. Код неопубликованной версии перезаписывает её комплект,
+    /// Форма: <c>xsd</c> (файл схемы) и метаданные <c>code</c>, <c>title</c>, <c>kind</c>,
+    /// <c>kindTitle</c>, <c>rootSection</c>, <c>effectiveFrom</c>, <c>isActive</c>,
+    /// <c>isDefault</c>. Схема компилируется без обращения к сети, каталог полей
+    /// собирается из её структуры. Код неопубликованной версии перезаписывает файл,
     /// опубликованную версию заменить нельзя (409).
     /// </remarks>
     /// <response code="201">Версия создана и скомпилирована.</response>
-    /// <response code="200">Комплект существующей неопубликованной версии заменён.</response>
-    /// <response code="400">Нет архива или некорректные метаданные.</response>
+    /// <response code="200">Файл существующей неопубликованной версии заменён.</response>
+    /// <response code="400">Нет файла схемы или некорректные метаданные.</response>
     /// <response code="401">Нет cookie или сессия отозвана.</response>
     /// <response code="403">Пользователь не администратор сервиса.</response>
     /// <response code="409">Версия опубликована.</response>
-    /// <response code="422">Архив не читается, схема не компилируется или каталог полей некорректен.</response>
+    /// <response code="422">Файл не читается или схема не компилируется.</response>
     [HttpPost]
     [RequireAntiforgeryToken]
     [Consumes("multipart/form-data")]
@@ -53,14 +53,21 @@ public sealed class AdminSchemaVersionsController(
         [FromForm] SchemaPackageUploadForm form,
         CancellationToken cancellationToken)
     {
-        if (form.Zip is null)
+        // Архив больше не источник шаблона: подсказываем, что загружать файлом XSD.
+        if (form.Xsd is null && form.Zip is not null)
             return Problem(
                 title: "Ошибка валидации",
-                detail: "Архив комплекта обязателен: поле формы «zip».",
+                detail: "Архив не принимается: загрузите схему файлом XSD в поле «xsd».",
                 statusCode: StatusCodes.Status400BadRequest);
 
-        // Архив читается до сценария: Application не знает про ASP.NET.
-        var package = await ReadPackageAsync(form.Zip, cancellationToken);
+        if (form.Xsd is null)
+            return Problem(
+                title: "Ошибка валидации",
+                detail: "Схема документа обязательна: поле формы «xsd».",
+                statusCode: StatusCodes.Status400BadRequest);
+
+        // Файл читается до сценария: Application не знает про ASP.NET.
+        var package = await ReadSchemaAsync(form.Xsd, cancellationToken);
 
         if (package.IsFailure)
             return package.Error.ToProblem(this);
@@ -74,7 +81,9 @@ public sealed class AdminSchemaVersionsController(
             form.RegistryCode,
             form.EffectiveTo,
             form.IsPublic,
-            form.Kind);
+            form.Kind,
+            form.KindTitle,
+            form.RootSection);
 
         var result = await packageService.UploadAsync(request, package.Value, cancellationToken);
 
@@ -175,7 +184,7 @@ public sealed class AdminSchemaVersionsController(
             : result.Error.ToProblem(this);
     }
 
-    /// <summary>Файл комплекта: XSD или XSL ровно в том виде, в каком он пришёл в архиве.</summary>
+    /// <summary>Файл схемы ровно в том виде, в каком его загрузили.</summary>
     /// <remarks>
     /// Хеш файла отдаётся в <c>ETag</c>: по нему видно, что файл не подменён.
     /// Путь берётся из ответа загрузки версии; неизвестный путь — 404.
@@ -243,22 +252,22 @@ public sealed class AdminSchemaVersionsController(
             : result.Error.ToProblem(this);
     }
 
-    /// <summary>Архив из формы: только zip и в пределах допустимого размера.</summary>
-    private async Task<Application.Common.Result<SchemaPackageFile>> ReadPackageAsync(
+    /// <summary>Схема из формы: только <c>.xsd</c> и в пределах допустимого размера.</summary>
+    private async Task<Application.Common.Result<SchemaPackageFile>> ReadSchemaAsync(
         IFormFile file,
         CancellationToken cancellationToken)
     {
-        if (!string.Equals(Path.GetExtension(file.FileName), ".zip", StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(Path.GetExtension(file.FileName), ".xsd", StringComparison.OrdinalIgnoreCase))
             return Application.Common.Result<SchemaPackageFile>.Failure(
                 Application.Common.Error.Business(
                     Domain.Common.ErrorCodes.SchemaCompileFailed,
-                    "Комплект загружается zip-архивом: расширение файла — .zip."));
+                    "Схема загружается файлом XSD: расширение файла — .xsd."));
 
-        if (file.Length == 0 || file.Length > SchemaPackage.MaxArchiveBytes)
+        if (file.Length == 0 || file.Length > SchemaPackage.MaxFileBytes)
             return Application.Common.Result<SchemaPackageFile>.Failure(
                 Application.Common.Error.Business(
                     Domain.Common.ErrorCodes.SchemaCompileFailed,
-                    $"Архив пуст или больше {SchemaPackage.MaxArchiveMb} МБ."));
+                    $"Файл схемы пуст или больше {SchemaPackage.MaxFileBytes / (1024 * 1024)} МБ."));
 
         using var content = new MemoryStream();
         await file.CopyToAsync(content, cancellationToken);

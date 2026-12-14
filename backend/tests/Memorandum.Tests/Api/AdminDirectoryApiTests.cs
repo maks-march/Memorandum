@@ -317,7 +317,7 @@ public sealed class AdminDirectoryApiTests : IClassFixture<ApiFixture>
     private static SchemaVersion Build(string code, bool isDefault)
     {
         var now = DateTime.UtcNow;
-        var schema = SchemaVersion.Register(DocumentKinds.Default, code, $"Редакция {code}", now, now, "test");
+        var schema = SchemaVersion.Register(DocumentKinds.Default, null, code, $"Редакция {code}", now, now, "test");
 
         schema.MarkCompiled(
             "main.xsd",

@@ -11,12 +11,12 @@ using Memorandum.Domain.Users;
 namespace Memorandum.Application.Schemas;
 
 /// <summary>
-/// Загрузка комплекта схемы сервисным администратором: архив, компиляция, каталог полей.
+/// Загрузка схемы сервисным администратором: файл XSD, компиляция, каталог полей.
 /// </summary>
 /// <remarks>
 /// Доступ — только <see cref="User.IsServiceAdmin"/>: версия схемы общая для всех
 /// организаций, поэтому её публикация не может быть правом администратора организации.
-/// Битый архив и неработающая схема — ответ 422 с текстом ошибки компиляции:
+/// Битый файл и неработающая схема — ответ 422 с текстом ошибки компиляции:
 /// администратору нужно видеть, что именно не собралось.
 /// </remarks>
 public sealed class SchemaPackageService(
@@ -46,7 +46,7 @@ public sealed class SchemaPackageService(
         var now = timeProvider.GetUtcNow().UtcDateTime;
 
         // Вид обязателен для поиска: код «01.07» живёт отдельно у каждого вида.
-        DocumentKind kind;
+        string kind;
 
         try
         {
@@ -62,13 +62,14 @@ public sealed class SchemaPackageService(
 
         var existing = await schemas.GetWithPackageAsync(kind, code, cancellationToken);
 
-        var archive = SchemaPackage.Read(package.Content);
+        // Источник шаблона — только схема: один файл XSD, без архива и манифеста.
+        var archive = SchemaPackage.Read(package.Content, package.FileName, request.RootSection);
 
         if (!archive.IsValid)
             return Result<SchemaPackageDto>.Failure(
                 Error.Business(archive.ErrorCode, archive.CompileError!));
 
-        // Тот же архив повторно: комплект не меняется, значит и ответ — «без изменений».
+        // Тот же файл повторно: схема не меняется, значит и ответ — «без изменений».
         if (existing is not null && string.Equals(existing.Sha256, archive.PackageHash, StringComparison.Ordinal))
             return Result<SchemaPackageDto>.Success(
                 new SchemaPackageDto(ToDto(existing), Existing: true, Changed: false, Warnings: []));
@@ -92,20 +93,13 @@ public sealed class SchemaPackageService(
                         $"По версии {existing.Code} уже заполняется документов: {used}. Изменения комплекта — новой версией."));
         }
 
-        // Манифест описывает конкретную версию: чужой манифест ломает каталог полей.
-        if (archive.ManifestSchemaCode is { Length: > 0 } manifestCode
-            && !string.Equals(manifestCode.Trim(), code, StringComparison.OrdinalIgnoreCase))
-            return Result<SchemaPackageDto>.Failure(
-                Error.Business(
-                    ErrorCodes.SchemaMismatch,
-                    $"Манифест описывает версию {manifestCode}, а загружается {code}."));
-
         SchemaVersion version;
 
         try
         {
             version = existing ?? SchemaVersion.Register(
                 kind,
+                request.KindTitle,
                 code,
                 request.Title,
                 request.EffectiveFrom ?? now,
@@ -113,7 +107,13 @@ public sealed class SchemaPackageService(
                 currentUser.Name);
 
             if (existing is not null)
+            {
                 version.Update(request.Title, request.EffectiveFrom ?? existing.EffectiveFrom, now, currentUser.Name);
+
+                // Название вида уточняется повторной загрузкой: из XSD оно не выводится.
+                if (!string.IsNullOrWhiteSpace(request.KindTitle))
+                    version.RenameKind(request.KindTitle, now, currentUser.Name);
+            }
 
             // Файлы байтами: набор схем собирается только по полному комплекту.
             version.ReplacePackage(
@@ -135,7 +135,7 @@ public sealed class SchemaPackageService(
                 archive.Fields,
                 now,
                 currentUser.Name,
-                archive.ManifestSha256,
+                archive.PackageHash,
                 archive.Sections);
 
             // Реестр и срок действия — часть публикации, а не отдельная правка.

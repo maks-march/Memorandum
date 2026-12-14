@@ -51,8 +51,9 @@ public sealed record DocumentHttpResponse(
             "draft",
             "01.07",
             new DateTime(2026, 9, 4, 14, 20, 0, DateTimeKind.Utc),
-            Memorandum.Domain.Documents.DocumentKinds.ToCode(Memorandum.Domain.Documents.DocumentKinds.Default),
-            Memorandum.Domain.Documents.DocumentKinds.ToTitle(Memorandum.Domain.Documents.DocumentKinds.Default));
+            Memorandum.Domain.Documents.DocumentKinds.Default,
+            Memorandum.Domain.Documents.DocumentKinds.ToTitle(Memorandum.Domain.Documents.DocumentKinds.Default)
+            ?? Memorandum.Domain.Documents.DocumentKinds.Default);
 
     /// <summary>Моковый список: все четыре статуса.</summary>
     public static IReadOnlyList<DocumentHttpResponse> MockList() =>

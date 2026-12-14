@@ -364,8 +364,8 @@ public sealed class DocumentEditorService(
             DocumentStatusCodes.ToCode(document.Status),
             document.SchemaVersion?.Code ?? string.Empty,
             document.UpdatedAt,
-            DocumentKinds.ToCode(document.Kind),
-            DocumentKinds.ToTitle(document.Kind));
+            document.Kind,
+            document.SchemaVersion?.TitleOfKind ?? DocumentKinds.ToTitle(document.Kind) ?? document.Kind);
 
         return new DocumentDetailsDto(
             listItem,

@@ -36,8 +36,8 @@ public sealed class SchemasMockController : ControllerBase
             title,
             from,
             isDefault,
-            DocumentKinds.ToCode(DocumentKinds.Default),
-            DocumentKinds.ToTitle(DocumentKinds.Default),
+            DocumentKinds.Default,
+            DocumentKinds.ToTitle(DocumentKinds.Default) ?? DocumentKinds.Default,
             EffectiveTo: null);
 
     /// <summary>Manifest полей версии.</summary>

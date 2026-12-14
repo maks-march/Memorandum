@@ -18,12 +18,16 @@ public sealed record UploadSchemaVersionRequest(
     DateTime? EffectiveTo = null,
     bool? IsPublic = null,
     /// <summary>Вид документа; пусто — пояснительная записка.</summary>
-    string? Kind = null);
+    string? Kind = null,
+    /// <summary>Название вида документа: показывается в списках и карточке.</summary>
+    string? KindTitle = null,
+    /// <summary>Корневой элемент формы; пусто — все элементы верхнего уровня схемы.</summary>
+    string? RootSection = null);
 
 /// <summary>Итог загрузки комплекта: состояние версии и результат компиляции.</summary>
 /// <param name="Version">Версия схемы с метаданными и каталогом полей.</param>
 /// <param name="Existing">Комплект заменён у уже существовавшей версии.</param>
-/// <param name="Changed">Комплект изменён; <c>false</c> — загружен тот же архив.</param>
+/// <param name="Changed">Схема изменена; <c>false</c> — загружен тот же файл.</param>
 /// <param name="Warnings">Замечания приёма манифеста: что не сохранилось и почему.</param>
 public sealed record SchemaPackageDto(
     SchemaVersionDetailsDto Version,
@@ -32,14 +36,14 @@ public sealed record SchemaPackageDto(
     IReadOnlyList<string> Warnings);
 
 /// <summary>
-/// Публикация комплекта схемы администратором сервиса: распаковка архива,
-/// компиляция <c>XmlSchemaSet</c> и запись каталога полей.
+/// Публикация схемы администратором сервиса: компиляция <c>XmlSchemaSet</c> и запись
+/// каталога полей, собранного по структуре XSD.
 /// </summary>
 public interface ISchemaPackageService
 {
     /// <summary>
-    /// Загрузка комплекта. Новый код создаёт версию; код неопубликованной версии
-    /// перезаписывает её комплект. Опубликованную версию заменить нельзя.
+    /// Загрузка схемы. Новый код создаёт версию; код неопубликованной версии
+    /// перезаписывает её файл. Опубликованную версию заменить нельзя.
     /// </summary>
     Task<Result<SchemaPackageDto>> UploadAsync(
         UploadSchemaVersionRequest request,

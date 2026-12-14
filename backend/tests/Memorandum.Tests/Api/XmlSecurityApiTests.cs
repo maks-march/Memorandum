@@ -1,5 +1,4 @@
 using Memorandum.Domain.Documents;
-using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -142,32 +141,6 @@ public sealed class XmlSecurityApiTests
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
     }
 
-    [Theory]
-    [InlineData("../evil.xsd")]
-    [InlineData("/abs/evil.xsd")]
-    [InlineData("nested.zip")]
-    public async Task Unsafe_archive_paths_are_rejected(string path)
-    {
-        using var factory = new MemorandumApiFactory();
-
-        var session = await Session.StartAsync(factory.CreateClient());
-        var email = $"zip-{Guid.NewGuid():N}@example.ru";
-        var userId = await session.RegisterAsync(email, "ООО Архив");
-        await session.LoginAsync(email);
-
-        await using (var context = factory.NewContext())
-        {
-            var user = await context.Users.SingleAsync(item => item.Id == userId);
-            user.SetServiceAdmin(true, DateTime.UtcNow, "test");
-            await context.SaveChangesAsync();
-        }
-
-        using var response = await UploadAsync(session, $"01.{Guid.NewGuid():N}"[..12], path);
-
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
-        Assert.Contains("ZIP_UNSAFE_PATH", await response.Content.ReadAsStringAsync());
-    }
-
     [Fact]
     public async Task Schema_with_external_include_is_not_resolved()
     {
@@ -196,11 +169,7 @@ public sealed class XmlSecurityApiTests
             </xs:schema>
             """;
 
-        using var response = await UploadAsync(
-            session,
-            $"01.{Guid.NewGuid():N}"[..12],
-            path: null,
-            rootXsd: external);
+        using var response = await UploadAsync(session, $"01.{Guid.NewGuid():N}"[..12], external);
 
         // Внешний include не читается: схема собирается без файла с диска, показать
         // его содержимое через каталог невозможно — в каталоге только свои элементы.
@@ -280,7 +249,7 @@ public sealed class XmlSecurityApiTests
             return;
 
         var now = DateTime.UtcNow;
-        var schema = SchemaVersion.Register(DocumentKinds.Default, "01.20", "Редакция 01.20", now, now, "test");
+        var schema = SchemaVersion.Register(DocumentKinds.Default, null, "01.20", "Редакция 01.20", now, now, "test");
 
         // Компиляция фиксирует пространство имён: по нему импорт распознаёт редакцию файла.
         schema.MarkCompiled("01.20.xsd", Namespace, fields, now, "test", new string('b', 64));
@@ -289,47 +258,26 @@ public sealed class XmlSecurityApiTests
         await context.SaveChangesAsync();
     }
 
-    /// <summary>Архив комплекта с одним небезопасным путём или с внешним include.</summary>
+    /// <summary>Загрузка схемы: единственный источник шаблона — файл XSD.</summary>
     private static Task<HttpResponseMessage> UploadAsync(
         Session session,
         string code,
-        string? path,
         string? rootXsd = null)
     {
-        using var content = new MemoryStream();
-
-        using (var zip = new ZipArchive(content, ZipArchiveMode.Create, leaveOpen: true))
-        {
-            Write(
-                zip,
-                "main.xsd",
-                rootXsd ?? $"""
-                    <?xml version="1.0" encoding="utf-8"?>
-                    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
-                               targetNamespace="{Namespace}"
-                               elementFormDefault="qualified">
-                      <xs:element name="Документ" type="xs:string" />
-                    </xs:schema>
-                    """);
-
-            Write(zip, "manifest.json", $$"""{ "schemaCode": "{{code}}", "fields": [ { "fieldId": "tep.area", "section": "tep", "label": "Площадь", "kind": "Number", "required": false } ] }""");
-
-            if (path is "nested.zip")
-            {
-                // Вложенный архив: ещё один zip внутри комплекта.
-                var nested = zip.CreateEntry(path);
-                using var inner = new MemoryStream();
-                using (var innerZip = new ZipArchive(inner, ZipArchiveMode.Create, leaveOpen: true))
-                    Write(innerZip, "x.xsd", "<x/>");
-
-                inner.Position = 0;
-                inner.CopyTo(nested.Open());
-            }
-            else if (path is not null)
-            {
-                Write(zip, path, "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" />");
-            }
-        }
+        var xsd = rootXsd ?? $"""
+            <?xml version="1.0" encoding="utf-8"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                       targetNamespace="{Namespace}"
+                       elementFormDefault="qualified">
+              <xs:element name="Документ">
+                <xs:complexType>
+                  <xs:sequence>
+                    <xs:element name="Площадь" type="xs:decimal" minOccurs="0" />
+                  </xs:sequence>
+                </xs:complexType>
+              </xs:element>
+            </xs:schema>
+            """;
 
         var form = new MultipartFormDataContent
         {
@@ -338,17 +286,10 @@ public sealed class XmlSecurityApiTests
             { new StringContent("true"), "isActive" },
         };
 
-        var file = new ByteArrayContent(content.ToArray());
-        file.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
-        form.Add(file, "zip", "package.zip");
+        var file = new ByteArrayContent(Encoding.UTF8.GetBytes(xsd));
+        file.Headers.ContentType = new MediaTypeHeaderValue("application/xml");
+        form.Add(file, "xsd", "note.xsd");
 
         return session.PostAsync("/api/v1/admin/schema-versions", (HttpContent)form);
-    }
-
-    private static void Write(ZipArchive zip, string path, string content)
-    {
-        var entry = zip.CreateEntry(path);
-        using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
-        writer.Write(content);
     }
 }

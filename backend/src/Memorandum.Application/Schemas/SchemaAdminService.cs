@@ -12,8 +12,8 @@ namespace Memorandum.Application.Schemas;
 /// Админка схем: пересборка комплекта, каталог, файлы, дифф манифестов и выгрузка манифеста.
 /// </summary>
 /// <remarks>
-/// Комплект уже лежит в версии байтами: пересборка разбирает его заново, поэтому
-/// результатом проверяется и то, что архив читается после хранения в БД. Публикация
+/// Схема уже лежит в версии байтами: пересборка компилирует её заново, поэтому
+/// результатом проверяется и то, что файл читается после хранения в БД. Публикация
 /// не отменяется неудачной пересборкой: документы по версии продолжают проверяться
 /// прежним каталогом, а ошибка видна в <c>compileMessage</c>.
 /// </remarks>
@@ -76,7 +76,7 @@ public sealed class SchemaAdminService(
                 archive.Fields,
                 now,
                 currentUser.Name,
-                archive.ManifestSha256,
+                archive.PackageHash,
                 archive.Sections);
         }
         catch (DomainException exception)
@@ -229,7 +229,7 @@ public sealed class SchemaAdminService(
     {
         if (!string.IsNullOrWhiteSpace(kind))
         {
-            DocumentKind parsed;
+            string parsed;
 
             try
             {
@@ -258,7 +258,7 @@ public sealed class SchemaAdminService(
             return Result<SchemaVersion?>.Failure(Error.Business(
                 ErrorCodes.SchemaAmbiguous,
                 $"Комплект {code} есть у нескольких видов документа: " +
-                string.Join(", ", matches.Select(version => DocumentKinds.ToCode(version.Kind))) +
+                string.Join(", ", matches.Select(version => version.Kind)) +
                 ". Укажите вид документа параметром kind."));
 
         if (matches.Length == 0)
@@ -323,7 +323,7 @@ public sealed class SchemaAdminService(
             $"maxLength={field.MaxLength}",
             $"rules={field.Rules}");
 
-    /// <summary>Комплект версии теми же файлами, что лежат в БД: архив заново не нужен.</summary>
+    /// <summary>Комплект версии теми же файлами, что лежат в БД: заново загружать не нужно.</summary>
     private static SchemaPackageArchive ReadArchive(SchemaVersion version) =>
         SchemaPackage.Read(
             version.PackageFiles

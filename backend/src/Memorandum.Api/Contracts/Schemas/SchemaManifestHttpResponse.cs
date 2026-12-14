@@ -4,7 +4,7 @@ namespace Memorandum.Api.Contracts.Schemas;
 /// <param name="SchemaCode">Код версии.</param>
 /// <param name="Version">Номер правки манифеста: растёт с публикацией комплекта.</param>
 /// <param name="GeneratedAt">Когда опубликован комплект.</param>
-/// <param name="Fields">Поля каталога: тот же набор, что читает загрузка архива.</param>
+/// <param name="Fields">Поля каталога: тот же набор, что читает загрузка схемы.</param>
 public sealed record SchemaManifestHttpResponse(
     string SchemaCode,
     int Version,

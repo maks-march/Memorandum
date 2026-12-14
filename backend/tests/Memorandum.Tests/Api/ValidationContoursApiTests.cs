@@ -204,7 +204,7 @@ public sealed class ValidationContoursApiTests : IClassFixture<ApiFixture>
     private static SchemaVersion Schema()
     {
         var now = DateTime.UtcNow;
-        var schema = SchemaVersion.Register(DocumentKinds.Default, "01.90", "Редакция 01.90", now, now, "test");
+        var schema = SchemaVersion.Register(DocumentKinds.Default, null, "01.90", "Редакция 01.90", now, now, "test");
 
         schema.ReplacePackage(
             [
@@ -284,7 +284,7 @@ public sealed class ValidationContoursApiTests : IClassFixture<ApiFixture>
             return;
 
         var now = DateTime.UtcNow;
-        var schema = SchemaVersion.Register(DocumentKinds.Default, "01.71", "Редакция 01.71", now, now, "test");
+        var schema = SchemaVersion.Register(DocumentKinds.Default, null, "01.71", "Редакция 01.71", now, now, "test");
 
         schema.Publish(
             new string('a', 64),

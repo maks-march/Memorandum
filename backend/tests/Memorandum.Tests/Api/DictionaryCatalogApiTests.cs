@@ -1,4 +1,3 @@
-using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
@@ -146,16 +145,16 @@ public sealed class DictionaryCatalogApiTests : IClassFixture<ApiFixture>
             { new StringContent("true"), "isActive" },
         };
 
-        var file = new ByteArrayContent(EnumerationPackage());
-        file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/zip");
-        form.Add(file, "zip", "package.zip");
+        var file = new ByteArrayContent(Encoding.UTF8.GetBytes(EnumerationSchema));
+        file.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/xml");
+        form.Add(file, "xsd", "note.xsd");
 
         using var upload = await session.PostAsync("/api/v1/admin/schema-versions", (HttpContent)form);
 
         Assert.Equal(HttpStatusCode.Created, upload.StatusCode);
 
-        // Манифест назвал справочник land-categories, XSD объявил перечисление:
-        // значения попали в справочник схемы, хотя код словаря в XSD не указан.
+        // Справочник пришёл из перечисления схемы: имя типа — код справочника,
+        // значения — xs:enumeration, подписи — xs:documentation.
         using var values = await session.GetAsync($"/api/v1/dictionaries/land-categories?schemaCode={code}");
 
         Assert.Equal(HttpStatusCode.OK, values.StatusCode);
@@ -213,46 +212,28 @@ public sealed class DictionaryCatalogApiTests : IClassFixture<ApiFixture>
     }
 
     /// <summary>Комплект с перечислением: XSD объявляет справочник, манифест его использует.</summary>
-    private static byte[] EnumerationPackage()
-    {
-        const string rootXsd = """
-            <?xml version="1.0" encoding="utf-8"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
-                       targetNamespace="urn:memorandum:note:01.32"
-                       elementFormDefault="qualified">
-              <xs:simpleType name="КатегорииЗемель">
-                <xs:restriction base="xs:string">
-                  <xs:enumeration value="земли-поселений">
-                    <xs:annotation><xs:documentation>земли населённых пунктов</xs:documentation></xs:annotation>
-                  </xs:enumeration>
-                </xs:restriction>
-              </xs:simpleType>
-              <xs:element name="Документ" type="xs:string" />
-            </xs:schema>
-            """;
-
-        const string manifest = """
-            [
-              { "fieldId": "object.landCategories", "section": "object", "label": "Категории земель",
-                "kind": "Reference", "dictionary": "land-categories" }
-            ]
-            """;
-
-        using var content = new MemoryStream();
-
-        using (var zip = new ZipArchive(content, ZipArchiveMode.Create, leaveOpen: true))
-        {
-            Write(zip, "main.xsd", rootXsd);
-            Write(zip, "manifest.json", manifest);
-        }
-
-        return content.ToArray();
-    }
-
-    private static void Write(ZipArchive zip, string path, string content)
-    {
-        var entry = zip.CreateEntry(path);
-        using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
-        writer.Write(content);
-    }
+    /// <summary>Схема с перечислением: из него собирается справочник версии.</summary>
+    private const string EnumerationSchema = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+                   xmlns:t="urn:memorandum:note:01.32"
+                   targetNamespace="urn:memorandum:note:01.32"
+                   elementFormDefault="qualified">
+          <xs:simpleType name="land-categories">
+            <xs:annotation><xs:documentation>Категории земель</xs:documentation></xs:annotation>
+            <xs:restriction base="xs:string">
+              <xs:enumeration value="земли-поселений">
+                <xs:annotation><xs:documentation>земли населённых пунктов</xs:documentation></xs:annotation>
+              </xs:enumeration>
+            </xs:restriction>
+          </xs:simpleType>
+          <xs:element name="Документ">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:element name="Категории" type="t:land-categories" minOccurs="0" />
+              </xs:sequence>
+            </xs:complexType>
+          </xs:element>
+        </xs:schema>
+        """;
 }

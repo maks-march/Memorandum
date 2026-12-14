@@ -1,4 +1,3 @@
-using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -18,19 +17,24 @@ public sealed class SchemaAdminApiTests : IClassFixture<ApiFixture>
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    /// <summary>Корневой XSD: включает второй файл, объявляет элемент и ключ.</summary>
-    private const string RootXsd = """
+    /// <summary>Схема: два поля, ключ и предел длины — по ней видно каталог и дифф.</summary>
+    private const string NoteXsd = """
         <?xml version="1.0" encoding="utf-8"?>
         <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
                    targetNamespace="urn:memorandum:note:01.11"
                    xmlns="urn:memorandum:note:01.11"
+                   xmlns:t="urn:memorandum:note:01.11"
                    elementFormDefault="qualified">
-          <xs:include schemaLocation="common/types.xsd" />
+          <xs:simpleType name="Код">
+            <xs:restriction base="xs:string">
+              <xs:maxLength value="20" />
+            </xs:restriction>
+          </xs:simpleType>
           <xs:element name="Документ">
             <xs:complexType>
               <xs:sequence>
                 <xs:element name="Площадь" type="xs:decimal" minOccurs="0" />
-                <xs:element name="Код" type="Код" minOccurs="0" />
+                <xs:element name="Код" type="t:Код" minOccurs="0" />
               </xs:sequence>
             </xs:complexType>
             <xs:key name="КодКлюч">
@@ -41,25 +45,22 @@ public sealed class SchemaAdminApiTests : IClassFixture<ApiFixture>
         </xs:schema>
         """;
 
-    private const string IncludedXsd = """
+    /// <summary>Схема с другим набором полей: по диффу видно, что добавилось и ушло.</summary>
+    private const string ChangedXsd = """
         <?xml version="1.0" encoding="utf-8"?>
         <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
                    targetNamespace="urn:memorandum:note:01.11"
+                   xmlns="urn:memorandum:note:01.11"
                    elementFormDefault="qualified">
-          <xs:simpleType name="Код">
-            <xs:restriction base="xs:string">
-              <xs:maxLength value="20" />
-            </xs:restriction>
-          </xs:simpleType>
+          <xs:element name="Документ">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:element name="Площадь" type="xs:decimal" />
+                <xs:element name="Наименование" type="xs:string" />
+              </xs:sequence>
+            </xs:complexType>
+          </xs:element>
         </xs:schema>
-        """;
-
-    /// <summary>Два поля: площадь и наименование — по ним видно каталог и дифф.</summary>
-    private const string Fields = """
-            { "fieldId": "tep.area", "section": "tep", "label": "Площадь", "kind": "Number",
-              "required": true, "sortOrder": 1, "xmlPath": "/Документ/Площадь", "min": 1 },
-            { "fieldId": "object.name", "section": "object", "label": "Наименование", "kind": "String",
-              "required": true, "sortOrder": 1, "xmlPath": "/Документ/Наименование" }
         """;
 
     private readonly ApiFixture _fixture;
@@ -76,7 +77,7 @@ public sealed class SchemaAdminApiTests : IClassFixture<ApiFixture>
     {
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
         var code = NewCode();
-        await UploadAsync(session, code, Fields);
+        await UploadAsync(session, code, NoteXsd);
 
         using var compile = await session.PostAsync($"/api/v1/admin/schema-versions/{code}/compile", body: null);
 
@@ -111,7 +112,7 @@ public sealed class SchemaAdminApiTests : IClassFixture<ApiFixture>
         // Комплект загружает администратор сервиса, а читать каталог пробует обычный участник.
         var (admin, _) = await SessionWithUserAsync(serviceAdmin: true);
         var code = NewCode();
-        await UploadAsync(admin, code, Fields);
+        await UploadAsync(admin, code, NoteXsd);
 
         var (session, _) = await SessionWithUserAsync();
 
@@ -127,9 +128,9 @@ public sealed class SchemaAdminApiTests : IClassFixture<ApiFixture>
     {
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
         var code = NewCode();
-        await UploadAsync(session, code, Fields);
+        await UploadAsync(session, code, NoteXsd);
 
-        using var file = await session.GetAsync($"/api/v1/admin/schema-versions/{code}/files/main.xsd");
+        using var file = await session.GetAsync($"/api/v1/admin/schema-versions/{code}/files/note.xsd");
 
         Assert.Equal(HttpStatusCode.OK, file.StatusCode);
         Assert.NotNull(file.Headers.ETag);
@@ -149,14 +150,8 @@ public sealed class SchemaAdminApiTests : IClassFixture<ApiFixture>
         var from = NewCode("02");
         var to = NewCode("03");
 
-        await UploadAsync(session, from, """
-                { "fieldId": "tep.area", "section": "tep", "label": "Площадь", "kind": "Number",
-                  "required": true, "sortOrder": 1, "min": 1 },
-                { "fieldId": "tep.gone", "section": "tep", "label": "Ушедшее", "kind": "String",
-                  "required": false, "sortOrder": 2 }
-            """);
-
-        await UploadAsync(session, to, Fields);
+        await UploadAsync(session, from, NoteXsd);
+        await UploadAsync(session, to, ChangedXsd);
 
         using var diff = await session.GetAsync($"/api/v1/admin/schema-versions/{to}/manifest/diff?from={from}");
 
@@ -165,8 +160,9 @@ public sealed class SchemaAdminApiTests : IClassFixture<ApiFixture>
         var items = await diff.Content.ReadFromJsonAsync<SchemaManifestDiffHttpResponse[]>(Json);
 
         Assert.NotNull(items);
-        Assert.Equal("removed", items.Single(item => item.FieldId == "tep.gone").State);
-        Assert.Equal("added", items.Single(item => item.FieldId == "object.name").State);
+        // Ушедшее поле и пришедшее: каталожные ключи — пути каталога из схемы.
+        Assert.Equal("removed", items.Single(item => item.FieldId == "Документ.Код").State);
+        Assert.Equal("added", items.Single(item => item.FieldId == "Документ.Наименование").State);
     }
 
     [Fact]
@@ -174,7 +170,7 @@ public sealed class SchemaAdminApiTests : IClassFixture<ApiFixture>
     {
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
         var code = NewCode();
-        await UploadAsync(session, code, Fields);
+        await UploadAsync(session, code, NoteXsd);
 
         // Обычный участник организации: манифест нужен для миграции, админских прав не требует.
         var member = await Session.StartAsync(Client);
@@ -190,7 +186,7 @@ public sealed class SchemaAdminApiTests : IClassFixture<ApiFixture>
 
         Assert.NotNull(manifest);
         Assert.Equal(code, manifest.SchemaCode);
-        Assert.Contains(manifest.Fields, field => field.FieldId == "tep.area");
+        Assert.Contains(manifest.Fields, field => field.FieldId == "Документ.Площадь");
         Assert.All(manifest.Fields, field => Assert.False(string.IsNullOrWhiteSpace(field.Label)));
     }
 
@@ -199,7 +195,7 @@ public sealed class SchemaAdminApiTests : IClassFixture<ApiFixture>
     {
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
         var code = NewCode();
-        await UploadAsync(session, code, Fields);
+        await UploadAsync(session, code, NoteXsd);
 
         using var patched = await PatchAsync(session, code, new()
         {
@@ -223,7 +219,7 @@ public sealed class SchemaAdminApiTests : IClassFixture<ApiFixture>
 
         // Комплект правкой сведений не меняется: файлы остались на месте.
         var files = await context.SchemaPackageFiles.CountAsync(file => file.SchemaVersionId == version.Id);
-        Assert.Equal(3, files);
+        Assert.Equal(1, files);
     }
 
     [Fact]
@@ -232,7 +228,7 @@ public sealed class SchemaAdminApiTests : IClassFixture<ApiFixture>
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
 
         var code = NewCode();
-        await UploadAsync(session, code, Fields);
+        await UploadAsync(session, code, NoteXsd);
 
         await using var before = _fixture.NewContext();
         var published = await before.SchemaVersions.SingleAsync(item => item.Code == code);
@@ -241,7 +237,7 @@ public sealed class SchemaAdminApiTests : IClassFixture<ApiFixture>
 
         using var second = await session.PostAsync(
             "/api/v1/admin/schema-versions",
-            (HttpContent)Form(ArchiveBytes(code, Fields), code));
+            (HttpContent)Form(NoteXsd, code));
 
         Assert.Equal(HttpStatusCode.OK, second.StatusCode);
 
@@ -256,16 +252,16 @@ public sealed class SchemaAdminApiTests : IClassFixture<ApiFixture>
     private static async Task<HttpResponseMessage> UploadAsync(
         Session session,
         string code,
-        string fields)
+        string xsd)
     {
         using var response = await session.PostAsync(
             "/api/v1/admin/schema-versions",
-            (HttpContent)Form(ArchiveBytes(code, fields), code));
+            (HttpContent)Form(xsd, code));
 
         var raw = await response.Content.ReadAsStringAsync();
         Assert.True(
             response.StatusCode is HttpStatusCode.Created or HttpStatusCode.OK,
-            $"Комплект {code} не загружен ({(int)response.StatusCode}): {raw}");
+            $"Схема {code} не загружена ({(int)response.StatusCode}): {raw}");
 
         return response;
     }
@@ -286,26 +282,8 @@ public sealed class SchemaAdminApiTests : IClassFixture<ApiFixture>
             form);
     }
 
-    /// <summary>Архив комплекта: корневой XSD, включаемый XSD и каталог полей версии.</summary>
-    private static byte[] ArchiveBytes(string code, string fields)
-    {
-        var manifest = $$"""
-            { "schemaCode": "{{code}}", "fields": [ {{fields}} ] }
-            """;
-
-        using var content = new MemoryStream();
-
-        using (var zip = new ZipArchive(content, ZipArchiveMode.Create, leaveOpen: true))
-        {
-            Write(zip, "main.xsd", RootXsd);
-            Write(zip, "common/types.xsd", IncludedXsd);
-            Write(zip, "manifest.json", manifest);
-        }
-
-        return content.ToArray();
-    }
-
-    private static MultipartFormDataContent Form(byte[] archive, string code)
+    /// <summary>Форма загрузки схемы: файл XSD и метаданные версии.</summary>
+    private static MultipartFormDataContent Form(string xsd, string code)
     {
         var form = new MultipartFormDataContent
         {
@@ -314,18 +292,11 @@ public sealed class SchemaAdminApiTests : IClassFixture<ApiFixture>
             { new StringContent("true"), "isActive" },
         };
 
-        var file = new ByteArrayContent(archive);
-        file.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
-        form.Add(file, "zip", "package.zip");
+        var file = new ByteArrayContent(Encoding.UTF8.GetBytes(xsd));
+        file.Headers.ContentType = new MediaTypeHeaderValue("application/xml");
+        form.Add(file, "xsd", "note.xsd");
 
         return form;
-    }
-
-    private static void Write(ZipArchive zip, string path, string content)
-    {
-        var entry = zip.CreateEntry(path);
-        using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
-        writer.Write(content);
     }
 
     /// <summary>Сеанс с вошедшим пользователем; при необходимости — администратор сервиса.</summary>

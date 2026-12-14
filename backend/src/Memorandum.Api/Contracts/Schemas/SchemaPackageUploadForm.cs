@@ -2,14 +2,25 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace Memorandum.Api.Contracts.Schemas;
 
-/// <summary>Multipart-форма загрузки комплекта: архив и метаданные версии.</summary>
+/// <summary>Multipart-форма загрузки схемы: файл XSD и метаданные версии.</summary>
 /// <remarks>
-/// Поле <c>zip</c> — архив с XSD, XSL и <c>manifest.json</c>; <c>code</c> — код версии;
-/// <c>title</c> — название редакции; <c>effectiveFrom</c> — дата начала действия;
-/// <c>isActive</c> и <c>isDefault</c> — доступность для новых документов.
+/// Поле <c>xsd</c> — схема документа, единственный источник шаблона формы;
+/// архив (<c>zip</c>) и манифест не принимаются;
+/// <c>code</c> — код версии; <c>kind</c> — код вида документа, <c>kindTitle</c> — его
+/// название для списков; <c>rootSection</c> — корневой элемент формы, если в схеме
+/// их несколько; <c>effectiveFrom</c> — дата начала действия; <c>isActive</c>
+/// и <c>isDefault</c> — доступность для новых документов.
 /// </remarks>
 public sealed class SchemaPackageUploadForm
 {
+    /// <summary>Схема документа: файл <c>.xsd</c>.</summary>
+    [FromForm(Name = "xsd")]
+    public IFormFile? Xsd { get; init; }
+
+    /// <summary>
+    /// Архив комплекта. Поле принимается только затем, чтобы ответить подсказкой:
+    /// источник шаблона — схема, архив не разбирается.
+    /// </summary>
     [FromForm(Name = "zip")]
     public IFormFile? Zip { get; init; }
 
@@ -19,6 +30,14 @@ public sealed class SchemaPackageUploadForm
     /// <summary>Вид документа: code уникален внутри вида. Пусто — пояснительная записка.</summary>
     [FromForm(Name = "kind")]
     public string? Kind { get; init; }
+
+    /// <summary>Название вида документа: так его увидят в списках и карточке.</summary>
+    [FromForm(Name = "kindTitle")]
+    public string? KindTitle { get; init; }
+
+    /// <summary>Корневой элемент формы: элементы вне него в каталог не попадают.</summary>
+    [FromForm(Name = "rootSection")]
+    public string? RootSection { get; init; }
 
     [FromForm(Name = "title")]
     public string? Title { get; init; }

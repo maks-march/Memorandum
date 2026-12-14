@@ -5,6 +5,8 @@ namespace Memorandum.Api.Contracts.Schemas;
 /// <summary>Версия схемы с состоянием комплекта: ответ на загрузку архива.</summary>
 /// <param name="Code">Код версии.</param>
 /// <param name="Title">Название редакции.</param>
+/// <param name="Kind">Вид документа: код для запросов.</param>
+/// <param name="KindTitle">Название вида для списков и карточки.</param>
 /// <param name="EffectiveFrom">С какой даты действует.</param>
 /// <param name="PublishedAt">Когда комплект опубликован; <c>null</c> — не опубликован.</param>
 /// <param name="IsActive">Доступна для новых документов.</param>
@@ -22,6 +24,8 @@ namespace Memorandum.Api.Contracts.Schemas;
 public sealed record SchemaVersionDetailsHttpResponse(
     string Code,
     string Title,
+    string Kind,
+    string KindTitle,
     DateTime EffectiveFrom,
     DateTime? PublishedAt,
     bool IsActive,
@@ -41,6 +45,8 @@ public sealed record SchemaVersionDetailsHttpResponse(
         new(
             dto.Code,
             dto.Title,
+            dto.Kind,
+            dto.KindTitle,
             dto.EffectiveFrom,
             dto.PublishedAt,
             dto.IsActive,

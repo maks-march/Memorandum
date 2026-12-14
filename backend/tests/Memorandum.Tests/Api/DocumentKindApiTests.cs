@@ -39,10 +39,14 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     {
         var (session, _) = await SignInAsync();
 
-        using var response = await session.GetAsync("/api/v1/schema-versions?kind=treaty");
+        // Вид — произвольная строка администратора, но форма кода проверяется:
+        // «treaty» — верный код, а с пробелом и кириллицей — уже ошибка ввода.
+        using var malformed = await session.GetAsync("/api/v1/schema-versions?kind=" + Uri.EscapeDataString("Экспертное заключение"));
+        using var valid = await session.GetAsync("/api/v1/schema-versions?kind=treaty");
 
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Contains("INVALID_FORMAT", await response.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.BadRequest, malformed.StatusCode);
+        Assert.Contains("INVALID_FORMAT", await malformed.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.OK, valid.StatusCode);
     }
 
     [Fact]
@@ -113,7 +117,7 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     [Fact]
     public async Task Section_outside_manifest_is_rejected()
     {
-        var (session, documentId, _) = await CreateDocumentAsync(DocumentKind.Conclusion);
+        var (session, documentId, _) = await CreateDocumentAsync(DocumentKinds.Conclusion);
 
         using var response = await session.SendAsync(
             HttpMethod.Put,
@@ -127,7 +131,7 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     [Fact]
     public async Task Section_from_manifest_is_saved()
     {
-        var (session, documentId, _) = await CreateDocumentAsync(DocumentKind.Conclusion);
+        var (session, documentId, _) = await CreateDocumentAsync(DocumentKinds.Conclusion);
 
         using var response = await session.SendAsync(
             HttpMethod.Put,
@@ -146,7 +150,7 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     [Fact]
     public async Task Document_list_reports_kind_of_document()
     {
-        var (session, _, projectId) = await CreateDocumentAsync(DocumentKind.Conclusion);
+        var (session, _, projectId) = await CreateDocumentAsync(DocumentKinds.Conclusion);
 
         using var response = await session.GetAsync($"/api/v1/documents?projectId={projectId}");
 
@@ -179,7 +183,7 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
         await CreateServiceAdminDocumentAsync(session, userId);
 
         using var all = await session.GetAsync("/api/v1/admin/documents?kind=conclusion");
-        using var unknown = await session.GetAsync("/api/v1/admin/documents?kind=treaty");
+        using var unknown = await session.GetAsync("/api/v1/admin/documents?kind=" + Uri.EscapeDataString("Вид документа"));
 
         var page = await all.Content.ReadFromJsonAsync<AdminDocumentPageHttpResponse>(Json);
 
@@ -268,6 +272,52 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
+    [Fact]
+    public async Task Kinds_endpoint_lists_only_kinds_with_active_versions()
+    {
+        await SeedAsync();
+        var (session, _) = await SignInAsync();
+
+        using var response = await session.GetAsync("/api/v1/document-kinds");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var kinds = await response.Content.ReadFromJsonAsync<DocumentKindHttpResponse[]>(Json);
+
+        Assert.NotNull(kinds);
+
+        // Встроенные виды первыми: у них название из домена, у загруженных — из версии.
+        var note = Assert.Single(kinds!, kind => kind.Code == "explanatory-note");
+        var conclusion = Assert.Single(kinds!, kind => kind.Code == "conclusion");
+
+        Assert.Equal("Пояснительная записка", note.Title);
+        Assert.Equal("Заключение экспертизы", conclusion.Title);
+        Assert.True(
+            Array.FindIndex(kinds, kind => kind.Code == "explanatory-note")
+            < Array.FindIndex(kinds, kind => kind.Code == "conclusion"));
+    }
+
+    [Fact]
+    public async Task Version_details_report_kind_and_title()
+    {
+        var (session, userId) = await SignInAsync();
+        await SeedAsync();
+        await CreateServiceAdminDocumentAsync(session, userId);
+
+        using var response = await session.GetAsync($"/api/v1/schema-versions/{ConclusionCode}/manifest?kind=conclusion");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        // Название вида есть и в карточке версии админки: у загруженного вида оно своё.
+        using var versions = await session.GetAsync("/api/v1/admin/schema-versions");
+        var list = await versions.Content.ReadFromJsonAsync<AdminSchemaVersionHttpResponse[]>(Json);
+
+        var conclusion = list!.Single(version => version.Code == ConclusionCode);
+
+        Assert.Equal("conclusion", conclusion.Kind);
+        Assert.Equal("Заключение экспертизы", conclusion.KindTitle);
+    }
+
     /// <summary>Сеанс вошедшего пользователя и его идентификатор: роль выдаётся по нему.</summary>
     private async Task<(Session Session, long UserId)> SignInAsync()
     {
@@ -281,7 +331,7 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     }
 
     /// <summary>Созданный документ вида: сеанс, идентификаторы документа и проекта.</summary>
-    private async Task<(Session Session, long DocumentId, long ProjectId)> CreateDocumentAsync(DocumentKind kind)
+    private async Task<(Session Session, long DocumentId, long ProjectId)> CreateDocumentAsync(string kind)
     {
         await SeedAsync();
 
@@ -297,11 +347,11 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
             $"/api/v1/projects/{projectId}/documents",
             new
             {
-                title = kind == DocumentKind.Conclusion
+                title = kind == DocumentKinds.Conclusion
                     ? $"Заключение {Guid.NewGuid():N}"
                     : $"Записка {Guid.NewGuid():N}",
-                schemaCode = kind == DocumentKind.Conclusion ? ConclusionCode : NoteCode,
-                kind = DocumentKinds.ToCode(kind),
+                schemaCode = kind == DocumentKinds.Conclusion ? ConclusionCode : NoteCode,
+                kind = kind,
             });
 
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
@@ -329,7 +379,7 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
             {
                 title = $"Заключение {Guid.NewGuid():N}",
                 schemaCode = ConclusionCode,
-                kind = DocumentKinds.ToCode(DocumentKind.Conclusion),
+                kind = DocumentKinds.Conclusion,
             });
 
         var raw = await response.Content.ReadAsStringAsync();
@@ -371,7 +421,7 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
 
         var now = DateTime.UtcNow;
 
-        var note = SchemaVersion.Register(DocumentKinds.Default, NoteCode, "Редакция 02.31", now, now, "test");
+        var note = SchemaVersion.Register(DocumentKinds.Default, "Пояснительная записка", NoteCode, "Редакция 02.31", now, now, "test");
         note.MarkCompiled(
             "main.xsd",
             "urn:note",
@@ -379,7 +429,7 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
             now,
             "test");
 
-        var conclusion = SchemaVersion.Register(DocumentKind.Conclusion, ConclusionCode, "Редакция 02.32", now, now, "test");
+        var conclusion = SchemaVersion.Register(DocumentKinds.Conclusion, "Заключение экспертизы", ConclusionCode, "Редакция 02.32", now, now, "test");
         conclusion.MarkCompiled(
             "main.xsd",
             "urn:conclusion",

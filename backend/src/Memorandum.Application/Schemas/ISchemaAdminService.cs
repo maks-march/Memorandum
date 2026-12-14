@@ -53,7 +53,7 @@ public interface ISchemaAdminService
         string? kind = null,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Файл комплекта по пути внутри архива; неизвестный путь — 404.</summary>
+    /// <summary>Файл схемы по пути внутри комплекта; неизвестный путь — 404.</summary>
     Task<Result<SchemaPackageContentDto>> GetFileAsync(
         string code,
         string path,

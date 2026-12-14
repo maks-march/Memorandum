@@ -4,6 +4,11 @@ using Memorandum.Domain.Schemas;
 
 namespace Memorandum.Application.Abstractions;
 
+/// <summary>Вид документа в перечне: код и название для формы.</summary>
+/// <param name="Code">Код вида: <c>explanatory-note</c>.</param>
+/// <param name="Title">Название вида: у версии своё, у встроенного — из домена.</param>
+public sealed record DocumentKindItem(string Code, string Title);
+
 public interface ISchemaVersionRepository : IRepository<SchemaVersion>
 {
     /// <summary>
@@ -11,7 +16,7 @@ public interface ISchemaVersionRepository : IRepository<SchemaVersion>
     /// иначе «01.07» вернул бы одну из двух редакций молча.
     /// </summary>
     Task<SchemaVersion?> GetByCodeAsync(
-        DocumentKind kind,
+        string kind,
         string code,
         CancellationToken cancellationToken = default);
 
@@ -20,7 +25,7 @@ public interface ISchemaVersionRepository : IRepository<SchemaVersion>
     /// <c>null</c> — все виды (админский перечень), иначе — только указанный вид.
     /// </summary>
     Task<IReadOnlyList<SchemaVersion>> GetActiveAsync(
-        DocumentKind? kind = null,
+        string? kind = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -28,7 +33,7 @@ public interface ISchemaVersionRepository : IRepository<SchemaVersion>
     /// в одном запросе с версией.
     /// </summary>
     Task<SchemaVersion?> GetWithPackageAsync(
-        DocumentKind kind,
+        string kind,
         string code,
         CancellationToken cancellationToken = default);
 
@@ -39,5 +44,11 @@ public interface ISchemaVersionRepository : IRepository<SchemaVersion>
     Task<IReadOnlyList<SchemaVersion>> GetAllAsync(CancellationToken cancellationToken = default);
 
     /// <summary>Версия по умолчанию для вида: подставляется в форму создания документа.</summary>
-    Task<SchemaVersion?> GetDefaultAsync(DocumentKind kind, CancellationToken cancellationToken = default);
+    Task<SchemaVersion?> GetDefaultAsync(string kind, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Виды документа, у которых есть активные версии: перечень для формы создания
+    /// документа. Название вида — из версии, у встроенных видов — из домена.
+    /// </summary>
+    Task<IReadOnlyList<DocumentKindItem>> GetKindsAsync(CancellationToken cancellationToken = default);
 }

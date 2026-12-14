@@ -15,11 +15,14 @@ public sealed class SchemaVersionConfiguration : IEntityTypeConfiguration<Schema
         // Вид документа — часть идентификатора версии: код «01.07» бывает у ПЗ и у заключения.
         builder.Property(version => version.Kind)
             .HasColumnName("kind")
-            .HasMaxLength(SchemaVersion.KindMaxLength)
-            .HasConversion(
-                kind => DocumentKinds.ToCode(kind),
-                code => DocumentKinds.ParseOrThrow(code))
+            .HasMaxLength(DocumentKinds.CodeMaxLength)
             .IsRequired();
+
+        // Название вида задаёт администратор при загрузке: у встроенных видов
+        // оно берётся из домена, поэтому колонка необязательна.
+        builder.Property(version => version.KindTitle)
+            .HasColumnName("kind_title")
+            .HasMaxLength(DocumentKinds.TitleMaxLength);
 
         builder.Property(version => version.Code)
             .HasColumnName("code")

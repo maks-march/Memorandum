@@ -160,7 +160,7 @@ public sealed class FormManifestApiTests : IClassFixture<ApiFixture>
             return;
 
         var now = DateTime.UtcNow;
-        var schema = SchemaVersion.Register(DocumentKinds.Default, Code, "Редакция 01.21", now, now, "test");
+        var schema = SchemaVersion.Register(DocumentKinds.Default, null, Code, "Редакция 01.21", now, now, "test");
 
         schema.Publish(
             new string('a', 64),

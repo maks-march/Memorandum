@@ -78,7 +78,7 @@ public sealed class SchemaVersionsApiTests : IClassFixture<ApiFixture>
             if (await context.SchemaVersions.AnyAsync(version => version.Code == code))
                 continue;
 
-            var version = SchemaVersion.Register(DocumentKinds.Default, code, $"Редакция {code}", now, now, "test");
+            var version = SchemaVersion.Register(DocumentKinds.Default, null, code, $"Редакция {code}", now, now, "test");
 
             if (code == "01.07")
                 version.MarkDefault(now, "test");

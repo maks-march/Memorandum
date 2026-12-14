@@ -106,7 +106,7 @@ public sealed class DocumentService(
             return Result<DocumentListItemDto>.Failure(TitleDuplicate());
 
         // Вид берётся из запроса, иначе — по умолчанию (ПЗ): старый клиент его не передаёт.
-        DocumentKind kind;
+        string kind;
 
         try
         {
@@ -124,7 +124,7 @@ public sealed class DocumentService(
         if (schema is null)
             return Result<DocumentListItemDto>.Failure(Error.Business(
                 ErrorCodes.SchemaNotFound,
-                $"Версия схемы {request.SchemaCode} для вида {DocumentKinds.ToCode(kind)} не найдена."));
+                $"Версия схемы {request.SchemaCode} для вида {kind} не найдена."));
 
         var organization = await organizations.GetByIdAsync(membership.OrganizationId, cancellationToken);
 
@@ -268,8 +268,8 @@ public sealed class DocumentService(
             DocumentStatusCodes.ToCode(item.Document.Status),
             item.Document.SchemaVersion?.Code ?? string.Empty,
             item.Document.UpdatedAt,
-            DocumentKinds.ToCode(item.Document.Kind),
-            DocumentKinds.ToTitle(item.Document.Kind));
+            item.Document.Kind,
+            item.Document.SchemaVersion?.TitleOfKind ?? DocumentKinds.ToTitle(item.Document.Kind) ?? item.Document.Kind);
 
     /// <summary>Разбор статуса: наружу и внутрь — один и тот же код (<c>has_errors</c>).</summary>
     /// <remarks>

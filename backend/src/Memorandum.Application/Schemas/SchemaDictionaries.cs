@@ -1,14 +1,11 @@
-using Memorandum.Application.Common;
-using System.Xml;
+using System.Xml.Schema;
 using Memorandum.Domain.Documents;
 using Memorandum.Domain.Schemas;
 
 namespace Memorandum.Application.Schemas;
 
-/// <summary>
-/// Значение справочника, выгруженное из XSD комплекта.
-/// </summary>
-/// <param name="Code">Код справочника: <c>land-categories</c>, <c>document-types</c>.</param>
+/// <summary>Значение справочника, выгруженное из XSD версии.</summary>
+/// <param name="Code">Код справочника: <c>landcategorytype</c>, <c>documenttypes</c>.</param>
 /// <param name="Name">Наименование справочника для каталога <c>GET /dictionaries</c>.</param>
 /// <param name="Value">Код значения: то, что попадает в документ и в XML.</param>
 /// <param name="Label">Подпись значения в списке.</param>
@@ -26,8 +23,8 @@ public sealed record SchemaDictionaryValue(
 /// </summary>
 /// <remarks>
 /// Часть словарей объявлена доменом (<c>work-types</c>, <c>object-kinds</c>): их значения
-/// не зависят от редакции схемы и живут в коде. Остальные приходят из XSD — у 01.06 и
-/// 01.07 они отличаются, поэтому хранятся вместе с версией схемы и не правятся вручную.
+/// не зависят от редакции схемы и живут в коде. Остальные приходят из XSD — у редакций
+/// они отличаются, поэтому хранятся вместе с версией схемы и вручную не правятся.
 /// </remarks>
 public static class SchemaDictionaries
 {
@@ -39,8 +36,8 @@ public static class SchemaDictionaries
     };
 
     /// <summary>
-    /// Словари, которые выводятся из каталога полей, когда в XSD нет перечисления:
-    /// значения приходят из справочников сервиса (регионы, ОКТМО, единицы, ТЭП).
+    /// Словари, которые строятся по справочникам сервиса, когда в XSD нет перечисления:
+    /// регионы, ОКТМО, единицы измерения, ТЭП.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> Service = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -66,161 +63,90 @@ public static class SchemaDictionaries
         ["normative-documents"] = "Нормативные документы",
     };
 
-    /// <summary>Код справочника по разделу: подсказка, когда поле не назвало его само.</summary>
-    private static readonly IReadOnlyDictionary<string, string> BySection = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-    {
-        [DocumentSections.ToCode(DocumentSectionCode.Object)] = "land-categories",
-        [DocumentSections.ToCode(DocumentSectionCode.Participants)] = "participant-roles",
-        [DocumentSections.ToCode(DocumentSectionCode.Basis)] = "document-types",
-    };
-
     /// <summary>Словари, которые приходят из XSD: по ним контур правил читает значения.</summary>
     public static IReadOnlyCollection<string> KnownCodes => Known.Keys.ToArray();
 
     /// <summary>Наименования справочников: постоянные схемы и домена.</summary>
-    public static bool TryGetTitle(string code, out string title) => Known.TryGetValue(code, out title!) || Domain.TryGetValue(code, out title!);
+    public static bool TryGetTitle(string code, out string title) =>
+        Known.TryGetValue(code, out title!) || Domain.TryGetValue(code, out title!);
 
     /// <summary>
-    /// Выгружает значения справочников из XSD. Перечисление берётся первым по порядку
-    /// объявления; коды словарей закреплены перечнем дополнения, потому что имена
-    /// типов в XSD меняются от редакции к редакции.
+    /// Справочники скомпилированной схемы: перечисления её простых типов в порядке
+    /// объявления. Код — имя типа строчными, как его называет поле каталога.
     /// </summary>
-    public static IReadOnlyList<SchemaDictionaryValue> Extract(
-        IReadOnlyList<SchemaPackageEntry> entries,
-        IReadOnlyList<SchemaField> fields)
+    public static IReadOnlyList<SchemaDictionaryValue> Extract(XmlSchema schema)
     {
-        var enumerations = ReadEnumerations(entries);
-
-        if (enumerations.Count == 0)
-            return [];
-
-        var names = CandidateCodes(fields)
-            .Where(code => !Domain.ContainsKey(code))
-            .ToArray();
-
-        if (names.Length == 0)
-            return [];
+        ArgumentNullException.ThrowIfNull(schema);
 
         var result = new List<SchemaDictionaryValue>();
-        var limit = Math.Min(names.Length, enumerations.Count);
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        for (var index = 0; index < limit; index++)
+        foreach (var type in schema.SchemaTypes.Values.OfType<XmlSchemaSimpleType>())
         {
-            var (name, values) = enumerations[index];
-            var code = names[index];
+            var code = SchemaFieldCatalog.Slug(type.QualifiedName.Name);
+            var values = Values(type);
 
-            for (var order = 0; order < values.Count; order++)
-            {
-                var (value, label) = values[order];
+            if (code.Length == 0 || values.Count == 0 || !used.Add(code))
+                continue;
 
-                result.Add(new SchemaDictionaryValue(
-                    code,
-                    Known.TryGetValue(code, out var title) ? title : name,
-                    value,
-                    label,
-                    order + 1));
-            }
+            var title = TryGetTitle(code, out var known) ? known : Documentation(type) ?? code;
+
+            for (var index = 0; index < values.Count; index++)
+                result.Add(new SchemaDictionaryValue(code, title, values[index].Value, values[index].Label, index + 1));
         }
 
         return result;
     }
 
     /// <summary>
-    /// Коды словарей, которые нужны форме: сначала объявленные полями каталога,
-    /// затем постоянный перечень, затем подсказка по разделу.
+    /// Значения перечисления типа: ближайшее <c>xs:restriction</c> по цепочке базовых
+    /// типов. Подпись — из <c>xs:documentation</c> значения, иначе само значение.
     /// </summary>
-    private static IReadOnlyList<string> CandidateCodes(IReadOnlyList<SchemaField> fields)
+    internal static IReadOnlyList<(string Value, string Label)> Values(XmlSchemaSimpleType type)
     {
-        var codes = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<(string Value, string Label)>();
+        var seen = new HashSet<XmlSchemaType>();
+        var current = type;
 
-        void Add(string? code)
+        while (current is not null && seen.Add(current))
         {
-            if (!string.IsNullOrWhiteSpace(code) && seen.Add(code.Trim()))
-                codes.Add(code.Trim());
-        }
+            if (current.Content is not XmlSchemaSimpleTypeRestriction restriction)
+                return result;
 
-        foreach (var field in fields)
-        {
-            // Справочники сервиса (регионы, ОКТМО) приходят не из XSD.
-            if (!string.IsNullOrWhiteSpace(field.Dictionary) && !Service.ContainsKey(field.Dictionary))
-                Add(field.Dictionary);
-        }
-
-        foreach (var code in Known.Keys)
-            Add(code);
-
-        foreach (var field in fields)
-        {
-            if (!string.IsNullOrWhiteSpace(field.Dictionary) || field.Kind is not (FieldKind.Reference or FieldKind.String))
-                continue;
-
-            if (BySection.TryGetValue(field.Section, out var code))
-                Add(code);
-        }
-
-        return codes;
-    }
-
-    /// <summary>
-    /// Перечисления XSD в порядке объявления: значения и их подписи из <c>xs:annotation</c>.
-    /// </summary>
-    private static List<(string Name, List<(string Value, string Label)> Values)> ReadEnumerations(
-        IReadOnlyList<SchemaPackageEntry> entries)
-    {
-        var result = new List<(string, List<(string, string)>)>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-
-        foreach (var entry in entries.Where(entry => entry.Kind == SchemaFileKind.Xsd))
-        {
-            XmlDocument document;
-
-            try
+            foreach (var facet in restriction.Facets.OfType<XmlSchemaEnumerationFacet>())
             {
-                document = new XmlDocument { XmlResolver = null };
+                var value = facet.Value?.Trim();
 
-                using var stream = new MemoryStream(entry.Content);
-                using var reader = XmlReader.Create(stream, SafeXml.ReaderSettings());
-
-                document.Load(reader);
-            }
-            catch (XmlException)
-            {
-                // Некомпилируемый файл уже отсеян компиляцией набора: здесь он просто пропускается.
-                continue;
-            }
-
-            foreach (XmlNode node in document.SelectNodes("//*[local-name()='simpleType']")!)
-            {
-                var name = node.Attributes?["name"]?.Value ?? string.Empty;
-
-                if (!seen.Add($"{entry.Path}:{name}"))
+                if (string.IsNullOrEmpty(value))
                     continue;
 
-                var values = new List<(string Value, string Label)>();
+                var label = facet.Annotation?.Items.OfType<XmlSchemaDocumentation>()
+                    .Select(documentation => Whitespace(string.Concat((documentation.Markup ?? []).Select(node => node!.InnerText))))
+                    .FirstOrDefault(text => text.Length > 0);
 
-                foreach (XmlNode restriction in node.SelectNodes("*[local-name()='restriction']")!)
-                {
-                    foreach (XmlNode enumeration in restriction.SelectNodes("*[local-name()='enumeration']")!)
-                    {
-                        var value = enumeration.Attributes?["value"]?.Value?.Trim();
-
-                        if (string.IsNullOrEmpty(value))
-                            continue;
-
-                        var label = enumeration
-                            .SelectSingleNode(".//*[local-name()='appinfo'] | .//*[local-name()='documentation']")
-                            ?.InnerText.Trim();
-
-                        values.Add((value, string.IsNullOrWhiteSpace(label) ? value : label));
-                    }
-                }
-
-                if (values.Count > 0)
-                    result.Add((name, values));
+                if (!Exists(value))
+                    result.Add((value, label ?? value));
             }
+
+            if (result.Count > 0)
+                return result;
+
+            current = restriction.BaseTypeName.Name is { Length: > 0 }
+                ? null
+                : restriction.BaseType as XmlSchemaSimpleType;
         }
 
         return result;
+
+        bool Exists(string value) => result.Exists(item => string.Equals(item.Value, value, StringComparison.Ordinal));
     }
+
+    /// <summary>Пояснение типа: подпись перечисления, если кода нет в известных.</summary>
+    private static string? Documentation(XmlSchemaAnnotated annotated) =>
+        annotated?.Annotation?.Items.OfType<XmlSchemaDocumentation>()
+            .Select(documentation => Whitespace(string.Concat((documentation.Markup ?? []).Select(node => node!.InnerText))))
+            .FirstOrDefault(text => text.Length > 0);
+
+    private static string Whitespace(string text) =>
+        string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 }

@@ -220,7 +220,7 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
             cancellationToken);
 
     public Task<int> CountBySchemaAsync(
-        DocumentKind kind,
+        string kind,
         string schemaCode,
         CancellationToken cancellationToken = default) =>
         Set.AsNoTracking()

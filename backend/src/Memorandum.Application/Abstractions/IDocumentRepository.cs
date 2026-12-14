@@ -35,7 +35,7 @@ public sealed record DocumentPage(IReadOnlyList<DocumentListItem> Items, int Tot
 /// <summary>Фильтры админского перечня: организации в условии нет — смотрит администратор сервиса.</summary>
 public sealed record DocumentAdminQuery(
     DocumentStatus? Status = null,
-    DocumentKind? Kind = null,
+    string? Kind = null,
     long? ProjectId = null,
     long? OrganizationId = null,
     string? SchemaCode = null,
@@ -78,7 +78,7 @@ public interface IDocumentRepository : IRepository<Document>
     /// </summary>
     /// <summary>Сколько документов заполняется по версии: код версии уникален внутри вида.</summary>
     Task<int> CountBySchemaAsync(
-        Memorandum.Domain.Documents.DocumentKind kind,
+        string kind,
         string schemaCode,
         CancellationToken cancellationToken = default);
 

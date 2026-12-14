@@ -87,7 +87,7 @@ public sealed record SchemaPackageFileDto(string Kind, string Path, long SizeByt
 
 /// <summary>
 /// Версия схемы целиком: состояние публикации и файлы комплекта.
-/// Нужна админке сервиса после загрузки архива и при разборе ошибок компиляции.
+/// Нужна админке сервиса после загрузки схемы и при разборе ошибок компиляции.
 /// </summary>
 /// <param name="Code">Код версии.</param>
 /// <param name="Title">Название редакции.</param>
@@ -105,6 +105,8 @@ public sealed record SchemaPackageFileDto(string Kind, string Path, long SizeByt
 public sealed record SchemaVersionDetailsDto(
     string Code,
     string Title,
+    string Kind,
+    string KindTitle,
     DateTime EffectiveFrom,
     DateTime? PublishedAt,
     bool IsActive,
@@ -120,8 +122,20 @@ public sealed record SchemaVersionDetailsDto(
     DateTime? EffectiveTo = null,
     bool IsPublic = true);
 
+/// <summary>Вид документа в перечне API: код и название.</summary>
+/// <param name="Code">Код вида: <c>explanatory-note</c>, <c>expert-opinion</c>.</param>
+/// <param name="Title">Название вида для списка и формы.</param>
+public sealed record DocumentKindDto(string Code, string Title);
+
 public interface ISchemaVersionService
 {
+    /// <summary>
+    /// Виды документа, у которых есть активные версии схемы: встроенные первыми,
+    /// остальные — по коду. Перечень нужен форме создания документа.
+    /// </summary>
+    Task<Result<IReadOnlyList<DocumentKindDto>>> GetKindsAsync(
+        CancellationToken cancellationToken = default);
+
     /// <summary>
     /// Активные версии: по ним можно создавать документы. <paramref name="kind"/> —
     /// вид документа; <c>null</c> — все виды (совместимость со старым клиентом).

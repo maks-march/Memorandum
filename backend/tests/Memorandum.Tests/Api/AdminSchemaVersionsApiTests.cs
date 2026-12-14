@@ -1,5 +1,3 @@
-using Memorandum.Domain.Documents;
-using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -7,27 +5,36 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Memorandum.Api.Contracts.Schemas;
+using Memorandum.Domain.Documents;
 using Memorandum.Domain.Schemas;
-using Memorandum.Domain.Users;
 using Memorandum.Tests.Infrastructure;
 
 namespace Memorandum.Tests.Infrastructure.Api;
 
-/// <summary>HTTP-контракт загрузки комплекта схемы: архив, компиляция, каталог полей.</summary>
+/// <summary>
+/// HTTP-контракт загрузки схемы: файл XSD, компиляция и каталог полей из структуры.
+/// </summary>
+/// <remarks>
+/// Источник шаблона — только схема: архив и манифест не принимаются, поля собираются
+/// по объявлениям элементов, поэтому и проверки здесь про схему, а не про архив.
+/// </remarks>
 public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    private const string RootXsd = """
+    private const string NoteXsd = """
         <?xml version="1.0" encoding="utf-8"?>
         <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
                    targetNamespace="urn:memorandum:note:01.08"
                    xmlns="urn:memorandum:note:01.08"
                    elementFormDefault="qualified">
-          <xs:include schemaLocation="common/types.xsd" />
           <xs:element name="Документ">
+            <xs:annotation><xs:documentation>Пояснительная записка</xs:documentation></xs:annotation>
             <xs:complexType>
               <xs:sequence>
+                <xs:element name="Наименование" type="xs:string">
+                  <xs:annotation><xs:documentation>Наименование объекта</xs:documentation></xs:annotation>
+                </xs:element>
                 <xs:element name="Площадь" type="xs:decimal" minOccurs="0" />
               </xs:sequence>
             </xs:complexType>
@@ -35,24 +42,18 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
         </xs:schema>
         """;
 
-    private const string IncludedXsd = """
+    /// <summary>Схема без targetNamespace: так выгружается XSD Минстроя.</summary>
+    private const string NoNamespaceXsd = """
         <?xml version="1.0" encoding="utf-8"?>
-        <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
-                   targetNamespace="urn:memorandum:note:01.08"
-                   elementFormDefault="qualified">
-          <xs:simpleType name="Код">
-            <xs:restriction base="xs:string">
-              <xs:maxLength value="20" />
-            </xs:restriction>
-          </xs:simpleType>
+        <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+          <xs:element name="Документ">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:element name="Номер" type="xs:string" />
+              </xs:sequence>
+            </xs:complexType>
+          </xs:element>
         </xs:schema>
-        """;
-
-    private const string Manifest = """
-        [
-          { "fieldId": "tep.area", "section": "tep", "label": "Площадь", "kind": "Number", "required": true, "sortOrder": 1 },
-          { "fieldId": "object.name", "section": "object", "label": "Наименование", "kind": "String", "required": true, "sortOrder": 1 }
-        ]
         """;
 
     private readonly ApiFixture _fixture;
@@ -66,7 +67,7 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
     {
         var (session, _) = await SessionWithUserAsync();
 
-        using var response = await UploadAsync(session, Package(), "01.08", "Редакция 01.08");
+        using var response = await UploadAsync(session, NoteXsd, "01.08", "Редакция 01.08");
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
@@ -76,17 +77,17 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
     {
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
 
-        using var response = await UploadAsync(session, Package(), "01.08", "Редакция 01.08", withToken: false);
+        using var response = await UploadAsync(session, NoteXsd, "01.08", "Редакция 01.08", withToken: false);
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
     [Fact]
-    public async Task Upload_compiles_package_and_publishes_field_catalog()
+    public async Task Upload_compiles_schema_and_publishes_field_catalog()
     {
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
 
-        using var response = await UploadAsync(session, Package(), "01.09", "Редакция 01.09");
+        using var response = await UploadAsync(session, NoteXsd, "01.09", "Редакция 01.09");
 
         var raw = await response.Content.ReadAsStringAsync();
         Assert.True(response.StatusCode == HttpStatusCode.Created, $"Загрузка не прошла ({(int)response.StatusCode}): {raw}");
@@ -94,18 +95,20 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
         var version = JsonSerializer.Deserialize<SchemaVersionDetailsHttpResponse>(raw, Json)!;
 
         Assert.Equal("01.09", version.Code);
-        Assert.Equal("main.xsd", version.EntryPoint);
+        Assert.Equal("note.xsd", version.EntryPoint);
         Assert.Equal("urn:memorandum:note:01.08", version.TargetNamespace);
         Assert.Null(version.CompileMessage);
         Assert.NotNull(version.CompiledAt);
         Assert.NotNull(version.PublishedAt);
         Assert.Equal(64, version.Sha256!.Length);
         Assert.Equal(2, version.FieldCount);
-        Assert.Equal(3, version.Files.Count);
-        Assert.Contains(version.Files, file => file.Path == "common/types.xsd");
-        Assert.Contains(version.Files, file => file.Path == "manifest.json");
+        Assert.Equal(DocumentKinds.Default, version.Kind);
+        Assert.Equal("Пояснительная записка", version.KindTitle);
 
-        // Каталог и корневой XSD сохранились в базе.
+        // Файл схемы сохранился в базе целиком: пересборка читает его оттуда.
+        var file = Assert.Single(version.Files);
+        Assert.Equal("note.xsd", file.Path);
+
         await using var context = _fixture.NewContext();
         var stored = await context.SchemaVersions
             .Include(item => item.Fields)
@@ -113,19 +116,33 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
             .SingleAsync(item => item.Code == "01.09");
 
         Assert.Equal(2, stored.Fields.Count);
-        Assert.Equal(3, stored.PackageFiles.Count);
+        Assert.Single(stored.PackageFiles);
         Assert.True(stored.IsRunnable);
+
+        // Каталог собран из структуры схемы: путь в XML, обязательность, подпись.
+        var name = Assert.Single(stored.Fields, field => field.FieldId.EndsWith("Наименование", StringComparison.Ordinal));
+
+        Assert.Equal("/Документ/Наименование", name.XmlPath);
+        Assert.True(name.Required);
+        Assert.Equal("Наименование объекта", name.Label);
     }
 
     [Fact]
-    public async Task Upload_without_manifest_is_unprocessable()
+    public async Task Schema_without_target_namespace_is_accepted()
     {
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
 
-        using var response = await UploadAsync(session, Package(withManifest: false), "01.08", "Редакция 01.08");
+        using var response = await UploadAsync(session, NoNamespaceXsd, "01.14", "Редакция без пространства имён");
 
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
-        Assert.Contains("manifest.json", await response.Content.ReadAsStringAsync());
+        var raw = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.Created, $"Загрузка не прошла ({(int)response.StatusCode}): {raw}");
+
+        var version = JsonSerializer.Deserialize<SchemaVersionDetailsHttpResponse>(raw, Json)!;
+
+        // Выгрузка Минстроя пространства имён не объявляет — это рабочий комплект.
+        Assert.Null(version.TargetNamespace);
+        Assert.Null(version.CompileMessage);
+        Assert.Equal(1, version.FieldCount);
     }
 
     [Fact]
@@ -133,25 +150,50 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
     {
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
 
-        var broken = Package(rootXsd: RootXsd.Replace("xs:include", "xs:include schemaLocation=\"missing.xsd\" ignored=\"\""));
+        var broken = NoteXsd.Replace(
+            "type=\"xs:decimal\"",
+            "type=\"НетТакого\"",
+            StringComparison.Ordinal);
 
         using var response = await UploadAsync(session, broken, "01.08", "Редакция 01.08");
 
         Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        Assert.Contains("SCHEMA_COMPILE_FAILED", await response.Content.ReadAsStringAsync());
     }
 
     [Fact]
-    public async Task Upload_rejects_non_zip_file()
+    public async Task Archive_instead_of_schema_is_bad_request()
     {
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
 
-        using var response = await UploadAsync(session, Encoding.UTF8.GetBytes("not a zip"), "01.08", "Редакция 01.08", fileName: "package.xml");
+        using var form = new MultipartFormDataContent
+        {
+            { new StringContent("01.08"), "code" },
+            { new StringContent("Редакция 01.08"), "title" },
+        };
+
+        var archive = new ByteArrayContent(Encoding.UTF8.GetBytes("not a schema"));
+        archive.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
+        form.Add(archive, "zip", "package.zip");
+
+        using var response = await session.PostAsync("/api/v1/admin/schema-versions", (HttpContent)form);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("xsd", await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Upload_rejects_non_xsd_file()
+    {
+        var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
+
+        using var response = await UploadAsync(session, NoteXsd, "01.08", "Редакция 01.08", fileName: "schema.xml");
 
         Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
     }
 
     [Fact]
-    public async Task Upload_without_archive_is_bad_request()
+    public async Task Upload_without_file_is_bad_request()
     {
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
 
@@ -172,14 +214,19 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
     {
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
 
-        // Неудачная компиляция фиксируется в версии: комплект ещё не рабочий,
-        // значит его можно заменить, не заводя новую версию.
-        using var broken = await UploadAsync(session, Package(withManifest: false), "01.12", "Редакция 01.12", isActive: false);
+        // Нерабочая схема не публикует версию, поэтому её файл можно заменить.
+        using var broken = await UploadAsync(
+            session,
+            NoteXsd.Replace("type=\"xs:decimal\"", "type=\"НетТакого\"", StringComparison.Ordinal),
+            "01.12",
+            "Редакция 01.12",
+            isActive: false);
+
         Assert.Equal(HttpStatusCode.UnprocessableEntity, broken.StatusCode);
 
-        using var fixedPackage = await UploadAsync(session, Package(), "01.12", "Редакция 01.12", isActive: false);
+        using var fixedSchema = await UploadAsync(session, NoteXsd, "01.12", "Редакция 01.12", isActive: false);
 
-        Assert.Equal(HttpStatusCode.Created, fixedPackage.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, fixedSchema.StatusCode);
 
         await using var context = _fixture.NewContext();
         var version = await context.SchemaVersions.SingleAsync(item => item.Code == "01.12");
@@ -193,21 +240,21 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
     {
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
 
-        // Версия заведена заранее без комплекта: так выглядит редакция, к которой
-        // комплект подгружают позже. Пока она не скомпилирована, её можно наполнить.
+        // Версия заведена заранее без файла: так выглядит редакция, к которой
+        // схему подгружают позже. Пока она не скомпилирована, её можно наполнить.
         await SeedEmptyVersionAsync("01.10", "Редакция 01.10");
 
-        using var response = await UploadAsync(session, Package(), "01.10", "Редакция 01.10 (комплект)");
+        using var response = await UploadAsync(session, NoteXsd, "01.10", "Редакция 01.10 (схема)");
 
         var raw = await response.Content.ReadAsStringAsync();
         Assert.True(response.StatusCode == HttpStatusCode.OK, $"Загрузка не прошла ({(int)response.StatusCode}): {raw}");
 
         var version = JsonSerializer.Deserialize<SchemaVersionDetailsHttpResponse>(raw, Json)!;
 
-        Assert.Equal("Редакция 01.10 (комплект)", version.Title);
-        Assert.Equal(3, version.Files.Count);
+        Assert.Equal("Редакция 01.10 (схема)", version.Title);
+        Assert.Single(version.Files);
         Assert.Equal(2, version.FieldCount);
-        Assert.Equal(3, await CountPackagesAsync());
+        Assert.Equal(1, await CountPackagesAsync());
     }
 
     [Fact]
@@ -215,11 +262,11 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
     {
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
 
-        using var first = await UploadAsync(session, Package(), "01.11", "Редакция 01.11");
+        using var first = await UploadAsync(session, NoteXsd, "01.11", "Редакция 01.11");
         Assert.Equal(HttpStatusCode.Created, first.StatusCode);
 
-        // Другой комплект под тем же кодом: опубликованная версия неизменяема.
-        var other = Package(rootXsd: RootXsd.Replace("name=\"Площадь\"", "name=\"Площадь2\"", StringComparison.Ordinal));
+        // Другая схема под тем же кодом: опубликованная версия неизменяема.
+        var other = NoteXsd.Replace("name=\"Площадь\"", "name=\"Площадь2\"", StringComparison.Ordinal);
         using var second = await UploadAsync(session, other, "01.11", "Редакция 01.11 (правка)");
 
         Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
@@ -227,26 +274,59 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
     }
 
     [Fact]
-    public async Task Upload_of_same_archive_reports_no_change()
+    public async Task Upload_of_same_schema_reports_no_change()
     {
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
 
-        using var first = await UploadAsync(session, Package(), "01.13", "Редакция 01.13");
+        using var first = await UploadAsync(session, NoteXsd, "01.13", "Редакция 01.13");
         Assert.Equal(HttpStatusCode.Created, first.StatusCode);
 
-        using var before = _fixture.NewContext();
-        var published = await before.SchemaVersions.SingleAsync(item => item.Code == "01.13");
-        var compiledAt = published.CompiledAt;
+        await using var before = _fixture.NewContext();
+        var compiledAt = (await before.SchemaVersions.SingleAsync(item => item.Code == "01.13")).CompiledAt;
 
-        // Тот же архив: комплект не переписывается, ответ — 200 с прежней версией.
-        using var second = await UploadAsync(session, Package(), "01.13", "Редакция 01.13");
+        // Тот же файл: файл не переписывается, ответ — 200 с прежней версией.
+        using var second = await UploadAsync(session, NoteXsd, "01.13", "Редакция 01.13");
         Assert.Equal(HttpStatusCode.OK, second.StatusCode);
 
         await using var after = _fixture.NewContext();
         var version = await after.SchemaVersions.SingleAsync(item => item.Code == "01.13");
 
         Assert.Equal(compiledAt, version.CompiledAt);
-        Assert.Equal(3, await after.SchemaPackageFiles.CountAsync(file => file.SchemaVersion!.Code == "01.13"));
+        Assert.Equal(1, await after.SchemaPackageFiles.CountAsync(file => file.SchemaVersion!.Code == "01.13"));
+    }
+
+    [Fact]
+    public async Task Upload_stores_kind_title()
+    {
+        var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
+
+        using var response = await UploadAsync(
+            session,
+            NoteXsd,
+            "01.15",
+            "Экспертные заключения 01.15",
+            kind: "expert-opinion",
+            kindTitle: "Заключение эксперта");
+
+        var raw = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.Created, $"Загрузка не прошла ({(int)response.StatusCode}): {raw}");
+
+        var version = JsonSerializer.Deserialize<SchemaVersionDetailsHttpResponse>(raw, Json)!;
+
+        // Вид — произвольная строка администратора, название хранится у версии.
+        Assert.Equal("expert-opinion", version.Kind);
+        Assert.Equal("Заключение эксперта", version.KindTitle);
+    }
+
+    [Fact]
+    public async Task Upload_rejects_malformed_kind()
+    {
+        var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
+
+        using var response = await UploadAsync(session, NoteXsd, "01.16", "Редакция 01.16", kind: "Экспертное заключение");
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("INVALID_FORMAT", await response.Content.ReadAsStringAsync());
     }
 
     [Fact]
@@ -254,7 +334,7 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
     {
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
 
-        using var response = await UploadAsync(session, Package(), code: "01 08", title: "");
+        using var response = await UploadAsync(session, NoteXsd, code: "01 08", title: "");
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
 
@@ -264,7 +344,7 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
         Assert.Contains("title", problem);
     }
 
-    /// <summary>Версия без комплекта: состояние «редакция заведена, архив ещё не загружен».</summary>
+    /// <summary>Версия без файла схемы: состояние «редакция заведена, схема ещё не загружена».</summary>
     private async Task SeedEmptyVersionAsync(string code, string title)
     {
         await using var context = _fixture.NewContext();
@@ -273,7 +353,7 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
             return;
 
         context.SchemaVersions.Add(
-            SchemaVersion.Register(DocumentKinds.Default, code, title, DateTime.UtcNow, DateTime.UtcNow, "test"));
+            SchemaVersion.Register(DocumentKinds.Default, null, code, title, DateTime.UtcNow, DateTime.UtcNow, "test"));
 
         await context.SaveChangesAsync();
     }
@@ -306,12 +386,14 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
 
     private Task<HttpResponseMessage> UploadAsync(
         Session session,
-        byte[] archive,
+        string xsd,
         string? code,
         string? title,
         bool withToken = true,
         bool isActive = true,
-        string fileName = "package.zip")
+        string fileName = "note.xsd",
+        string? kind = null,
+        string? kindTitle = null)
     {
         var form = new MultipartFormDataContent();
 
@@ -321,39 +403,21 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
         if (title is not null)
             form.Add(new StringContent(title), "title");
 
+        if (kind is not null)
+            form.Add(new StringContent(kind), "kind");
+
+        if (kindTitle is not null)
+            form.Add(new StringContent(kindTitle), "kindTitle");
+
         form.Add(new StringContent(isActive ? "true" : "false"), "isActive");
 
-        var file = new ByteArrayContent(archive);
-        file.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
-        form.Add(file, "zip", fileName);
+        var file = new ByteArrayContent(Encoding.UTF8.GetBytes(xsd));
+        file.Headers.ContentType = new MediaTypeHeaderValue("application/xml");
+        form.Add(file, "xsd", fileName);
 
         if (!withToken)
             session.ClearCsrfToken();
 
         return session.PostAsync("/api/v1/admin/schema-versions", (HttpContent)form);
-    }
-
-    /// <summary>Архив комплекта: корневой XSD, включаемый XSD и каталог полей.</summary>
-    private static byte[] Package(bool withManifest = true, string? rootXsd = null)
-    {
-        using var content = new MemoryStream();
-
-        using (var zip = new ZipArchive(content, ZipArchiveMode.Create, leaveOpen: true))
-        {
-            Write(zip, "main.xsd", rootXsd ?? RootXsd);
-            Write(zip, "common/types.xsd", IncludedXsd);
-
-            if (withManifest)
-                Write(zip, "manifest.json", Manifest);
-        }
-
-        return content.ToArray();
-    }
-
-    private static void Write(ZipArchive zip, string path, string content)
-    {
-        var entry = zip.CreateEntry(path);
-        using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
-        writer.Write(content);
     }
 }

@@ -279,8 +279,8 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Kind")
                         .IsRequired()
-                        .HasMaxLength(40)
-                        .HasColumnType("character varying(40)")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
                         .HasColumnName("kind");
 
                     b.Property<long>("OrganizationId")
@@ -1282,9 +1282,14 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("Kind")
                         .IsRequired()
-                        .HasMaxLength(40)
-                        .HasColumnType("character varying(40)")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)")
                         .HasColumnName("kind");
+
+                    b.Property<string>("KindTitle")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("kind_title");
 
                     b.Property<string>("ManifestSha256")
                         .HasMaxLength(64)
@@ -1576,7 +1581,7 @@ namespace Memorandum.Infrastructure.Persistence.Migrations
 
                             b1.HasKey("DocumentId");
 
-                            b1.ToTable("documents");
+                            b1.ToTable("documents", (string)null);
 
                             b1.WithOwner()
                                 .HasForeignKey("DocumentId");

@@ -16,7 +16,9 @@ public sealed class SchemaVersion : AuditableEntity
     public const int NamespaceMaxLength = 300;
     public const int EntryPointMaxLength = 200;
     public const int CompileMessageMaxLength = 1000;
-    public const int KindMaxLength = 40;
+
+    /// <summary>Название вида документа у версии: у загруженных видов оно своё.</summary>
+    public const int KindTitleMaxLength = 200;
 
     private readonly List<SchemaPackageFile> _packageFiles = [];
     private readonly List<SchemaFile> _files = [];
@@ -34,7 +36,20 @@ public sealed class SchemaVersion : AuditableEntity
     /// Вид документа, под который собран комплект: код версии уникален внутри вида,
     /// поэтому «01.07» бывает и у пояснительной записки, и у заключения.
     /// </summary>
-    public Documents.DocumentKind Kind { get; private set; } = Documents.DocumentKinds.Default;
+    /// <remarks>
+    /// Вид — строка, которую задаёт администратор: шаблон формы задаёт его XSD,
+    /// а не перечень в коде. Форма кода проверяется доменом <see cref="Documents.DocumentKinds"/>.
+    /// </remarks>
+    public string Kind { get; private set; } = Documents.DocumentKinds.Default;
+
+    /// <summary>
+    /// Название вида документа в карточке и списках. Хранится у версии, потому что
+    /// вид вводит администратор: сервис знает названия только встроенных видов.
+    /// </summary>
+    public string? KindTitle { get; private set; }
+
+    /// <summary>Название вида: сохранённое у версии, иначе — встроенное, иначе код.</summary>
+    public string TitleOfKind => KindTitle ?? Documents.DocumentKinds.ToTitle(Kind) ?? Kind;
 
     public string Title { get; private set; } = null!;
 
@@ -89,7 +104,8 @@ public sealed class SchemaVersion : AuditableEntity
     public IReadOnlyCollection<SchemaSection> Sections => _sections;
 
     public static SchemaVersion Register(
-        Documents.DocumentKind kind,
+        string? kind,
+        string? kindTitle,
         string? code,
         string? title,
         DateTime effectiveFrom,
@@ -98,7 +114,8 @@ public sealed class SchemaVersion : AuditableEntity
     {
         var version = new SchemaVersion
         {
-            Kind = kind,
+            Kind = Documents.DocumentKinds.ParseOrThrow(kind),
+            KindTitle = Guard.Optional(kindTitle, "Название вида документа", KindTitleMaxLength),
             Code = Guard.Required(code, "Код версии", CodeMaxLength),
             Title = Guard.Required(title, "Название версии", TitleMaxLength),
             EffectiveFrom = effectiveFrom,
@@ -118,6 +135,16 @@ public sealed class SchemaVersion : AuditableEntity
     {
         Title = Guard.Required(title, "Название версии", TitleMaxLength);
         EffectiveFrom = effectiveFrom;
+        Touch(utcNow, updatedBy);
+    }
+
+    /// <summary>
+    /// Название вида документа: администратор уточняет его при повторной загрузке,
+    /// потому что из XSD название не выводится.
+    /// </summary>
+    public void RenameKind(string? kindTitle, DateTime utcNow, string? updatedBy = null)
+    {
+        KindTitle = Guard.Optional(kindTitle, "Название вида документа", KindTitleMaxLength);
         Touch(utcNow, updatedBy);
     }
 
@@ -201,6 +228,10 @@ public sealed class SchemaVersion : AuditableEntity
     /// Комплект компилируется: без этого проверять документы по версии нельзя.
     /// Каталог полей публикуется здесь же — он приходит из того же архива, что XSD.
     /// </summary>
+    /// <remarks>
+    /// Пространство имён необязательно: выгрузка Минстроя его не объявляет, и это
+    /// рабочий комплект — тогда XML собирается без пространства имён.
+    /// </remarks>
     public void MarkCompiled(
         string? entryPoint,
         string? targetNamespace,
@@ -217,7 +248,7 @@ public sealed class SchemaVersion : AuditableEntity
 
         ManifestSha256 = Guard.Optional(manifestSha256, "Хеш манифеста", Sha256Length);
         EntryPoint = Guard.Required(entryPoint, "Корневой XSD", EntryPointMaxLength);
-        TargetNamespace = Guard.Required(targetNamespace, "Пространство имён", NamespaceMaxLength);
+        TargetNamespace = Guard.Optional(targetNamespace, "Пространство имён", NamespaceMaxLength);
         CompileMessage = null;
         CompiledAt = utcNow;
 

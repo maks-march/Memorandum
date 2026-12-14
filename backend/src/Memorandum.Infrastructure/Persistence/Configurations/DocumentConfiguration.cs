@@ -30,12 +30,10 @@ public sealed class DocumentConfiguration : IEntityTypeConfiguration<Document>
             .HasColumnName("schema_version_id")
             .IsRequired();
 
+        // Вид документа — код в открытом перечне: подпись хранится у версии схемы.
         builder.Property(document => document.Kind)
             .HasColumnName("kind")
-            .HasMaxLength(40)
-            .HasConversion(
-                kind => DocumentKinds.ToCode(kind),
-                code => DocumentKinds.ParseOrThrow(code))
+            .HasMaxLength(DocumentKinds.CodeMaxLength)
             .IsRequired();
 
         builder.Property(document => document.Status)

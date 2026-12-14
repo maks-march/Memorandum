@@ -15,7 +15,7 @@ public sealed class DocumentCheckRulesTests
     private static SchemaVersion Schema(params SchemaField[] fields)
     {
         var schema = SchemaVersion
-            .Register(DocumentKinds.Default, "01.07", "Редакция 01.07", TestHelpers.Now, TestHelpers.Now)
+            .Register(DocumentKinds.Default, null, "01.07", "Редакция 01.07", TestHelpers.Now, TestHelpers.Now)
             .WithId(SchemaVersionId);
 
         schema.Publish(

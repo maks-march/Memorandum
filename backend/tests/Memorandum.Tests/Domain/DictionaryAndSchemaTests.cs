@@ -54,7 +54,7 @@ public sealed class DictionaryAndSchemaTests
     [Fact]
     public void Package_requires_files_and_computes_hash()
     {
-        var version = SchemaVersion.Register(DocumentKinds.Default, "01.07", "Редакция 01.07", TestHelpers.Now, TestHelpers.Now);
+        var version = SchemaVersion.Register(DocumentKinds.Default, null, "01.07", "Редакция 01.07", TestHelpers.Now, TestHelpers.Now);
 
         var exception = Assert.Throws<ValidationException>(() =>
             version.ReplacePackage([], TestHelpers.Now));
@@ -75,7 +75,7 @@ public sealed class DictionaryAndSchemaTests
     [Fact]
     public void Replacement_recomputes_package_hash()
     {
-        var version = SchemaVersion.Register(DocumentKinds.Default, "01.07", "Редакция 01.07", TestHelpers.Now, TestHelpers.Now);
+        var version = SchemaVersion.Register(DocumentKinds.Default, null, "01.07", "Редакция 01.07", TestHelpers.Now, TestHelpers.Now);
 
         version.ReplacePackage(
             [new SchemaPackageFile(SchemaFileKind.Xsd, "main.xsd", "application/xml", [1], TestHelpers.Now)],
@@ -98,7 +98,7 @@ public sealed class DictionaryAndSchemaTests
     [Fact]
     public void Compile_failure_keeps_version_unrunnable()
     {
-        var version = SchemaVersion.Register(DocumentKinds.Default, "01.07", "Редакция 01.07", TestHelpers.Now, TestHelpers.Now);
+        var version = SchemaVersion.Register(DocumentKinds.Default, null, "01.07", "Редакция 01.07", TestHelpers.Now, TestHelpers.Now);
         version.ReplacePackage(
             [new SchemaPackageFile(SchemaFileKind.Xsd, "main.xsd", "application/xml", [1], TestHelpers.Now)],
             TestHelpers.Now);
@@ -118,7 +118,7 @@ public sealed class DictionaryAndSchemaTests
     [Fact]
     public void Deactivated_version_is_not_runnable_and_loses_default()
     {
-        var version = SchemaVersion.Register(DocumentKinds.Default, "01.06", "Редакция 01.06", TestHelpers.Now, TestHelpers.Now);
+        var version = SchemaVersion.Register(DocumentKinds.Default, null, "01.06", "Редакция 01.06", TestHelpers.Now, TestHelpers.Now);
         version.ReplacePackage(
             [new SchemaPackageFile(SchemaFileKind.Xsd, "main.xsd", "application/xml", [1], TestHelpers.Now)],
             TestHelpers.Now);
@@ -139,7 +139,7 @@ public sealed class DictionaryAndSchemaTests
     [Fact]
     public void Version_in_use_cannot_be_deleted()
     {
-        var version = SchemaVersion.Register(DocumentKinds.Default, "01.07", "Редакция 01.07", TestHelpers.Now, TestHelpers.Now);
+        var version = SchemaVersion.Register(DocumentKinds.Default, null, "01.07", "Редакция 01.07", TestHelpers.Now, TestHelpers.Now);
 
         var used = Assert.Throws<ConflictException>(() => version.EnsureDeletable(documentsCount: 3));
         Assert.Equal(ErrorCodes.SchemaInUse, used.Code);
@@ -210,7 +210,7 @@ public sealed class DocumentParticipantTests
                 organization, "Проект", "Дом", WorkType.Construction, ObjectKind.NonIndustrial, TestHelpers.Now)
             .WithId(20);
 
-        var schema = SchemaVersion.Register(DocumentKinds.Default, "01.07", "Редакция 01.07", TestHelpers.Now, TestHelpers.Now).WithId(30);
+        var schema = SchemaVersion.Register(DocumentKinds.Default, null, "01.07", "Редакция 01.07", TestHelpers.Now, TestHelpers.Now).WithId(30);
 
         return Document.Create(project, organization, schema, "Записка", TestHelpers.Now).WithId(1);
     }
@@ -285,7 +285,7 @@ public sealed class DocumentParticipantTests
                 addressText: "Екатеринбург", regionCode: "66", oktmoCode: "65701000", oktmoName: "город Екатеринбург")
             .WithId(20);
 
-        var schema = SchemaVersion.Register(DocumentKinds.Default, "01.07", "Редакция 01.07", TestHelpers.Now, TestHelpers.Now).WithId(30);
+        var schema = SchemaVersion.Register(DocumentKinds.Default, null, "01.07", "Редакция 01.07", TestHelpers.Now, TestHelpers.Now).WithId(30);
         var document = Document.Create(project, organization, schema, "Записка", TestHelpers.Now);
 
         document.Object.Change(

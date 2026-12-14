@@ -21,7 +21,7 @@ public sealed class DocumentTests
     private static SchemaVersion NewSchema(bool isActive = true)
     {
         var version = SchemaVersion
-            .Register(DocumentKinds.Default, "01.07", "Редакция 01.07", TestHelpers.Now, TestHelpers.Now)
+            .Register(DocumentKinds.Default, null, "01.07", "Редакция 01.07", TestHelpers.Now, TestHelpers.Now)
             .WithId(SchemaVersionId);
 
         if (!isActive)
@@ -112,7 +112,7 @@ public sealed class DocumentTests
     {
         var document = NewDocument();
         var otherSchema = SchemaVersion
-            .Register(DocumentKinds.Default, "01.06", "Редакция 01.06", TestHelpers.Now, TestHelpers.Now)
+            .Register(DocumentKinds.Default, null, "01.06", "Редакция 01.06", TestHelpers.Now, TestHelpers.Now)
             .WithId(SchemaVersionId + 1);
 
         var exception = Assert.Throws<ConflictException>(() => document.ChangeSchema(otherSchema));

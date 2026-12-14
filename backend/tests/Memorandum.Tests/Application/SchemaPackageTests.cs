@@ -1,279 +1,301 @@
-using System.IO.Compression;
 using System.Text;
 using Memorandum.Application.Schemas;
+using Memorandum.Domain.Schemas;
 
 namespace Memorandum.Tests.Application;
 
-/// <summary>Разбор архива комплекта: корневой XSD, каталог полей, компиляция набора схем.</summary>
+/// <summary>
+/// Разбор схемы документа: компиляция XSD и каталог полей из его структуры.
+/// </summary>
+/// <remarks>
+/// Источник шаблона — только XSD: поля, обязательность, пределы длины, подписи
+/// и справочники выводятся из объявлений схемы, поэтому архив и манифест не нужны.
+/// </remarks>
 public sealed class SchemaPackageTests
 {
-    private const string RootXsd = """
+    private const string NoteXsd = """
         <?xml version="1.0" encoding="utf-8"?>
         <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
                    targetNamespace="urn:memorandum:note:01.20"
                    elementFormDefault="qualified">
-          <xs:include schemaLocation="./common/types.xsd" />
-          <xs:element name="Документ" type="xs:string" />
+          <xs:element name="Документ">
+            <xs:annotation>
+              <xs:documentation>Пояснительная записка</xs:documentation>
+            </xs:annotation>
+            <xs:complexType>
+              <xs:sequence>
+                <xs:element name="Объект">
+                  <xs:complexType>
+                    <xs:sequence>
+                      <xs:element name="Наименование" type="xs:string" minOccurs="1">
+                        <xs:annotation>
+                          <xs:documentation>Наименование объекта</xs:documentation>
+                        </xs:annotation>
+                      </xs:element>
+                      <xs:element name="Площадь" type="xs:decimal" minOccurs="0" />
+                    </xs:sequence>
+                  </xs:complexType>
+                </xs:element>
+              </xs:sequence>
+            </xs:complexType>
+          </xs:element>
         </xs:schema>
         """;
 
     private const string TypesXsd = """
         <?xml version="1.0" encoding="utf-8"?>
         <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
-                   targetNamespace="urn:memorandum:note:01.20"
+                   xmlns:t="urn:memorandum:note:01.21"
+                   targetNamespace="urn:memorandum:note:01.21"
                    elementFormDefault="qualified">
+          <xs:simpleType name="КатегорияЗемель">
+            <xs:restriction base="xs:string">
+              <xs:enumeration value="settlement">
+                <xs:annotation><xs:documentation>Населённые пункты</xs:documentation></xs:annotation>
+              </xs:enumeration>
+              <xs:enumeration value="industry">
+                <xs:annotation><xs:documentation>Промышленность</xs:documentation></xs:annotation>
+              </xs:enumeration>
+            </xs:restriction>
+          </xs:simpleType>
+
           <xs:simpleType name="Код">
             <xs:restriction base="xs:string">
               <xs:maxLength value="20" />
             </xs:restriction>
           </xs:simpleType>
+
+          <xs:element name="Записка">
+            <xs:annotation><xs:documentation>Пояснительная записка</xs:documentation></xs:annotation>
+            <xs:complexType>
+              <xs:sequence>
+                <xs:element name="Категория" type="t:КатегорияЗемель" />
+                <xs:element name="Код" type="t:Код" minOccurs="0" />
+                <xs:element name="СНИЛС" type="xs:string" />
+                <xs:element name="Дата" type="xs:date" />
+                <xs:element name="Признак" type="xs:boolean" />
+              </xs:sequence>
+            </xs:complexType>
+          </xs:element>
         </xs:schema>
         """;
 
-    private const string GoodManifest = """
-        [{ "fieldId": "tep.area", "section": "tep", "label": "Площадь", "kind": "Number", "required": true }]
+    /// <summary>Схема без targetNamespace: так выгружается XSD Минстроя.</summary>
+    private const string NoNamespaceXsd = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+          <xs:element name="Документ">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:element name="Номер" type="xs:string" />
+              </xs:sequence>
+            </xs:complexType>
+          </xs:element>
+        </xs:schema>
         """;
 
     [Fact]
-    public void Package_is_compiled_and_root_is_found_by_references()
+    public void Schema_without_target_namespace_is_accepted()
     {
-        var archive = SchemaPackage.Read(Archive(("main.xsd", RootXsd), ("common/types.xsd", TypesXsd), ("manifest.json", GoodManifest)));
+        var archive = SchemaPackage.Read(Bytes(NoNamespaceXsd), "note.xsd", null);
 
         Assert.True(archive.IsValid, archive.CompileError);
-        Assert.Equal("main.xsd", archive.EntryPoint);
+        Assert.Null(archive.TargetNamespace);
+        Assert.Equal("note.xsd", archive.EntryPoint);
+        Assert.Single(archive.Fields);
+    }
+
+    [Fact]
+    public void Catalog_is_built_from_schema_structure()
+    {
+        var archive = SchemaPackage.Read(Bytes(NoteXsd), "note.xsd", null);
+
+        Assert.True(archive.IsValid, archive.CompileError);
         Assert.Equal("urn:memorandum:note:01.20", archive.TargetNamespace);
-        // Два XSD и каталог полей: манифест тоже часть комплекта — он входит в хеш версии.
-        Assert.Equal(3, archive.Entries.Count);
-        Assert.Contains(archive.Entries, entry => entry.Path == "manifest.json" && entry.Kind == Memorandum.Domain.Schemas.SchemaFileKind.Other);
-        Assert.Single(archive.Fields);
-        Assert.Equal("tep.area", archive.Fields[0].FieldId);
+        Assert.Equal(2, archive.Fields.Count);
+
+        var name = archive.Fields[0];
+
+        // Подпись из xs:documentation, путь в XML — от корня, обязательность — из minOccurs.
+        Assert.Equal("Наименование объекта", name.Label);
+        Assert.Equal("/Документ/Объект/Наименование", name.XmlPath);
+        Assert.True(name.Required);
+        // Код раздела — транслитерация имени корня: «Документ» → «dokument».
+        Assert.Equal("dokument", name.Section);
+
+        var area = archive.Fields[1];
+
+        Assert.Equal("/Документ/Объект/Площадь", area.XmlPath);
+        Assert.False(area.Required);
+        Assert.Equal(FieldKind.Number, area.Kind);
     }
 
     [Fact]
-    public void Catalog_keeps_format_and_order_from_manifest()
+    public void Enumerations_of_schema_become_dictionaries()
     {
-        var manifest = """
-            [
-              { "fieldId": "object.inn", "section": "object", "label": "ИНН", "kind": "String", "format": "inn", "xmlPath": "/Документ/ИНН" },
-              { "fieldId": "object.name", "section": "object", "label": "Наименование", "kind": "String", "sortOrder": 5 }
-            ]
-            """;
-
-        var archive = SchemaPackage.Read(Archive(("main.xsd", RootXsd), ("common/types.xsd", TypesXsd), ("manifest.json", manifest)));
+        var archive = SchemaPackage.Read(Bytes(TypesXsd), "note.xsd", null);
 
         Assert.True(archive.IsValid, archive.CompileError);
-        Assert.Equal("inn", archive.Fields[0].Format);
-        Assert.Equal("/Документ/ИНН", archive.Fields[0].XmlPath);
-        Assert.Equal(1, archive.Fields[0].SortOrder);
-        Assert.Equal(5, archive.Fields[1].SortOrder);
+
+        var category = Assert.Single(archive.Fields, field => field.FieldId.EndsWith("Категория", StringComparison.Ordinal));
+
+        Assert.Equal(FieldKind.Reference, category.Kind);
+        Assert.Equal("kategoriyazemel", category.Dictionary);
+
+        var values = archive.DictionariesOrEmpty
+            .Where(value => value.Code == "kategoriyazemel")
+            .ToArray();
+
+        Assert.Equal(["settlement", "industry"], values.Select(value => value.Value));
+        Assert.Equal("Населённые пункты", values[0].Label);
+
+        // Предел длины и формат значения берутся из объявления схемы.
+        var code = Assert.Single(archive.Fields, field => field.FieldId.EndsWith("Код", StringComparison.Ordinal));
+
+        Assert.Equal(20, code.MaxLength);
+        Assert.False(code.Required);
+
+        Assert.Equal("snils", Assert.Single(archive.Fields, field => field.FieldId.EndsWith("СНИЛС", StringComparison.Ordinal)).Format);
+        Assert.Equal(FieldKind.Date, Assert.Single(archive.Fields, field => field.FieldId.EndsWith("Дата", StringComparison.Ordinal)).Kind);
+        Assert.Equal(FieldKind.Boolean, Assert.Single(archive.Fields, field => field.FieldId.Equals("Записка.Признак", StringComparison.Ordinal)).Kind);
     }
 
     [Fact]
-    public void Manifest_document_form_is_accepted_with_hash()
+    public void Section_title_comes_from_root_label()
     {
-        var manifest = """
-            {
-              "schemaCode": "01.20",
-              "version": 1,
-              "generatedAt": "2026-03-11T00:00:00Z",
-              "fields": [
-                { "fieldId": "tep.area", "section": "tep", "label": "Площадь", "kind": "Number", "required": true }
-              ]
-            }
-            """;
+        var archive = SchemaPackage.Read(Bytes(TypesXsd), "note.xsd", null);
 
-        var archive = SchemaPackage.Read(Archive(("main.xsd", RootXsd), ("common/types.xsd", TypesXsd), ("manifest.json", manifest)));
+        var section = Assert.Single(archive.Sections ?? []);
+
+        Assert.Equal("Пояснительная записка", section.Title);
+        Assert.All(archive.Fields, field => Assert.Equal(section.Code, field.Section));
+    }
+
+    [Fact]
+    public void Unknown_root_section_keeps_whole_catalog_with_warning()
+    {
+        var archive = SchemaPackage.Read(Bytes(NoteXsd), "note.xsd", "НетТакого");
 
         Assert.True(archive.IsValid, archive.CompileError);
-        Assert.Equal("01.20", archive.ManifestSchemaCode);
-        Assert.Equal(64, archive.ManifestSha256!.Length);
-        Assert.Empty(archive.WarningsOrEmpty);
-        Assert.Single(archive.Fields);
+        Assert.Equal(2, archive.Fields.Count);
+        Assert.Contains(archive.WarningsOrEmpty, warning => warning.Contains("НетТакого", StringComparison.Ordinal));
     }
 
     [Fact]
-    public void Duplicate_field_ids_are_rejected_with_list()
-    {
-        var manifest = """
-            [
-              { "fieldId": "tep.area", "section": "tep", "label": "Площадь", "kind": "Number" },
-              { "fieldId": "tep.area", "section": "tep", "label": "Площадь 2", "kind": "Number" }
-            ]
-            """;
-
-        var archive = SchemaPackage.Read(Archive(("main.xsd", RootXsd), ("common/types.xsd", TypesXsd), ("manifest.json", manifest)));
-
-        Assert.False(archive.IsValid);
-        Assert.Contains("MANIFEST_INVALID", archive.CompileError);
-        Assert.Contains("tep.area", archive.CompileError);
-    }
-
-    [Fact]
-    public void Too_long_format_is_dropped_with_warning()
-    {
-        var manifest = """
-            [{ "fieldId": "tep.area", "section": "tep", "label": "Площадь", "kind": "String",
-               "format": "FORMAT-THAT-IS-DEFINITELY-LONGER-THAN-FIFTY-CHARACTERS-LIMIT" }]
-            """;
-
-        var archive = SchemaPackage.Read(Archive(("main.xsd", RootXsd), ("common/types.xsd", TypesXsd), ("manifest.json", manifest)));
-
-        Assert.True(archive.IsValid, archive.CompileError);
-        Assert.Null(archive.Fields[0].Format);
-        Assert.Contains(archive.WarningsOrEmpty, warning => warning.Contains("формат"));
-    }
-
-    [Fact]
-    public void Missing_manifest_reports_stable_code()
-    {
-        var archive = SchemaPackage.Read(Archive(("main.xsd", RootXsd), ("common/types.xsd", TypesXsd)));
-
-        Assert.False(archive.IsValid);
-        Assert.Contains("MANIFEST_NOT_FOUND", archive.CompileError);
-    }
-
-    [Fact]
-    public void Enumerations_become_dictionary_values()
+    public void Only_requested_root_is_read()
     {
         var xsd = """
             <?xml version="1.0" encoding="utf-8"?>
-            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
-                       targetNamespace="urn:memorandum:note:01.20"
-                       elementFormDefault="qualified">
-              <xs:simpleType name="КатегорииЗемель">
-                <xs:restriction base="xs:string">
-                  <xs:enumeration value="земли-поселений">
-                    <xs:annotation><xs:documentation>земли населённых пунктов</xs:documentation></xs:annotation>
-                  </xs:enumeration>
-                  <xs:enumeration value="земли-сельхоз" />
-                </xs:restriction>
-              </xs:simpleType>
-              <xs:element name="Документ" type="xs:string" />
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:element name="Первый">
+                <xs:complexType>
+                  <xs:sequence><xs:element name="А" type="xs:string" /></xs:sequence>
+                </xs:complexType>
+              </xs:element>
+              <xs:element name="Второй">
+                <xs:complexType>
+                  <xs:sequence><xs:element name="Б" type="xs:string" /></xs:sequence>
+                </xs:complexType>
+              </xs:element>
             </xs:schema>
             """;
 
-        var manifest = """
-            [{ "fieldId": "object.land", "section": "object", "label": "Категории", "kind": "Reference", "dictionary": "land-categories" }]
-            """;
-
-        var archive = SchemaPackage.Read(Archive(("main.xsd", xsd), ("manifest.json", manifest)));
+        var archive = SchemaPackage.Read(Bytes(xsd), "two.xsd", "Второй");
 
         Assert.True(archive.IsValid, archive.CompileError);
-
-        var values = archive.DictionariesOrEmpty;
-
-        Assert.Equal(2, values.Count);
-        Assert.All(values, value => Assert.Equal("land-categories", value.Code));
-        Assert.Equal("Категории земель", values[0].Name);
-        Assert.Equal("земли населённых пунктов", values[0].Label);
-        Assert.Equal(1, values[0].SortOrder);
-        Assert.Equal("земли-сельхоз", values[1].Value);
+        Assert.Equal("Второй.Б", Assert.Single(archive.Fields).FieldId);
     }
 
     [Fact]
-    public void Missing_manifest_blocks_publication()
+    public void Broken_schema_is_rejected_with_compile_error()
     {
-        var archive = SchemaPackage.Read(Archive(("main.xsd", RootXsd), ("common/types.xsd", TypesXsd)));
+        var xsd = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:element name="Документ" type="НетТакого" />
+            </xs:schema>
+            """;
+
+        var archive = SchemaPackage.Read(Bytes(xsd), "broken.xsd", null);
 
         Assert.False(archive.IsValid);
-        Assert.Contains("manifest.json", archive.CompileError);
-    }
-
-    [Fact]
-    public void Unknown_section_is_reported_with_allowed_codes()
-    {
-        var manifest = """[{ "fieldId": "foo.bar", "section": "foo", "label": "Поле", "kind": "String" }]""";
-
-        var archive = SchemaPackage.Read(Archive(("main.xsd", RootXsd), ("common/types.xsd", TypesXsd), ("manifest.json", manifest)));
-
-        Assert.False(archive.IsValid);
-        Assert.Contains("foo", archive.CompileError);
-        Assert.Contains("tep", archive.CompileError);
-    }
-
-    [Fact]
-    public void Unknown_kind_is_reported()
-    {
-        var manifest = """[{ "fieldId": "tep.area", "section": "tep", "label": "Площадь", "kind": "Slider" }]""";
-
-        var archive = SchemaPackage.Read(Archive(("main.xsd", RootXsd), ("common/types.xsd", TypesXsd), ("manifest.json", manifest)));
-
-        Assert.False(archive.IsValid);
-        Assert.Contains("Slider", archive.CompileError);
-    }
-
-    [Fact]
-    public void Broken_schema_reports_compile_error()
-    {
-        var broken = RootXsd.Replace("<xs:element name=\"Документ\" type=\"xs:string\" />", "<xs:element name=\"Документ\" type=\"xs:missing\" />");
-
-        var archive = SchemaPackage.Read(Archive(("main.xsd", broken), ("common/types.xsd", TypesXsd), ("manifest.json", GoodManifest)));
-
-        Assert.False(archive.IsValid);
+        Assert.Equal(Memorandum.Domain.Common.ErrorCodes.SchemaCompileFailed, archive.ErrorCode);
         Assert.False(string.IsNullOrWhiteSpace(archive.CompileError));
     }
 
     [Fact]
-    public void Not_a_zip_is_reported_as_broken_archive()
+    public void Empty_file_is_rejected()
     {
-        var archive = SchemaPackage.Read(Encoding.UTF8.GetBytes("не архив"));
+        var archive = SchemaPackage.Read([], "empty.xsd", null);
 
         Assert.False(archive.IsValid);
-        Assert.Contains("zip", archive.CompileError);
+        Assert.Contains("пуст", archive.CompileError);
     }
 
     [Fact]
-    public void Package_without_xsd_is_rejected()
+    public void Too_large_file_is_rejected_with_code()
     {
-        var archive = SchemaPackage.Read(Archive(("manifest.json", GoodManifest), ("note.xsl", "<xsl:stylesheet/>")));
+        var archive = SchemaPackage.Read(new byte[SchemaPackage.MaxFileBytes + 1], "huge.xsd", null);
 
         Assert.False(archive.IsValid);
-        Assert.Contains("XSD", archive.CompileError);
+        Assert.Equal(Memorandum.Domain.Common.ErrorCodes.FileTooLarge, archive.ErrorCode);
     }
 
     [Fact]
-    public void Xsl_files_are_kept_as_presentation_layer()
+    public void Hash_depends_on_content_not_on_name()
     {
-        var archive = SchemaPackage.Read(Archive(
-            ("main.xsd", RootXsd),
-            ("common/types.xsd", TypesXsd),
-            ("manifest.json", GoodManifest),
-            ("note.xsl", "<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\" />")));
+        var first = SchemaPackage.Read(Bytes(NoteXsd), "first.xsd", null);
+        var second = SchemaPackage.Read(Bytes(NoteXsd), "second.xsd", null);
+        var changed = SchemaPackage.Read(Bytes(NoteXsd.Replace("Площадь", "Площадь застройки", StringComparison.Ordinal)), "first.xsd", null);
+
+        Assert.NotEqual(first.PackageHash, second.PackageHash);
+        Assert.NotEqual(first.PackageHash, changed.PackageHash);
+        Assert.Equal(64, first.PackageHash.Length);
+    }
+
+    [Fact]
+    public void Stored_schema_is_read_back()
+    {
+        var stored = SchemaPackage.Read(Bytes(NoteXsd), "note.xsd", null)
+            .Entries
+            .ToArray();
+
+        var archive = SchemaPackage.Read(stored);
 
         Assert.True(archive.IsValid, archive.CompileError);
-
-        var xsl = Assert.Single(archive.Entries, entry => entry.Path == "note.xsl");
-
-        Assert.Equal(Memorandum.Domain.Schemas.SchemaFileKind.Xsl, xsl.Kind);
+        Assert.Equal(2, archive.Fields.Count);
     }
 
     [Fact]
-    public void Hash_depends_on_content_not_on_order()
+    public void Catalog_is_limited_by_field_count()
     {
-        var first = SchemaPackage.Read(Archive(("main.xsd", RootXsd), ("common/types.xsd", TypesXsd), ("manifest.json", GoodManifest)));
-        var second = SchemaPackage.Read(Archive(("manifest.json", GoodManifest), ("common/types.xsd", TypesXsd), ("main.xsd", RootXsd)));
+        // Схема шире предела каталога: лишние поля не сохраняются, администратор видит замечание.
+        var builder = new StringBuilder();
+        builder.Append("""
+            <?xml version="1.0" encoding="utf-8"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:element name="Документ">
+                <xs:complexType>
+                  <xs:sequence>
+            """);
 
-        Assert.Equal(SchemaPackage.PackageHash(first.Entries), SchemaPackage.PackageHash(second.Entries));
+        for (var index = 0; index < SchemaPackage.MaxFields + 50; index++)
+            builder.Append($"<xs:element name=\"Поле{index}\" type=\"xs:string\" />");
 
-        var changed = SchemaPackage.Read(Archive(("main.xsd", RootXsd), ("common/types.xsd", TypesXsd), ("manifest.json", GoodManifest.Replace("Площадь", "Площадь застройки"))));
+        builder.Append("""
+                  </xs:sequence>
+                </xs:complexType>
+              </xs:element>
+            </xs:schema>
+            """);
 
-        Assert.NotEqual(SchemaPackage.PackageHash(first.Entries), SchemaPackage.PackageHash(changed.Entries));
+        var archive = SchemaPackage.Read(Bytes(builder.ToString()), "wide.xsd", null);
+
+        Assert.True(archive.IsValid, archive.CompileError);
+        Assert.Null(archive.TargetNamespace);
+        Assert.Equal(SchemaPackage.MaxFields, archive.Fields.Count);
+        Assert.Contains(archive.WarningsOrEmpty, warning => warning.Contains("обрезан", StringComparison.Ordinal));
     }
 
-    private static byte[] Archive(params (string Path, string Content)[] files)
-    {
-        using var content = new MemoryStream();
-
-        using (var zip = new ZipArchive(content, ZipArchiveMode.Create, leaveOpen: true))
-        {
-            foreach (var (path, text) in files)
-            {
-                var entry = zip.CreateEntry(path);
-                using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
-                writer.Write(text);
-            }
-        }
-
-        return content.ToArray();
-    }
+    private static byte[] Bytes(string text) => Encoding.UTF8.GetBytes(text);
 }

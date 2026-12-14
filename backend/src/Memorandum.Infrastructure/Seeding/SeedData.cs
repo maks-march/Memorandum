@@ -37,7 +37,9 @@ public sealed record SeedSchemaVersion(
     bool IsDefault,
     bool IsActive,
     /// <summary>Вид документа; в сиде не указан — пояснительная записка.</summary>
-    string? Kind = null);
+    string? Kind = null,
+    /// <summary>Название вида: у встроенных видов берётся из домена, у загруженных — из сида.</summary>
+    string? KindTitle = null);
 
 /// <summary>Проект организации и документы в нём.</summary>
 public sealed record SeedProject(

@@ -42,8 +42,8 @@ public sealed class AdminDirectoryService(
             .Select(version => new AdminSchemaVersionDto(
                 version.Code,
                 version.Title,
-                DocumentKinds.ToCode(version.Kind),
-                DocumentKinds.ToTitle(version.Kind),
+                version.Kind,
+                TitleOf(version),
                 version.EffectiveFrom,
                 version.EffectiveTo,
                 version.PublishedAt,
@@ -396,7 +396,7 @@ public sealed class AdminDirectoryService(
                 ErrorCodes.Validation,
                 "Код версии схемы обязателен."));
 
-        DocumentKind target;
+        string target;
 
         try
         {
@@ -456,8 +456,8 @@ public sealed class AdminDirectoryService(
             item.AuthorName,
             DocumentStatusCodes.ToCode(item.Document.Status),
             item.Document.SchemaVersion?.Code ?? string.Empty,
-            DocumentKinds.ToCode(item.Document.Kind),
-            DocumentKinds.ToTitle(item.Document.Kind),
+            item.Document.Kind,
+            item.Document.SchemaVersion?.TitleOfKind ?? DocumentKinds.ToTitle(item.Document.Kind) ?? item.Document.Kind,
             item.Document.UpdatedAt);
 
     /// <summary>Код статуса: наружу и в фильтре одно написание (<c>has_errors</c>).</summary>
@@ -489,20 +489,24 @@ public sealed class AdminDirectoryService(
             $"Сортировка «{value}» неизвестна: допустимые — title, -title, updatedAt, -updatedAt.")),
     };
 
-    /// <summary>Вид документа: неизвестный код — 400, как и у остальных фильтров.</summary>
-    private static Result<DocumentKind?> ParseKind(string? value)
+    /// <summary>Вид документа: код неверной формы — 400, как и у остальных фильтров.</summary>
+    private static Result<string?> ParseKind(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))
-            return Result<DocumentKind?>.Success(null);
+            return Result<string?>.Success(null);
 
         return DocumentKinds.ParseCode(value) is { } kind
-            ? Result<DocumentKind?>.Success(kind)
-            : Result<DocumentKind?>.Failure(Error.Business(
+            ? Result<string?>.Success(kind)
+            : Result<string?>.Failure(Error.Business(
                 ErrorCodes.InvalidFormat,
-                $"Вид документа «{value}» неизвестен: допустимые — {string.Join(", ", DocumentKinds.All)}."));
+                $"Вид документа «{value}»: код — строчная латиница, цифры и дефис, "
+                + $"от 3 до {DocumentKinds.CodeMaxLength} символов."));
     }
 
-    private static string Key(DocumentKind kind, string code) => $"{DocumentKinds.ToCode(kind)}:{code}";
+    /// <summary>Название вида: сохранённое у версии, иначе — встроенное, иначе код.</summary>
+    private static string TitleOf(SchemaVersion version) => version.TitleOfKind;
+
+    private static string Key(string kind, string code) => $"{kind}:{code}";
 
     private async Task<Error?> EnsureServiceAdminAsync(CancellationToken cancellationToken)
     {

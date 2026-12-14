@@ -249,7 +249,7 @@ public sealed class SeedService(
     }
 
     /// <summary>Ключ версии в сиде: код уникален внутри вида документа.</summary>
-    private static string Key(DocumentKind kind, string code) => $"{DocumentKinds.ToCode(kind)}:{code}";
+    private static string Key(string kind, string code) => $"{kind}:{code}";
 
     /// <summary>Версии схем по коду: существующие возвращаются как есть.</summary>
     private async Task<(Dictionary<string, SchemaVersion> Versions, int Created)> EnsureSchemasAsync(
@@ -273,7 +273,7 @@ public sealed class SeedService(
                 continue;
             }
 
-            var version = SchemaVersion.Register(kind, code, seed.Title, seed.EffectiveFrom, now, Author);
+            var version = SchemaVersion.Register(kind, seed.KindTitle, code, seed.Title, seed.EffectiveFrom, now, Author);
 
             if (!seed.IsActive)
                 version.Deactivate(now, Author);

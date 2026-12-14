@@ -129,7 +129,7 @@ public sealed class DocumentXmlBuilderTests
     private static SchemaVersion Schema(bool withPackage = true)
     {
         var schema = SchemaVersion
-            .Register(DocumentKinds.Default, "01.30", "Редакция 01.30", TestHelpers.Now, TestHelpers.Now)
+            .Register(DocumentKinds.Default, null, "01.30", "Редакция 01.30", TestHelpers.Now, TestHelpers.Now)
             .WithId(30);
 
         // Порядок как при публикации комплекта: файлы, каталог, компиляция.

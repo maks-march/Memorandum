@@ -70,7 +70,7 @@ public sealed class DocumentImportService(
                 version.Code,
                 version.TargetNamespace,
                 version.Fields.ToArray(),
-                DocumentKinds.ToCode(version.Kind)))
+                version.Kind))
             .ToArray();
 
         var read = DocumentXmlReader.Read(file.Content, readings, kind);
@@ -85,7 +85,7 @@ public sealed class DocumentImportService(
             .First(reading => string.Equals(reading.Code, read.DetectedSchemaCode, StringComparison.Ordinal)).Kind;
 
         var schema = await schemas.GetByCodeAsync(
-            DocumentKinds.ParseOrThrow(kindOfSchema),
+            kindOfSchema,
             read.DetectedSchemaCode!,
             cancellationToken);
 

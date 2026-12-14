@@ -1046,7 +1046,7 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
             return;
 
         var now = DateTime.UtcNow;
-        var schema = SchemaVersion.Register(DocumentKinds.Default, "01.07", "Редакция 01.07", now, now, "test");
+        var schema = SchemaVersion.Register(DocumentKinds.Default, null, "01.07", "Редакция 01.07", now, now, "test");
 
         // Два поля ТЭП: по ним проверяется прогресс, заполнение раздела и выгрузка XML.
         schema.Publish(
