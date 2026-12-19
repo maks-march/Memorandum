@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.EntityFrameworkCore;
 using Memorandum.Infrastructure.Persistence;
+using Memorandum.Infrastructure.Seeding;
 using Scalar.AspNetCore;
 
 namespace Memorandum.Api.Infrastructure;
@@ -164,5 +165,21 @@ internal static class EndpointsExtensions
 
         await db.Database.MigrateAsync();
         app.Logger.LogInformation("Миграции: применены");
+    }
+
+    /// <summary>Демо-данные при старте: Development и только при включённых сидах.</summary>
+    /// <remarks>
+    /// Вызывается после миграций. В Production сидов не бывает: даже если флаг
+    /// включён в конфигурации, старт их не применяет — см. <see cref="SeedOptions"/>.
+    /// </remarks>
+    public static async Task ApplySeedsAsync(this WebApplication app)
+    {
+        await using var scope = app.Services.CreateAsyncScope();
+        var seedStartup = scope.ServiceProvider.GetService<SeedStartup>();
+
+        if (seedStartup is null)
+            return;
+
+        await seedStartup.ApplyAsync();
     }
 }

@@ -8,6 +8,8 @@ namespace Memorandum.Api.Contracts.Documents;
 /// <param name="CheckedBy">Кто запускал проверку.</param>
 /// <param name="Errors">Замечания проверки.</param>
 /// <param name="Counts">Сколько ошибок и предупреждений.</param>
+/// <param name="Contours">Контуры, которыми выполнялась проверка.</param>
+/// <param name="DataVersion">Номер проверенной правки содержимого.</param>
 public sealed record DocumentCheckHttpResponse(
     long Id,
     bool Ok,
@@ -15,8 +17,32 @@ public sealed record DocumentCheckHttpResponse(
     DateTime CheckedAt,
     string? CheckedBy,
     IReadOnlyList<DocumentCheckIssueHttpResponse> Errors,
-    DocumentCheckCountsHttpResponse Counts)
+    DocumentCheckCountsHttpResponse Counts,
+    IReadOnlyList<string> Contours,
+    int DataVersion)
 {
+    public static DocumentCheckHttpResponse From(
+        Memorandum.Application.Documents.Models.DocumentCheckDto dto) =>
+        new(
+            dto.Id,
+            dto.Ok,
+            dto.SchemaCode,
+            dto.CheckedAt,
+            dto.CheckedBy,
+            dto.Errors
+                .Select(issue => new DocumentCheckIssueHttpResponse(
+                    issue.FieldId,
+                    issue.Section,
+                    issue.Code,
+                    issue.Severity,
+                    issue.Message,
+                    issue.XmlPath,
+                    issue.Contour ?? "fields"))
+                .ToArray(),
+            new DocumentCheckCountsHttpResponse(dto.ErrorCount, dto.WarningCount),
+            dto.Contours ?? [],
+            dto.DataVersion);
+
     /// <summary>Моковый результат для <c>/api/v1/mocks/documents/{id}/checks</c>.</summary>
     public static DocumentCheckHttpResponse Mock(long id = 1) =>
         new(
@@ -26,10 +52,12 @@ public sealed record DocumentCheckHttpResponse(
             new DateTime(2026, 9, 4, 15, 0, 0, DateTimeKind.Utc),
             "Иванов Иван Иванович",
             [
-                new("object.area", "object", "REQUIRED", "Error", "Не заполнена площадь объекта", "/Документ/Объект/Площадь"),
-                new("tep.rows", "tep", "TABLE_EMPTY", "Warning", "Таблица ТЭП пуста", "/Документ/ТЭП"),
+                new("object.area", "object", "required_missing", "Error", "Не заполнена площадь объекта", "/Документ/Объект/Площадь", "fields"),
+                new("tep.rows", "tep", "PARTIAL_CHECK", "Warning", "Таблица ТЭП пуста", "/Документ/ТЭП", "rules"),
             ],
-            new(Errors: 1, Warnings: 1));
+            new(Errors: 1, Warnings: 1),
+            ["fields", "rules", "xsd"],
+            17);
 
     /// <summary>Моковая история проверок.</summary>
     public static IReadOnlyList<DocumentCheckHttpResponse> MockList() => [Mock(1), Mock(2) with { Ok = true, Counts = new(0, 1) }];
@@ -42,13 +70,15 @@ public sealed record DocumentCheckHttpResponse(
 /// <param name="Severity">Error или Warning.</param>
 /// <param name="Message">Текст для пользователя.</param>
 /// <param name="XmlPath">Путь в XML, куда попадает значение.</param>
+/// <param name="Contour">Контур: fields, rules или xsd.</param>
 public sealed record DocumentCheckIssueHttpResponse(
     string FieldId,
     string Section,
     string Code,
     string Severity,
     string Message,
-    string? XmlPath);
+    string? XmlPath,
+    string Contour);
 
 /// <summary>Счётчики замечаний.</summary>
 /// <param name="Errors">Ошибок.</param>

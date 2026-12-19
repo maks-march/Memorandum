@@ -6,13 +6,29 @@ namespace Memorandum.Api.Contracts.Documents;
 /// <param name="Responsible">Ответственный за документ.</param>
 /// <param name="Sections">Разделы редактора.</param>
 /// <param name="Completion">Прогресс заполнения.</param>
+/// <param name="Participants">Участники документа: застройщик, ГИП, специалисты.</param>
+/// <param name="CanDownloadXml">XML можно выгрузить: документ проверен без ошибок.</param>
 public sealed record DocumentDetailsHttpResponse(
     DocumentHttpResponse Document,
     DocumentObjectHttpResponse Object,
     UserRefHttpResponse? Responsible,
     IReadOnlyList<DocumentSectionHttpResponse> Sections,
-    DocumentCompletionHttpResponse Completion)
+    DocumentCompletionHttpResponse Completion,
+    IReadOnlyList<DocumentParticipantHttpResponse> Participants,
+    bool CanDownloadXml)
 {
+    /// <summary>Карточка из сценария: участники и признак выгрузки XML приходят из домена.</summary>
+    public static DocumentDetailsHttpResponse From(
+        Memorandum.Application.Documents.Models.DocumentDetailsDto dto) =>
+        new(
+            DocumentHttpResponse.From(dto.Document),
+            DocumentObjectHttpResponse.From(dto.Object),
+            Responsible: null,
+            dto.Sections.Select(DocumentSectionHttpResponse.From).ToArray(),
+            DocumentCompletionHttpResponse.From(dto.Completion),
+            dto.Participants.Select(DocumentParticipantHttpResponse.From).ToArray(),
+            dto.CanDownloadXml);
+
     /// <summary>Моковая карточка для <c>/api/v1/mocks/documents/{id}</c>.</summary>
     public static DocumentDetailsHttpResponse Mock(long id = 1) =>
         new(
@@ -20,5 +36,7 @@ public sealed record DocumentDetailsHttpResponse(
             DocumentObjectHttpResponse.Mock(),
             UserRefHttpResponse.Mock(),
             DocumentSectionHttpResponse.MockList(),
-            DocumentCompletionHttpResponse.Mock());
+            DocumentCompletionHttpResponse.Mock(),
+            [DocumentParticipantHttpResponse.Mock()],
+            CanDownloadXml: false);
 }

@@ -1,0 +1,257 @@
+using System.Security.Cryptography;
+using Memorandum.Application.Abstractions;
+using Memorandum.Application.Common;
+using Memorandum.Application.Documents.Models;
+using Memorandum.Domain.Admin;
+using Memorandum.Domain.Common;
+using Memorandum.Domain.Documents;
+using Memorandum.Domain.Interfaces;
+
+namespace Memorandum.Application.Documents;
+
+/// <summary>Вложения документа: файл в хранилище, описание в БД.</summary>
+/// <remarks>
+/// Доступ тот же, что у остальных операций с документом: чтение — любая роль организации,
+/// загрузка и удаление — администратор и редактор. Чужой документ неотличим от
+/// несуществующего (404). Вложение не влияет на XML: обязательность файла проверяет
+/// правило контура <c>rules</c>, а не схема.
+/// </remarks>
+public sealed class DocumentAttachmentService(
+    IDocumentRepository documents,
+    IOrganizationRepository organizations,
+    IFileStorage storage,
+    IAuditLog audit,
+    IUnitOfWork unitOfWork,
+    ICurrentUser currentUser,
+    TimeProvider timeProvider) : IDocumentAttachmentService
+{
+    public async Task<Result<DocumentAttachmentDto>> UploadAsync(
+        long documentId,
+        AttachmentUpload upload,
+        CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAsync(documentId, requireWrite: true, cancellationToken);
+
+        if (access.IsFailure)
+            return Result<DocumentAttachmentDto>.Failure(access.Error);
+
+        var document = access.Value;
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+
+        if (upload.Content.Length == 0 || upload.Content.LongLength > DocumentAttachment.MaxSizeBytes)
+            return Result<DocumentAttachmentDto>.Failure(
+                Error.Business(
+                    ErrorCodes.FileTooLarge,
+                    $"Файл пуст или больше {DocumentAttachment.MaxSizeBytes / (1024 * 1024)} МБ."));
+
+        if (!DocumentAttachment.IsAllowedType(upload.FileName, upload.ContentType))
+            return Result<DocumentAttachmentDto>.Failure(
+                Error.Business(
+                    ErrorCodes.FileTypeNotAllowed,
+                    $"Тип файла не поддерживается: допустимые расширения — {DocumentAttachment.AllowedExtensions}."));
+
+        if (DocumentSections.ParseCode(upload.Section) is not { } section)
+            return Result<DocumentAttachmentDto>.Failure(
+                Error.Business(
+                    ErrorCodes.SectionNotFound,
+                    $"Неизвестный раздел «{upload.Section}»: допустимые — {string.Join(", ", DocumentSections.All)}."));
+
+        // Поле адресуется полным идентификатором каталога: по нему правило находит вложение.
+        var fieldId = string.IsNullOrWhiteSpace(upload.FieldId)
+            ? null
+            : upload.FieldId.Trim().Contains('.')
+                ? upload.FieldId.Trim()
+                : $"{DocumentSections.ToCode(section)}.{upload.FieldId.Trim()}";
+
+        var sha256 = Convert.ToHexStringLower(SHA256.HashData(upload.Content));
+
+        // Тот же файл уже приложен: второй записи и второго файла в хранилище не нужно.
+        if (document.Attachments.FirstOrDefault(item => item.Sha256 == sha256) is { } existing)
+            return Result<DocumentAttachmentDto>.Success(ToDto(existing) with { Existed = true });
+
+        DocumentAttachment attachment;
+
+        try
+        {
+            attachment = document.AddAttachment(
+                upload.FileName,
+                upload.ContentType,
+                upload.Content.LongLength,
+                sha256,
+                section,
+                now,
+                fieldId,
+                upload.RowIndex,
+                currentUser.Id,
+                currentUser.Name);
+        }
+        catch (DomainException exception)
+        {
+            return Result<DocumentAttachmentDto>.Failure(Error.FromDomainException(exception));
+        }
+
+        // Файл пишется до сохранения записи: вложение без файла хуже лишнего файла,
+        // который останется в хранилище до повторной загрузки того же содержимого.
+        await storage.WriteAsync(document.AttachmentKey(attachment.Sha256), upload.Content, cancellationToken);
+
+        // Файл не входит в выгрузку: проверка остаётся в силе, скачивание XML не закрывается.
+        document.ConfirmCheckForAttachments(now, currentUser.Name);
+
+        audit.Record(
+            "attachment",
+            attachment.Id,
+            AuditAction.AttachmentUploaded,
+            document.OrganizationId,
+            new { attachment.FileName, attachment.SizeBytes, attachment.Sha256, section = attachment.Section.ToString() });
+
+        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+
+        return saved.IsFailure
+            ? Result<DocumentAttachmentDto>.Failure(saved.Error)
+            : Result<DocumentAttachmentDto>.Success(ToDto(attachment));
+    }
+
+    public async Task<Result<IReadOnlyList<DocumentAttachmentDto>>> GetListAsync(
+        long documentId,
+        DocumentAttachmentQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAsync(documentId, requireWrite: false, cancellationToken);
+
+        if (access.IsFailure)
+            return Result<IReadOnlyList<DocumentAttachmentDto>>.Failure(access.Error);
+
+        var section = query.Section;
+
+        if (!string.IsNullOrWhiteSpace(section) && DocumentSections.ParseCode(section) is null)
+            return Result<IReadOnlyList<DocumentAttachmentDto>>.Failure(
+                Error.Business(
+                    ErrorCodes.SectionNotFound,
+                    $"Неизвестный раздел «{section}»: допустимые — {string.Join(", ", DocumentSections.All)}."));
+
+        // Фильтры необязательны: без них отдаются все вложения документа.
+        var code = string.IsNullOrWhiteSpace(section) ? null : SectionCode(DocumentSections.Parse(section));
+
+        var items = access.Value.Attachments
+            .Where(item => code is null || string.Equals(SectionCode(item.Section), code, StringComparison.Ordinal))
+            .Where(item => string.IsNullOrWhiteSpace(query.FieldId)
+                           || string.Equals(item.FieldId, query.FieldId.Trim(), StringComparison.OrdinalIgnoreCase))
+            .OrderBy(item => item.UploadedAt)
+            .ThenBy(item => item.Id)
+            .Select(ToDto)
+            .ToArray();
+
+        return Result<IReadOnlyList<DocumentAttachmentDto>>.Success(items);
+    }
+
+    public async Task<Result<DocumentAttachmentFileDto>> GetFileAsync(
+        long documentId,
+        long attachmentId,
+        CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAsync(documentId, requireWrite: false, cancellationToken);
+
+        if (access.IsFailure)
+            return Result<DocumentAttachmentFileDto>.Failure(access.Error);
+
+        var attachment = access.Value.Attachments.FirstOrDefault(item => item.Id == attachmentId);
+
+        if (attachment is null)
+            return Result<DocumentAttachmentFileDto>.Failure(Error.NotFound("Вложение", attachmentId));
+
+        var content = await storage.ReadAsync(access.Value.AttachmentKey(attachment.Sha256), cancellationToken);
+
+        return content is null
+            ? Result<DocumentAttachmentFileDto>.Failure(
+                Error.Business(ErrorCodes.StorageUnavailable, "Файл вложения недоступен в хранилище."))
+            : Result<DocumentAttachmentFileDto>.Success(new DocumentAttachmentFileDto(ToDto(attachment), content));
+    }
+
+    public async Task<Result<bool>> DeleteAsync(
+        long documentId,
+        long attachmentId,
+        CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAsync(documentId, requireWrite: true, cancellationToken);
+
+        if (access.IsFailure)
+            return Result<bool>.Failure(access.Error);
+
+        var document = access.Value;
+        DocumentAttachment attachment;
+
+        try
+        {
+            attachment = document.RemoveAttachment(
+                attachmentId,
+                timeProvider.GetUtcNow().UtcDateTime,
+                currentUser.Name);
+        }
+        catch (DomainException exception)
+        {
+            return Result<bool>.Failure(Error.FromDomainException(exception));
+        }
+
+        document.ConfirmCheckForAttachments(timeProvider.GetUtcNow().UtcDateTime, currentUser.Name);
+
+        audit.Record(
+            "attachment",
+            attachment.Id,
+            AuditAction.AttachmentDeleted,
+            document.OrganizationId,
+            new { attachment.FileName, attachment.Sha256 });
+
+        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+
+        if (saved.IsFailure)
+            return Result<bool>.Failure(saved.Error);
+
+        // Файл удаляется после записи: пропавший файл при живой ссылке — ошибка скачивания.
+        await storage.DeleteAsync(document.AttachmentKey(attachment.Sha256), cancellationToken);
+
+        return Result<bool>.Success(true);
+    }
+
+    private static DocumentAttachmentDto ToDto(DocumentAttachment attachment) =>
+        new(
+            attachment.Id,
+            attachment.FileName,
+            attachment.SizeBytes,
+            attachment.ContentType,
+            attachment.Sha256,
+            SectionCode(attachment.Section),
+            attachment.FieldId,
+            attachment.RowIndex,
+            attachment.UploadedBy,
+            attachment.UploadedAt);
+
+    private static string SectionCode(DocumentSectionCode section) => DocumentSections.ToCode(section);
+
+    /// <summary>Документ организации пользователя: чтение или изменение вложений.</summary>
+    private async Task<Result<Document>> ResolveAsync(
+        long documentId,
+        bool requireWrite,
+        CancellationToken cancellationToken)
+    {
+        if (currentUser.Id is not { } userId)
+            return Result<Document>.Failure(Error.Business(ErrorCodes.InvalidCredentials, "Требуется вход."));
+
+        var membership = await organizations.GetActiveMembershipAsync(userId, cancellationToken);
+
+        if (membership is null)
+            return Result<Document>.Failure(
+                Error.Business(ErrorCodes.Forbidden, "Пользователь не состоит в организации."));
+
+        if (requireWrite && !membership.CanWrite)
+            return Result<Document>.Failure(
+                Error.Business(ErrorCodes.Forbidden, "Роль не позволяет изменять документы."));
+
+        Guard.PositiveId(documentId, "Документ");
+        var document = await documents.GetDetailsAsync(documentId, cancellationToken);
+
+        if (document is null || document.OrganizationId != membership.OrganizationId || document.IsDeleted)
+            return Result<Document>.Failure(Error.NotFound("Документ", documentId));
+
+        return Result<Document>.Success(document);
+    }
+}

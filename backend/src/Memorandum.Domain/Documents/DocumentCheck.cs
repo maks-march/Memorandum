@@ -16,13 +16,19 @@ public sealed class DocumentCheck : AuditableEntity
         bool ok,
         IReadOnlyCollection<DocumentCheckIssue> issues,
         DateTime utcNow,
-        string? createdBy)
+        string? createdBy,
+        string? xmlText = null,
+        IReadOnlyCollection<DocumentContour>? contours = null,
+        int dataVersion = 0)
     {
         Document = document;
         DocumentId = document.Id;
         SchemaVersionId = schemaVersionId;
         Ok = ok;
+        Contours = contours is { Count: > 0 } ? contours.ToArray() : Enum.GetValues<DocumentContour>();
+        DataVersion = dataVersion;
         IssuesJson = DocumentCheckIssues.Serialize(issues);
+        XmlText = xmlText;
         ErrorCount = issues.Count(issue => issue.IsError);
         WarningCount = issues.Count(issue => !issue.IsError);
         CheckedAt = utcNow;
@@ -55,6 +61,18 @@ public sealed class DocumentCheck : AuditableEntity
     public int WarningCount { get; private set; }
 
     public string IssuesJson { get; private set; } = "[]";
+
+    /// <summary>
+    /// XML, по которому прошла проверка: артефакт собирается ровно из него,
+    /// поэтому документ, отредактированный после проверки, выгрузить нельзя.
+    /// </summary>
+    public string? XmlText { get; private set; }
+
+    /// <summary>Контуры, которыми выполнялась проверка.</summary>
+    public IReadOnlyCollection<DocumentContour> Contours { get; private set; } = Enum.GetValues<DocumentContour>();
+
+    /// <summary>Номер правки содержимого, которую проверили: связь проверки и данных.</summary>
+    public int DataVersion { get; private set; }
 
     public IReadOnlyCollection<DocumentCheckIssue> Issues => DocumentCheckIssues.Parse(IssuesJson);
 }

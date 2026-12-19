@@ -11,6 +11,9 @@ public sealed record DocumentSectionHttpResponse(
     bool Filled,
     string? DataJson)
 {
+    public static DocumentSectionHttpResponse From(Memorandum.Application.Documents.Models.DocumentSectionDto dto) =>
+        new(dto.Code, dto.Title, dto.Filled, dto.DataJson);
+
     /// <summary>Моковая версия раздела.</summary>
     public static DocumentSectionHttpResponse Mock(string code = "object", string? title = null) =>
         new(

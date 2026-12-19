@@ -7,6 +7,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Memorandum.Application.Abstractions;
+using Memorandum.Application.Common;
+using Memorandum.Infrastructure.Storage;
 using Memorandum.Application.Invitations;
 using Memorandum.Application.PasswordChange;
 using Memorandum.Domain.Interfaces;
@@ -18,6 +20,7 @@ using StackExchange.Redis;
 using Memorandum.Infrastructure.Persistence.DataProtection;
 using Memorandum.Infrastructure.Persistence.Repositories;
 using Memorandum.Infrastructure.Security;
+using Memorandum.Infrastructure.Seeding;
 
 namespace Memorandum.Infrastructure;
 
@@ -38,9 +41,20 @@ public static class DependencyInjection
         services.AddDbContext<AppDbContext>(options => ConfigureProvider(options, connectionString));
 
         services.AddScoped<IUserRepository, UserRepository>();
+        services.AddScoped<IAdminLogRepository, AdminLogRepository>();
         services.AddScoped<IOrganizationRepository, OrganizationRepository>();
+        services.AddScoped<IProjectRepository, ProjectRepository>();
+        services.AddScoped<IDocumentRepository, DocumentRepository>();
+        services.AddScoped<ISchemaVersionRepository, SchemaVersionRepository>();
         services.AddScoped<ICredentialRepository, CredentialRepository>();
+        services.AddScoped<IDictionaryRepository, DictionaryRepository>();
         services.AddScoped<IUnitOfWork, UnitOfWork>();
+        services.AddScoped<IAuditLog, AuditLog>();
+
+        // Вложения — файлы на томе: путь задаётся конфигурацией, по умолчанию рядом с приложением.
+        services.AddOptions<AttachmentStorageOptions>()
+            .Bind(configuration.GetSection(AttachmentStorageOptions.SectionName));
+        services.AddSingleton<IFileStorage, FileSystemAttachmentStorage>();
 
         // Ключи Data Protection — в БД и с общим именем приложения: иначе после деплоя
         // cookie и XSRF-токены «сами» перестают проверяться.
@@ -54,6 +68,7 @@ public static class DependencyInjection
         services.AddScoped<ICurrentUser, HttpContextCurrentUser>();
 
         services.AddPasswordReset(configuration);
+        services.AddSeeding(configuration, environment);
         services.AddInvitations(configuration);
         services.AddEmail(configuration, environment);
 
@@ -65,6 +80,28 @@ public static class DependencyInjection
     /// Соединение — синглтон; <c>abortConnect=false</c>, чтобы недоступный Redis
     /// не валил старт сервиса целиком.
     /// </summary>
+    /// <summary>
+    /// Сиды: в Development включены по умолчанию (Seed:Enabled не задан),
+    /// в остальных окружениях — только по явному флагу.
+    /// </summary>
+    private static void AddSeeding(
+        this IServiceCollection services,
+        IConfiguration configuration,
+        IHostEnvironment environment)
+    {
+        var section = configuration.GetSection(SeedOptions.SectionName);
+        services.Configure<SeedOptions>(section);
+
+        var options = section.Get<SeedOptions>() ?? new SeedOptions();
+
+        if (!options.IsEnabled(environment.EnvironmentName))
+            return;
+
+        services.AddScoped<ISeedValidator, SeedValidator>();
+        services.AddScoped<ISeedService, SeedService>();
+        services.AddScoped<SeedStartup>();
+    }
+
     private static void AddPasswordReset(this IServiceCollection services, IConfiguration configuration)
     {
         services.Configure<PasswordResetOptions>(configuration.GetSection(PasswordResetOptions.SectionName));

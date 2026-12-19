@@ -6,6 +6,10 @@ namespace Memorandum.Api.Contracts.Dictionaries;
 /// <param name="ParentCode">Вышестоящий элемент: регион для ОКТМО, объект для ТЭП.</param>
 public sealed record DictionaryItemHttpResponse(string Code, string Name, string? ParentCode)
 {
+    public static DictionaryItemHttpResponse From(
+        Memorandum.Application.Dictionaries.DictionaryItemDto dto) =>
+        new(dto.Code, dto.Name, dto.ParentCode);
+
     /// <summary>Моковый список для <c>/api/v1/mocks/dictionaries/regions</c>.</summary>
     public static IReadOnlyList<DictionaryItemHttpResponse> MockRegions() =>
         [

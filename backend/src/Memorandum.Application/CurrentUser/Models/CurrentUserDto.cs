@@ -14,4 +14,5 @@ public sealed record CurrentUserDto(
     string? Position,
     long? OrganizationId,
     string? OrganizationName,
-    OrganizationRole? Role);
+    OrganizationRole? Role,
+    bool IsServiceAdmin = false);

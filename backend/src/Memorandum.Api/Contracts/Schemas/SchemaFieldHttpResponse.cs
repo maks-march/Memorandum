@@ -7,7 +7,11 @@ namespace Memorandum.Api.Contracts.Schemas;
 /// <param name="Kind">Виджет: String, Text, Number, Date, Boolean, Reference, Table.</param>
 /// <param name="Required">Поле обязательное для проверки.</param>
 /// <param name="Dictionary">Справочник для Reference и Table.</param>
+/// <param name="Format">Формат значения: digits, inn, snils, date.</param>
+/// <param name="Hint">Подсказка под полем.</param>
+/// <param name="Group">Группа полей внутри раздела.</param>
 /// <param name="XmlPath">Куда значение попадает в XML.</param>
+/// <param name="SortOrder">Порядок поля в разделе.</param>
 public sealed record SchemaFieldHttpResponse(
     string FieldId,
     string Section,
@@ -15,8 +19,27 @@ public sealed record SchemaFieldHttpResponse(
     string Kind,
     bool Required,
     string? Dictionary,
-    string? XmlPath)
+    string? Format,
+    string? Hint,
+    string? Group,
+    string? XmlPath,
+    int SortOrder)
 {
+    public static SchemaFieldHttpResponse From(
+        Memorandum.Application.Schemas.SchemaFieldDto dto) =>
+        new(
+            dto.FieldId,
+            dto.Section,
+            dto.Label,
+            dto.Kind,
+            dto.Required,
+            dto.Dictionary,
+            dto.Format,
+            dto.Hint,
+            dto.Group,
+            dto.XmlPath,
+            dto.SortOrder);
+
     /// <summary>Моковый каталог полей.</summary>
     public static SchemaFieldHttpResponse Mock(string fieldId = "objectName", string section = "object") =>
         new(
@@ -26,7 +49,11 @@ public sealed record SchemaFieldHttpResponse(
             "String",
             Required: true,
             Dictionary: null,
-            "/Документ/Объект/Наименование");
+            Format: null,
+            Hint: null,
+            Group: null,
+            XmlPath: "/Документ/Объект/Наименование",
+            SortOrder: 1);
 
     /// <summary>Моковый список полей трёх разделов.</summary>
     public static IReadOnlyList<SchemaFieldHttpResponse> MockList() =>

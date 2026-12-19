@@ -116,7 +116,25 @@ internal sealed class Session(HttpClient client)
     public Task<HttpResponseMessage> PostAsync(string path, HttpContent? body) =>
         SendAsync(HttpMethod.Post, path, body);
 
-    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, HttpContent? content)
+    /// <summary>Произвольный метод: PATCH и DELETE проверяются теми же cookie и токеном.</summary>
+    public Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, HttpContent? content) =>
+        SendCoreAsync(method, path, content);
+
+    /// <summary>Запрос целиком: нужен, когда тест выставляет свои заголовки (If-None-Match).</summary>
+    public async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request)
+    {
+        if (_cookies.Count > 0)
+            request.Headers.Add("Cookie", string.Join("; ", _cookies.Select(pair => $"{pair.Key}={pair.Value}")));
+
+        if (XsrfToken is not null)
+            request.Headers.Add("X-XSRF-TOKEN", XsrfToken);
+
+        var response = await client.SendAsync(request);
+        CaptureCookies(response);
+        return response;
+    }
+
+    private async Task<HttpResponseMessage> SendCoreAsync(HttpMethod method, string path, HttpContent? content)
     {
         using var request = new HttpRequestMessage(method, path);
 

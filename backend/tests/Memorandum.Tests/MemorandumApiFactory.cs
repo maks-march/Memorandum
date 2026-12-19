@@ -52,6 +52,9 @@ public class MemorandumApiFactory : WebApplicationFactory<Program>
         // Тесты не должны упираться в лимит: конкретные значения задаются в RateLimitTests.
         ["RateLimit:AuthPermitLimit"] = "1000",
         ["RateLimit:GlobalPermitLimit"] = "1000",
+        // В Development сиды включены по умолчанию; стенду они мешают: каждый тест
+        // создаёт своё состояние сам. Конкретные тесты включают их явно.
+        ["Seed:Enabled"] = "false",
     };
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)

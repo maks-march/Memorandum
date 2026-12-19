@@ -17,6 +17,11 @@ public sealed record DocumentObjectHttpResponse(
     string? OktmoCode,
     string? OktmoName)
 {
+    public static DocumentObjectHttpResponse From(
+        Memorandum.Application.Documents.Models.DocumentObjectDto dto) =>
+        new(dto.ObjectName, dto.WorkType, dto.ObjectKind, dto.AddressText,
+            dto.RegionCode, dto.OktmoCode, dto.OktmoName);
+
     /// <summary>Моковые сведения об объекте.</summary>
     public static DocumentObjectHttpResponse Mock() =>
         new(

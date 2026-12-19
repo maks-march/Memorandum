@@ -1,14 +1,24 @@
+using Memorandum.Application.Projects.Models;
 
 namespace Memorandum.Api.Contracts.Projects;
 
-/// <summary>Карточка проекта: сам проект и счётчики документов.</summary>
-/// <param name="Project">Данные проекта.</param>
-/// <param name="Documents">Сколько документов и в каких статусах.</param>
+/// <summary>Счётчики документов проекта по статусам.</summary>
+public sealed record ProjectDocumentsCountHttpResponse(
+    int Total,
+    int Draft,
+    int Verified,
+    int HasErrors,
+    int Archived)
+{
+    public static ProjectDocumentsCountHttpResponse From(ProjectDocumentsCountDto dto) =>
+        new(dto.Total, dto.Draft, dto.Verified, dto.HasErrors, dto.Archived);
+}
+
+/// <summary>Карточка проекта: он сам и счётчики его документов.</summary>
 public sealed record ProjectDetailsHttpResponse(
     ProjectHttpResponse Project,
     ProjectDocumentsCountHttpResponse Documents)
 {
-    /// <summary>Моковая карточка для <c>/api/v1/mocks/projects/{id}</c>.</summary>
-    public static ProjectDetailsHttpResponse Mock(long id = 1) =>
-        new(ProjectHttpResponse.Mock(id), ProjectDocumentsCountHttpResponse.Mock());
+    public static ProjectDetailsHttpResponse From(ProjectDetailsDto dto) =>
+        new(ProjectHttpResponse.From(dto.Project), ProjectDocumentsCountHttpResponse.From(dto.Documents));
 }

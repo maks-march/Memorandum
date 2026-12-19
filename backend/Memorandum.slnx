@@ -2,5 +2,6 @@
   <Folder Name="/src/">
     <Project Path="src/Memorandum.Api/Memorandum.Api.csproj" />
     <Project Path="tests/Memorandum.Tests/Memorandum.Tests.csproj" />
+    <Project Path="tools/Memorandum.Seeding/Memorandum.Seeding.csproj" />
   </Folder>
 </Solution>
