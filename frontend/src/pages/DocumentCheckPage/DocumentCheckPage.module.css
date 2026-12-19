@@ -1,0 +1,237 @@
+.container {
+  width: 100%;
+  max-width: 1080px;
+  font-family: var(--font-sans);
+}
+
+.breadcrumb {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.breadcrumbLink {
+  color: var(--color-text-secondary);
+  text-decoration: none;
+}
+
+.breadcrumbLink:hover {
+  color: var(--color-primary);
+}
+
+.headerRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
+}
+
+.title {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  letter-spacing: -0.02em;
+}
+
+.primaryPillButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  padding: 0 24px;
+  border: none;
+  border-radius: 9999px;
+  background-color: var(--color-primary);
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease-out;
+}
+
+.primaryPillButton:hover:not(:disabled) {
+  background-color: var(--color-primary-hover);
+}
+
+.primaryPillButton:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.secondaryPillButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  padding: 0 24px;
+  border: none;
+  border-radius: 9999px;
+  background-color: var(--color-primary-light);
+  color: var(--color-primary);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease-out;
+}
+
+.secondaryPillButton:hover {
+  background-color: var(--color-primary-light-hover);
+}
+
+.errorBanner {
+  margin-bottom: 20px;
+  padding: 12px 16px;
+  border: 1px solid var(--color-status-error-border);
+  border-radius: 12px;
+  background-color: var(--color-status-error-bg);
+  color: var(--color-status-error);
+  font-size: 14px;
+}
+
+.loadingText {
+  font-size: 14px;
+  color: var(--color-text-secondary);
+}
+
+/* Состояние «без ошибок» (Figma Page 5) */
+.successBlock {
+  margin-top: 8px;
+}
+
+.successTitle {
+  margin: 0 0 4px 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-status-success);
+}
+
+.successSubtitle {
+  margin: 0 0 24px 0;
+  font-size: 14px;
+  color: var(--color-status-success);
+}
+
+.successActions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+/* Состояние «есть ошибки» (Figma Page 6) */
+.errorSummary {
+  margin-bottom: 20px;
+}
+
+.errorSummaryTitle {
+  margin: 0 0 4px 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-status-error);
+}
+
+.errorSummarySubtitle {
+  margin: 0;
+  font-size: 14px;
+  color: var(--color-status-error);
+}
+
+.tableWrapper {
+  width: 100%;
+  background-color: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  min-width: 640px;
+}
+
+.tableHeadRow {
+  border-bottom: 1px solid var(--color-border);
+}
+
+.th,
+.thAction {
+  padding: 14px 20px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+.thAction {
+  width: 140px;
+  text-align: right;
+}
+
+.tableRow {
+  border-bottom: 1px solid var(--color-border-row);
+}
+
+.tableRow:last-child {
+  border-bottom: none;
+}
+
+.td {
+  padding: 18px 20px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--color-text-primary);
+  vertical-align: middle;
+}
+
+.tdAction {
+  padding: 14px 20px;
+  text-align: right;
+  vertical-align: middle;
+}
+
+.goButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  padding: 0 20px;
+  border: none;
+  border-radius: 9999px;
+  background-color: var(--color-primary-light);
+  color: var(--color-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease-out;
+}
+
+.goButton:hover {
+  background-color: var(--color-primary-light-hover);
+}
+
+@media (max-width: 640px) {
+  .title {
+    font-size: 24px;
+  }
+
+  .headerRow {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

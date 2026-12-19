@@ -1,0 +1,116 @@
+import { apiGet, unwrapPaged, type ApiResult, type PagedResponse } from './client';
+
+export interface SchemaVersionItem {
+  code: string;
+  title: string;
+  effectiveFrom: string;
+  effectiveTo?: string | null;
+  isDefault: boolean;
+  kind?: string;
+  kindTitle?: string;
+}
+
+export interface DocumentKindItem {
+  code: string;
+  title: string;
+}
+
+export type FormFieldKind =
+  | 'String'
+  | 'Text'
+  | 'Number'
+  | 'Date'
+  | 'Boolean'
+  | 'Reference'
+  | 'Table';
+
+export interface FormField {
+  fieldId: string;
+  section: string;
+  label: string;
+  kind: FormFieldKind;
+  required: boolean;
+  dictionary: string | null;
+  format: string | null;
+  hint: string | null;
+  group: string | null;
+  xmlPath: string;
+  sortOrder: number;
+}
+
+export interface FormSection {
+  code: string;
+  title: string;
+  order: number;
+  fields: FormField[];
+}
+
+export interface FormManifest {
+  schemaCode: string;
+  schemaTitle: string;
+  version: string;
+  manifestSha256: string;
+  sections: FormSection[];
+  fields: FormField[];
+}
+
+export interface DictionaryItem {
+  code: string;
+  name: string;
+  parentCode?: string | null;
+}
+
+const manifestCache = new Map<string, FormManifest>();
+const dictionaryCache = new Map<string, DictionaryItem[]>();
+
+export async function getSchemaVersions(
+  kind?: string
+): Promise<ApiResult<SchemaVersionItem[]>> {
+  const qs = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+  const result = await apiGet<SchemaVersionItem[] | PagedResponse<SchemaVersionItem>>(
+    `/api/v1/schema-versions${qs}`
+  );
+  if (!result.ok) return result;
+  return { ok: true, data: unwrapPaged(result.data).items };
+}
+
+export async function getDocumentKinds(): Promise<ApiResult<DocumentKindItem[]>> {
+  const result = await apiGet<DocumentKindItem[] | PagedResponse<DocumentKindItem>>(
+    '/api/v1/document-kinds'
+  );
+  if (!result.ok) return result;
+  return { ok: true, data: unwrapPaged(result.data).items };
+}
+
+export async function getFormManifest(
+  schemaCode: string,
+  kind?: string
+): Promise<ApiResult<FormManifest>> {
+  const cacheKey = `${kind ?? ''}::${schemaCode}`;
+  const cached = manifestCache.get(cacheKey);
+  if (cached) return { ok: true, data: cached };
+
+  const qs = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+  const result = await apiGet<FormManifest>(
+    `/api/v1/schema-versions/${encodeURIComponent(schemaCode)}/form-manifest${qs}`,
+    { timeoutMs: 20000 }
+  );
+  if (!result.ok) return result;
+
+  manifestCache.set(cacheKey, result.data);
+  return result;
+}
+
+export async function getDictionary(code: string): Promise<ApiResult<DictionaryItem[]>> {
+  const cached = dictionaryCache.get(code);
+  if (cached) return { ok: true, data: cached };
+
+  const result = await apiGet<DictionaryItem[] | PagedResponse<DictionaryItem>>(
+    `/api/v1/dictionaries/${encodeURIComponent(code)}`
+  );
+  if (!result.ok) return result;
+
+  const items = unwrapPaged(result.data).items;
+  dictionaryCache.set(code, items);
+  return { ok: true, data: items };
+}

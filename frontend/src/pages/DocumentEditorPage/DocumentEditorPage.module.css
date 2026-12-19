@@ -1,0 +1,772 @@
+.container {
+  width: 100%;
+  max-width: 1120px;
+  font-family: var(--font-sans);
+}
+
+.breadcrumb {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.breadcrumbLink {
+  color: var(--color-text-secondary);
+  text-decoration: none;
+}
+
+.breadcrumbLink:hover {
+  color: var(--color-primary);
+}
+
+.breadcrumbCurrent {
+  color: var(--color-text-secondary);
+}
+
+.headerRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
+}
+
+.title {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  letter-spacing: -0.02em;
+}
+
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.saveStatus {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.primaryPillButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 38px;
+  padding: 0 22px;
+  border: none;
+  border-radius: 9999px;
+  background-color: var(--color-primary);
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease-out;
+}
+
+.primaryPillButton:hover:not(:disabled) {
+  background-color: var(--color-primary-hover);
+}
+
+.primaryPillButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.secondaryPillButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 38px;
+  padding: 0 20px;
+  border: none;
+  border-radius: 9999px;
+  background-color: var(--color-primary-light);
+  color: var(--color-primary);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease-out;
+}
+
+.secondaryPillButton:hover:not(:disabled) {
+  background-color: var(--color-primary-light-hover);
+}
+
+.secondaryPillButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.readOnlyBanner {
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background-color: var(--color-bg-secondary);
+  color: var(--color-text-secondary);
+  font-size: 14px;
+}
+
+.errorBanner {
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--color-status-error-border);
+  border-radius: 12px;
+  background-color: var(--color-status-error-bg);
+  color: var(--color-status-error);
+  font-size: 14px;
+}
+
+.loadingText {
+  font-size: 14px;
+  color: var(--color-text-secondary);
+}
+
+.emptyCard {
+  padding: 32px 24px;
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  background-color: var(--color-bg-primary);
+  font-size: 14px;
+  color: var(--color-text-secondary);
+}
+
+/* Двухколоночная сетка по Figma Page 13 */
+.editorGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 252px;
+  gap: 28px;
+  align-items: start;
+}
+
+.sectionsColumn {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.searchBar {
+  margin-bottom: 4px;
+}
+
+.searchInput {
+  width: 100%;
+  height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--color-text-primary);
+  background-color: var(--color-bg-primary);
+  box-sizing: border-box;
+}
+
+.searchInput:focus {
+  outline: none;
+  border-color: var(--color-primary);
+}
+
+/* Аккордеон раздела */
+.sectionCard {
+  background-color: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  scroll-margin-top: 20px;
+}
+
+.sectionHeader {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 22px;
+  border: none;
+  border-radius: 16px;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sectionHeader:focus:not(:focus-visible),
+.subCardHeader:focus:not(:focus-visible),
+.stepperButton:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.sectionHeader:focus-visible,
+.subCardHeader:focus-visible,
+.stepperButton:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+.sectionTitleGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sectionTitle {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.checkIcon {
+  color: var(--color-status-success);
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.chevronIcon {
+  flex-shrink: 0;
+  color: var(--color-primary);
+  transition: transform 0.15s ease-out;
+}
+
+.chevronOpen {
+  transform: rotate(-90deg);
+}
+
+.sectionBody {
+  padding: 16px 22px 22px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  border-top: 1px solid var(--color-border-row);
+}
+
+/* Вложенный блок-группа внутри раздела */
+.subCard {
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 12px;
+  background-color: var(--color-bg-primary);
+}
+
+.subCardHeader,
+.subCardStaticHeader {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+}
+
+.subCardHeader {
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.participantsWrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.subCardTitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.subCardBody {
+  padding: 4px 16px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  border-top: 1px solid var(--color-bg-secondary);
+}
+
+.fieldsList {
+  padding-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Строка поля: подпись слева, контрол справа (как в Figma Page 13) */
+.fieldRow {
+  display: grid;
+  grid-template-columns: minmax(180px, 260px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.fieldLabel {
+  padding-top: 9px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--color-text-primary);
+}
+
+.requiredMark {
+  color: var(--color-status-error);
+}
+
+.fieldControlCol {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.textInput,
+.selectInput {
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background-color: var(--color-bg-primary);
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--color-text-primary);
+  box-sizing: border-box;
+}
+
+.selectInput {
+  line-height: 36px;
+  padding-right: 34px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.5 4.25L6 7.75L9.5 4.25' stroke='%236E6E73' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  cursor: pointer;
+}
+
+.textareaInput {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background-color: var(--color-bg-primary);
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--color-text-primary);
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.textInput:focus,
+.selectInput:focus,
+.textareaInput:focus {
+  outline: none;
+  border-color: var(--color-primary);
+}
+
+.textInput:disabled,
+.selectInput:disabled,
+.textareaInput:disabled {
+  background-color: var(--color-bg-secondary);
+  color: var(--color-text-secondary);
+}
+
+.inputError {
+  border-color: var(--color-status-error);
+}
+
+.fieldHint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.fieldError {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-status-error);
+}
+
+/* Радио-карточки (Figma Page 13) */
+.radioStack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.radioCard {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  font-size: 14px;
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+
+.radioCardActive {
+  border-color: var(--color-primary);
+}
+
+/* Встраиваемая таблица (ТЭП / Нормативы / Участники) */
+.tableFieldBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tableFieldHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.inlineTable {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.inlineTableHead {
+  display: grid;
+  grid-template-columns: 44px minmax(140px, 1.8fr) minmax(80px, 0.7fr) minmax(100px, 1fr) 32px;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  padding: 0 2px;
+}
+
+.inlineTableColGrip,
+.inlineTableColName,
+.inlineTableColUnit,
+.inlineTableColVal,
+.inlineTableColDel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inlineTableRow {
+  display: grid;
+  grid-template-columns: 44px minmax(140px, 1.8fr) minmax(80px, 0.7fr) minmax(100px, 1fr) 32px;
+  gap: 8px;
+  align-items: center;
+}
+
+.inlineTableEmpty {
+  padding: 12px 14px;
+  border: 1px dashed var(--color-border);
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.rowMoveButtons {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.iconTinyButton {
+  width: 20px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.iconTinyButton:hover:not(:disabled) {
+  color: var(--color-text-primary);
+}
+
+.iconTinyButton:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.tableCellInput {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--color-text-primary);
+  box-sizing: border-box;
+}
+
+.tableCellInput:focus {
+  outline: none;
+  border-color: var(--color-primary);
+}
+
+.trashButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-status-error);
+  cursor: pointer;
+}
+
+.trashButton:hover:not(:disabled) {
+  background-color: var(--color-status-error-bg);
+}
+
+.addSmallPill {
+  align-self: flex-start;
+  height: 32px;
+  padding: 0 18px;
+  border: none;
+  border-radius: 9999px;
+  background-color: var(--color-primary);
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.addSmallPill:hover {
+  background-color: var(--color-primary-hover);
+}
+
+/* Вложения и ЭП (.sig) */
+.attachmentBox {
+  margin-top: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border-row);
+  border-radius: 10px;
+  background-color: var(--color-bg-secondary);
+}
+
+.attachmentHeader {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  margin-bottom: 6px;
+}
+
+.attachmentEmpty {
+  margin: 0 0 10px 0;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.attachmentList {
+  list-style: none;
+  margin: 0 0 10px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.attachmentChip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background-color: var(--color-bg-primary);
+  font-size: 13px;
+}
+
+.attachmentName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachmentButtons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hiddenInput {
+  display: none;
+}
+
+.uploadSmallPill {
+  height: 32px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 9999px;
+  background-color: var(--color-primary-light);
+  color: var(--color-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.sigSmallPill {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 9999px;
+  background-color: var(--color-bg-primary);
+  color: var(--color-text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.footerActions {
+  margin-top: 8px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+/* Правый липкий трекер разделов (Figma Page 13) */
+.stepperAside {
+  position: sticky;
+  top: 24px;
+}
+
+.stepperList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.stepperItem {
+  margin: 0;
+}
+
+.stepperButton {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 4px 0;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  color: var(--color-text-primary);
+}
+
+.stepperButtonActive {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.stepperBadge {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background-color: #1D1D1F;
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+}
+
+.stepperBadgeActive {
+  background-color: var(--color-primary);
+}
+
+.stepperBadgeDone {
+  background-color: var(--color-status-success);
+}
+
+.stepperLabel {
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+/* Адаптивность */
+@media (max-width: 1024px) {
+  .editorGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .stepperAside {
+    order: -1;
+    position: static;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    scrollbar-width: none;
+  }
+
+  .stepperAside::-webkit-scrollbar {
+    display: none;
+  }
+
+  .stepperList {
+    flex-direction: row;
+    gap: 12px;
+  }
+
+  .stepperButton {
+    white-space: nowrap;
+    padding: 6px 12px;
+    border: 1px solid var(--color-border);
+    border-radius: 9999px;
+    background-color: var(--color-bg-primary);
+  }
+}
+
+@media (max-width: 640px) {
+  .title {
+    font-size: 24px;
+  }
+
+  .fieldRow {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .fieldLabel {
+    padding-top: 0;
+  }
+
+  .inlineTableHead {
+    display: none;
+  }
+
+  .inlineTableRow {
+    grid-template-columns: 1fr;
+    padding: 10px;
+    border: 1px solid var(--color-border-row);
+    border-radius: 8px;
+  }
+}

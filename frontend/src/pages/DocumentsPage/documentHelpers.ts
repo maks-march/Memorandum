@@ -2,17 +2,17 @@ import { useEffect, useState } from 'react';
 import { getProjectById, type DocumentStatus } from '@/api';
 
 export const STATUS_LABELS: Record<DocumentStatus, string> = {
-  Draft: 'Черновик',
-  Verified: 'Проверен',
-  HasErrors: 'С ошибками',
-  Archived: 'Архивирован',
+  draft: 'Черновик',
+  verified: 'Проверен',
+  has_errors: 'С ошибками',
+  archived: 'Архивирован',
 };
 
 export const STATUS_SORT_ORDER: Record<DocumentStatus, number> = {
-  HasErrors: 0,
-  Draft: 1,
-  Verified: 2,
-  Archived: 3,
+  has_errors: 0,
+  draft: 1,
+  verified: 2,
+  archived: 3,
 };
 
 /**

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { NavLink, useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { NavLink, useNavigate, useSearchParams } from 'react-router-dom';
 import { registerWithInvite, registerWithOrg } from '@/api';
 import styles from './RegisterPage.module.css';
 
@@ -11,14 +11,22 @@ type RegisterMode = 'create-org' | 'invite';
  */
 export const RegisterPage: React.FC = () => {
   const navigate = useNavigate();
-  const [mode, setMode] = useState<RegisterMode>('create-org');
+  const [searchParams] = useSearchParams();
+  const initialInviteCode = searchParams.get('code') ?? '';
+  const [mode, setMode] = useState<RegisterMode>(
+    initialInviteCode ? 'invite' : 'create-org'
+  );
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [orgName, setOrgName] = useState('');
-  const [inviteCode, setInviteCode] = useState('');
+  const [inviteCode, setInviteCode] = useState(initialInviteCode);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    document.title = 'Регистрация | Memorandum';
+  }, []);
 
   const handleModeChange = (nextMode: RegisterMode) => {
     setMode(nextMode);
@@ -88,7 +96,12 @@ export const RegisterPage: React.FC = () => {
       }
     }
 
-    navigate('/login');
+    navigate('/login', {
+      state: {
+        registeredEmail: trimmedEmail,
+        notice: 'Учётная запись создана. Войдите в систему.',
+      },
+    });
   };
 
   return (

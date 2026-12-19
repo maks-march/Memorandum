@@ -1,5 +1,5 @@
 // frontend/src/pages/HomePage/HomePage.tsx
-import React from 'react';
+import React, { useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
 import styles from './HomePage.module.css';
 
@@ -15,6 +15,10 @@ import styles from './HomePage.module.css';
  * - Фоновый фирменный геометрический паттерн шевронов (#F5F5F7)
  */
 export const HomePage: React.FC = () => {
+  useEffect(() => {
+    document.title = 'Memorandum — Пояснительная записка XML';
+  }, []);
+
   return (
     <div className={styles.page}>
       {/* Фирменный геометрический фон с шевронами < > из Figma */}
