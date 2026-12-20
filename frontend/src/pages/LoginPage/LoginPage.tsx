@@ -1,17 +1,29 @@
-import React, { useState } from 'react';
-import { Link, NavLink, useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { loginUser } from '@/api';
 import styles from './LoginPage.module.css';
+
+type LoginLocationState = {
+  registeredEmail?: string;
+  notice?: string;
+} | null;
 
 /**
  * Экран «Вход» (строго по фрейму Figma node-id=5-76).
  */
 export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
-  const [email, setEmail] = useState('');
+  const location = useLocation();
+  const navState = location.state as LoginLocationState;
+
+  const [email, setEmail] = useState(navState?.registeredEmail ?? '');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    document.title = 'Вход | Memorandum';
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -91,6 +103,12 @@ export const LoginPage: React.FC = () => {
             disabled={isSubmitting}
           />
         </div>
+
+        {navState?.notice && !error && (
+          <p role="status" className={styles.noticeText}>
+            {navState.notice}
+          </p>
+        )}
 
         {error && (
           <p className={styles.errorText} role="alert">

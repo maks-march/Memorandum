@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { requestPasswordReset } from '@/api';
 import styles from './ForgotPasswordPage.module.css';
@@ -11,6 +11,10 @@ export const ForgotPasswordPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    document.title = 'Восстановление доступа | Memorandum';
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -66,7 +70,10 @@ export const ForgotPasswordPage: React.FC = () => {
 
         {sent && (
           <p className={styles.successText} role="status">
-            Если аккаунт с таким адресом существует, ссылка отправлена на почту.
+            Если аккаунт с таким адресом существует, код подтверждения отправлен на почту.{' '}
+            <Link to="/reset-password" className={styles.footerLink}>
+              Ввести код
+            </Link>
           </p>
         )}
 

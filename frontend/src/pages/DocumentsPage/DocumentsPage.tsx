@@ -3,12 +3,14 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   archiveDocument,
+  deleteDocument,
   getDocuments,
   getSchemaVersions,
   unarchiveDocument,
   type DocumentItem,
   type DocumentStatus,
 } from '@/api';
+import { useDashboardUser } from '@/components/layout/DashboardLayout/DashboardLayout';
 import {
   formatDocumentDate,
   STATUS_LABELS,
@@ -18,10 +20,10 @@ import {
 import styles from './DocumentsPage.module.css';
 
 const STATUS_STYLE_CLASS: Record<DocumentStatus, string> = {
-  Draft: styles.statusDraft,
-  Verified: styles.statusVerified,
-  HasErrors: styles.statusHasErrors,
-  Archived: styles.statusArchived,
+  draft: styles.statusDraft,
+  verified: styles.statusVerified,
+  has_errors: styles.statusHasErrors,
+  archived: styles.statusArchived,
 };
 
 type LocationState = {
@@ -38,6 +40,8 @@ export const DocumentsPage: React.FC = () => {
   const { projectId: projectIdParam } = useParams<{ projectId?: string }>();
   const location = useLocation();
   const navigate = useNavigate();
+  const currentUser = useDashboardUser();
+  const isViewer = Boolean(currentUser && currentUser.role === 'Viewer' && !currentUser.isServiceAdmin);
 
   const numericProjectId =
     projectIdParam !== undefined ? Number(projectIdParam) : undefined;
@@ -51,11 +55,13 @@ export const DocumentsPage: React.FC = () => {
   );
 
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
-  const [fromMockFallback, setFromMockFallback] = useState(false);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [schemaOptionsFromApi, setSchemaOptionsFromApi] = useState<string[]>([]);
+  const [pendingDeleteDoc, setPendingDeleteDoc] = useState<DocumentItem | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const deleteDialogRef = useRef<HTMLDialogElement | null>(null);
 
   // Фильтры и сортировка
   const [searchQuery, setSearchQuery] = useState('');
@@ -104,10 +110,9 @@ export const DocumentsPage: React.FC = () => {
         status: statusFilter,
         schemaCode: schemaFilter,
         sort: sortBy,
-      }).then(({ items, fromMockFallback: usedFallback, error }) => {
+      }).then(({ items, error }) => {
         if (isMounted) {
           setDocuments(items);
-          setFromMockFallback(usedFallback);
           setErrorMessage(error || null);
           setLoading(false);
         }
@@ -172,11 +177,8 @@ export const DocumentsPage: React.FC = () => {
     return Array.from(unique).sort((a, b) => b.localeCompare(a, 'ru'));
   }, [documents, schemaOptionsFromApi]);
 
-  // Фильтрация по полям, не имеющим отдельного query-фильтра (Организация / Автор),
-  // а также клиентское применение фильтров/сортировки если ответ пришел от dev-заглушки
+  // Фильтрация по полям, не имеющим отдельного query-фильтра (Организация / Автор)
   const visibleDocuments = useMemo(() => {
-    const queryLower = searchQuery.trim().toLowerCase();
-
     const filtered = documents.filter((doc) => {
       if (organizationFilter !== 'all' && doc.organizationName !== organizationFilter) {
         return false;
@@ -184,31 +186,10 @@ export const DocumentsPage: React.FC = () => {
       if (authorFilter !== 'all' && doc.author !== authorFilter) {
         return false;
       }
-
-      if (fromMockFallback) {
-        if (isProjectView && doc.projectId !== numericProjectId) {
-          // Если dev-заглушка вернула общий список без учета id проекта — оставляем элементы этого проекта если они есть
-          const hasMatchingProjectDocs = documents.some(
-            (item) => item.projectId === numericProjectId
-          );
-          if (hasMatchingProjectDocs) return false;
-        }
-        if (statusFilter !== 'all' && doc.status !== statusFilter) return false;
-        if (schemaFilter !== 'all' && doc.schemaCode !== schemaFilter) return false;
-        if (queryLower) {
-          const matchesSearch =
-            doc.title.toLowerCase().includes(queryLower) ||
-            doc.projectName.toLowerCase().includes(queryLower) ||
-            doc.organizationName.toLowerCase().includes(queryLower) ||
-            (doc.author || '').toLowerCase().includes(queryLower);
-          if (!matchesSearch) return false;
-        }
-      }
-
       return true;
     });
 
-    if (!fromMockFallback && sortBy === '-updatedAt') {
+    if (sortBy === '-updatedAt') {
       return filtered;
     }
 
@@ -221,25 +202,24 @@ export const DocumentsPage: React.FC = () => {
       }
       return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
     });
-  }, [
-    documents,
-    fromMockFallback,
-    isProjectView,
-    numericProjectId,
-    organizationFilter,
-    authorFilter,
-    statusFilter,
-    schemaFilter,
-    searchQuery,
-    sortBy,
-  ]);
+  }, [documents, organizationFilter, authorFilter, sortBy]);
+
+  useEffect(() => {
+    const dialog = deleteDialogRef.current;
+    if (!dialog) return;
+    if (pendingDeleteDoc && !dialog.open) {
+      dialog.showModal();
+    } else if (!pendingDeleteDoc && dialog.open) {
+      dialog.close();
+    }
+  }, [pendingDeleteDoc]);
 
   const handleToggleArchive = async (doc: DocumentItem) => {
     setOpenMenuDocId(null);
     setActionError(null);
 
     const res =
-      doc.status === 'Archived'
+      doc.status === 'archived'
         ? await unarchiveDocument(doc.id)
         : await archiveDocument(doc.id);
 
@@ -248,12 +228,30 @@ export const DocumentsPage: React.FC = () => {
       return;
     }
 
-    const nextStatus: DocumentStatus = doc.status === 'Archived' ? 'Draft' : 'Archived';
+    const nextStatus: DocumentStatus = doc.status === 'archived' ? 'draft' : 'archived';
     setDocuments((prev) =>
       prev.map((item) =>
         item.id === doc.id ? { ...item, status: nextStatus } : item
       )
     );
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDeleteDoc) return;
+    setDeleting(true);
+    setActionError(null);
+    const res = await deleteDocument(pendingDeleteDoc.id);
+    setDeleting(false);
+
+    if (!res.ok) {
+      setActionError(res.error);
+      setPendingDeleteDoc(null);
+      return;
+    }
+
+    const removedId = pendingDeleteDoc.id;
+    setDocuments((prev) => prev.filter((item) => item.id !== removedId));
+    setPendingDeleteDoc(null);
   };
 
   const pageTitle = isProjectView ? 'Документы проекта' : 'Все документы';
@@ -280,7 +278,7 @@ export const DocumentsPage: React.FC = () => {
           {pageTitle}
         </h1>
 
-        {isProjectView && (
+        {isProjectView && !isViewer && (
           <div className={styles.headerActions}>
             <Link
               to={`/projects/${numericProjectId}/documents/import`}
@@ -335,7 +333,6 @@ export const DocumentsPage: React.FC = () => {
         {!isProjectView && (
           <select
             className={styles.select}
-            style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none' }}
             value={organizationFilter}
             onChange={(e) => setOrganizationFilter(e.target.value)}
             aria-label="Организация"
@@ -351,7 +348,6 @@ export const DocumentsPage: React.FC = () => {
 
         <select
           className={styles.select}
-          style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none' }}
           value={authorFilter}
           onChange={(e) => setAuthorFilter(e.target.value)}
           aria-label="Автор"
@@ -366,21 +362,19 @@ export const DocumentsPage: React.FC = () => {
 
         <select
           className={styles.select}
-          style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none' }}
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
           aria-label="Статус"
         >
           <option value="all">Статус</option>
-          <option value="Draft">Черновик</option>
-          <option value="Verified">Проверен</option>
-          <option value="HasErrors">С ошибками</option>
-          <option value="Archived">Архивирован</option>
+          <option value="draft">Черновик</option>
+          <option value="verified">Проверен</option>
+          <option value="has_errors">С ошибками</option>
+          <option value="archived">Архивирован</option>
         </select>
 
         <select
           className={styles.select}
-          style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none' }}
           value={schemaFilter}
           onChange={(e) => setSchemaFilter(e.target.value)}
           aria-label="Схема XML"
@@ -402,7 +396,6 @@ export const DocumentsPage: React.FC = () => {
         <select
           id={sortSelectId}
           className={`${styles.select} ${styles.sortSelect}`}
-          style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none' }}
           value={sortBy}
           onChange={(e) => setSortBy(e.target.value)}
         >
@@ -495,13 +488,15 @@ export const DocumentsPage: React.FC = () => {
                     )}
 
                     <td className={styles.td}>
-                      <span
+                      <Link
+                        to={`/documents/${doc.id}/edit`}
+                        state={{ projectName: doc.projectName }}
                         className={
-                          isProjectView ? styles.primaryCellText : styles.docTitleText
+                          isProjectView ? styles.primaryLink : styles.docTitleLink
                         }
                       >
                         {doc.title}
-                      </span>
+                      </Link>
                     </td>
 
                     {!isProjectView && (
@@ -563,41 +558,72 @@ export const DocumentsPage: React.FC = () => {
 
                       {isMenuOpen && (
                         <div className={styles.rowMenu} role="menu">
-                          {!isProjectView && (
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className={styles.rowMenuItem}
-                              onClick={() => {
-                                setOpenMenuDocId(null);
-                                navigate(`/projects/${doc.projectId}/documents`, {
-                                  state: { projectName: doc.projectName },
-                                });
-                              }}
-                            >
-                              Документы проекта
-                            </button>
-                          )}
-
-                          {doc.status === 'Verified' && (
-                            <a
-                              role="menuitem"
-                              href={`/api/v1/documents/${doc.id}/xml/download`}
-                              className={styles.rowMenuItem}
-                              onClick={() => setOpenMenuDocId(null)}
-                            >
-                              Скачать XML
-                            </a>
-                          )}
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className={styles.rowMenuItem}
+                            onClick={() => {
+                              setOpenMenuDocId(null);
+                              navigate(`/documents/${doc.id}/preview`, {
+                                state: { projectName: doc.projectName },
+                              });
+                            }}
+                          >
+                            Открыть
+                          </button>
 
                           <button
                             type="button"
                             role="menuitem"
                             className={styles.rowMenuItem}
-                            onClick={() => handleToggleArchive(doc)}
+                            onClick={() => {
+                              setOpenMenuDocId(null);
+                              navigate(`/documents/${doc.id}/edit`, {
+                                state: { projectName: doc.projectName },
+                              });
+                            }}
                           >
-                            {doc.status === 'Archived' ? 'Восстановить' : 'Архивировать'}
+                            В редактор
                           </button>
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className={styles.rowMenuItem}
+                            onClick={() => {
+                              setOpenMenuDocId(null);
+                              navigate(`/documents/${doc.id}/versions`, {
+                                state: { projectName: doc.projectName },
+                              });
+                            }}
+                          >
+                            История версий
+                          </button>
+
+                          {!isViewer && (
+                            <>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className={`${styles.rowMenuItem} ${styles.rowMenuItemArchive}`}
+                                onClick={() => handleToggleArchive(doc)}
+                              >
+                                {doc.status === 'archived' ? 'Восстановить' : 'Архивировать'}
+                              </button>
+
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className={`${styles.rowMenuItem} ${styles.rowMenuItemDelete}`}
+                                onClick={() => {
+                                  setOpenMenuDocId(null);
+                                  setPendingDeleteDoc(doc);
+                                }}
+                              >
+                                Удалить
+                              </button>
+                            </>
+                          )}
                         </div>
                       )}
                     </td>
@@ -608,6 +634,40 @@ export const DocumentsPage: React.FC = () => {
           </tbody>
         </table>
       </div>
+
+      <dialog
+        ref={deleteDialogRef}
+        className={styles.confirmDialog}
+        aria-labelledby="delete-doc-title"
+        onClose={() => setPendingDeleteDoc(null)}
+      >
+        <h2 id="delete-doc-title" className={styles.dialogTitle}>
+          Удалить документ?
+        </h2>
+        <p className={styles.dialogText}>
+          Документ «{pendingDeleteDoc?.title}» будет скрыт из списков. Версии и проверки
+          сохранятся в архиве системы.
+        </p>
+        <div className={styles.dialogActions}>
+          <button
+            type="button"
+            autoFocus
+            className={styles.secondaryPillButton}
+            onClick={() => setPendingDeleteDoc(null)}
+            disabled={deleting}
+          >
+            Отмена
+          </button>
+          <button
+            type="button"
+            className={styles.dangerPillButton}
+            onClick={handleConfirmDelete}
+            disabled={deleting}
+          >
+            {deleting ? 'Удаление...' : 'Удалить'}
+          </button>
+        </div>
+      </dialog>
     </div>
   );
 };

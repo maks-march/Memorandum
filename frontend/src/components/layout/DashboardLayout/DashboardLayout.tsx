@@ -1,8 +1,13 @@
 // frontend/src/components/layout/DashboardLayout/DashboardLayout.tsx
 import React, { useEffect, useState } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { getCurrentUser, logoutUser, type UserProfile } from '@/api';
+import { NavLink, Outlet, useLocation, useNavigate, useOutletContext } from 'react-router-dom';
+import { formatUserRoleLabel, getCurrentUser, logoutUser, type UserProfile } from '@/api';
 import styles from './DashboardLayout.module.css';
+
+/** Текущий авторизованный пользователь из контекста DashboardLayout без лишних запросов /me. */
+export function useDashboardUser(): UserProfile | null {
+  return useOutletContext<UserProfile | null>();
+}
 
 /**
  * Основной макет приложения с левым сайдбаром (1440px по Figma):
@@ -13,6 +18,8 @@ import styles from './DashboardLayout.module.css';
  */
 export const DashboardLayout: React.FC = () => {
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
   const navigate = useNavigate();
   const { pathname } = useLocation();
@@ -20,16 +27,31 @@ export const DashboardLayout: React.FC = () => {
   const isDocumentsRoute =
     pathname.startsWith('/documents') || /^\/projects\/[^/]+\/documents/.test(pathname);
   const isProjectsRoute = pathname.startsWith('/projects') && !isDocumentsRoute;
+  const isAdminRoute = pathname.startsWith('/admin');
+  const canSeeAdmin = Boolean(user?.isServiceAdmin);
 
   useEffect(() => {
     let isMounted = true;
-    getCurrentUser().then((u) => {
-      if (isMounted && u) setUser(u);
+    getCurrentUser(true).then((u) => {
+      if (!isMounted) return;
+      if (!u) {
+        navigate('/login', { replace: true });
+        return;
+      }
+      setUser(u);
+      setAuthChecked(true);
     });
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [navigate]);
+
+  // Защита маршрутов /admin* от пользователей без прав ServiceAdmin
+  useEffect(() => {
+    if (authChecked && user && isAdminRoute && !user.isServiceAdmin) {
+      navigate('/projects', { replace: true });
+    }
+  }, [authChecked, isAdminRoute, navigate, user]);
 
   // Закрывать мобильную шторку при переходе по ссылке
   useEffect(() => {
@@ -49,9 +71,16 @@ export const DashboardLayout: React.FC = () => {
 
   const handleLogout = async (e: React.MouseEvent) => {
     e.preventDefault();
+    if (isLoggingOut) return;
+    setIsLoggingOut(true);
     await logoutUser();
-    navigate('/login');
+    setIsLoggingOut(false);
+    navigate('/login', { replace: true });
   };
+
+  if (!authChecked || (isAdminRoute && !canSeeAdmin)) {
+    return null;
+  }
 
   return (
     <div className={styles.layout}>
@@ -174,7 +203,10 @@ export const DashboardLayout: React.FC = () => {
                 strokeLinejoin="round"
               />
             </svg>
-            <span className={styles.logoText}>Memorandum</span>
+            <span className={styles.logoTextGroup}>
+              <span className={styles.logoText}>Memorandum</span>
+              {isAdminRoute && <span className={styles.logoSubtext}>admin</span>}
+            </span>
             <svg
               className={styles.logoBracketIcon}
               width="10"
@@ -249,21 +281,30 @@ export const DashboardLayout: React.FC = () => {
             Организация
           </NavLink>
 
-          <NavLink
-            to="/admin"
-            className={({ isActive }) =>
-              `${styles.navItem} ${isActive ? styles.navItemActive : ''}`
-            }
-            onClick={() => setIsMobileNavOpen(false)}
-          >
-            Администрирование
-          </NavLink>
+          {canSeeAdmin && (
+            <NavLink
+              to="/admin"
+              className={() =>
+                `${styles.navItem} ${isAdminRoute ? styles.navItemActive : ''}`
+              }
+              onClick={() => setIsMobileNavOpen(false)}
+            >
+              Администрирование
+            </NavLink>
+          )}
         </nav>
 
-        {/* Подвал сайдбара: ФИО пользователя и кнопка «Выйти» в одну строку */}
+        {/* Подвал сайдбара: «ФИО - Роль» и кнопка «Выйти» */}
         <div className={styles.sidebarFooter}>
-          <span className={styles.userName}>{user ? user.fullName : 'Пользователь'}</span>
-          <button type="button" onClick={handleLogout} className={styles.logoutButton}>
+          <span className={styles.userName} title={user?.email ?? undefined}>
+            {user ? `${user.fullName} - ${formatUserRoleLabel(user)}` : 'Пользователь'}
+          </span>
+          <button
+            type="button"
+            onClick={handleLogout}
+            disabled={isLoggingOut}
+            className={styles.logoutButton}
+          >
             Выйти
           </button>
         </div>
@@ -271,7 +312,7 @@ export const DashboardLayout: React.FC = () => {
 
       {/* Основная область контента */}
       <main className={styles.main}>
-        <Outlet />
+        <Outlet context={user} />
       </main>
     </div>
   );

@@ -6,6 +6,7 @@
   width: 100%;
   background-color: var(--color-bg-primary);
   font-family: var(--font-sans);
+  overflow-x: clip;
 }
 
 /* Мобильная шапка (скрыта на десктопе, активна при ширине <= 900px) */
@@ -38,10 +39,12 @@
   width: 260px;
   flex-shrink: 0;
   background-color: var(--color-bg-secondary);
-  border-right: 1px solid #E5E5EA;
+  border-right: 1px solid var(--color-border-subtle);
   display: flex;
   flex-direction: column;
-  position: relative;
+  position: sticky;
+  top: 0;
+  height: 100vh;
   overflow: hidden;
   user-select: none;
 }
@@ -82,8 +85,23 @@
   flex-shrink: 0;
 }
 
+.logoTextGroup {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.05;
+}
+
 .logoText {
   color: var(--color-text-primary);
+}
+
+.logoSubtext {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  letter-spacing: 0;
+  margin-top: 1px;
 }
 
 /* Навигационное меню */
@@ -106,7 +124,7 @@
   font-weight: 500;
   color: var(--color-text-primary);
   text-decoration: none;
-  transition: all 0.15s ease-in-out;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .navItem:hover {
@@ -121,14 +139,13 @@
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
 }
 
-/* Подвал сайдбара: ФИО пользователя и кнопка «Выйти» в одну линию */
+/* Подвал сайдбара: ФИО - Роль и кнопка «Выйти» без обрезки имени */
 .sidebarFooter {
-  padding: 20px 24px;
-  border-top: 1px solid #EBEBF0;
+  padding: 18px 24px 22px;
   position: relative;
   z-index: 2;
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 12px;
 }
@@ -136,10 +153,10 @@
 .userName {
   font-size: 13px;
   font-weight: 500;
+  line-height: 1.35;
   color: var(--color-text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: 0;
+  word-break: break-word;
 }
 
 .logoutButton {
@@ -166,6 +183,7 @@
   background-color: #FFFFFF;
   min-height: 100vh;
   padding: 40px 48px;
+  overflow-x: clip;
   overflow-y: auto;
 }
 

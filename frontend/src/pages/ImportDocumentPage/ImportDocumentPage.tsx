@@ -2,6 +2,7 @@
 import React, { useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { importDocumentXml, type ImportWarningItem } from '@/api';
+import { useDashboardUser } from '@/components/layout/DashboardLayout/DashboardLayout';
 import { useProjectTitle } from '@/pages/DocumentsPage/documentHelpers';
 import styles from './ImportDocumentPage.module.css';
 
@@ -57,6 +58,8 @@ export const ImportDocumentPage: React.FC = () => {
   const { projectId: projectIdParam } = useParams<{ projectId: string }>();
   const navigate = useNavigate();
   const location = useLocation();
+  const currentUser = useDashboardUser();
+  const isViewer = Boolean(currentUser && currentUser.role === 'Viewer' && !currentUser.isServiceAdmin);
 
   const numericProjectId = Number(projectIdParam);
   const locationState = location.state as LocationState;
@@ -74,6 +77,16 @@ export const ImportDocumentPage: React.FC = () => {
   React.useEffect(() => {
     document.title = 'Импорт XML | Memorandum';
   }, []);
+
+  React.useEffect(() => {
+    if (isViewer) {
+      const target =
+        !Number.isNaN(numericProjectId) && numericProjectId > 0
+          ? `/projects/${numericProjectId}/documents`
+          : '/documents';
+      navigate(target, { replace: true });
+    }
+  }, [isViewer, navigate, numericProjectId]);
 
   const projectDocsUrl =
     !Number.isNaN(numericProjectId) && numericProjectId > 0
@@ -116,7 +129,8 @@ export const ImportDocumentPage: React.FC = () => {
     }
 
     const schemaHint = res.detectedSchema || (await extractSchemaHintFromXml(file));
-    const isUnsupportedVersion = res.status === 415;
+    const isUnsupportedVersion =
+      res.status === 415 || res.code === 'IMPORT_UNKNOWN_VERSION';
 
     setViewState({
       status: 'error',
@@ -124,8 +138,9 @@ export const ImportDocumentPage: React.FC = () => {
       detectedSchema: schemaHint,
       title: isUnsupportedVersion ? 'Версия схемы не поддерживается' : res.error,
       detail:
-        res.detail ||
-        (isUnsupportedVersion ? 'Загрузите документ версии 01.06 или 01.07.' : undefined),
+        isUnsupportedVersion
+          ? 'Загрузите документ версии 01.06 или 01.07.'
+          : res.detail,
     });
   };
 
@@ -275,12 +290,12 @@ export const ImportDocumentPage: React.FC = () => {
               type="button"
               className={styles.primaryPillButton}
               onClick={() =>
-                navigate(projectDocsUrl, {
-                  state: {
-                    projectName: projectTitle,
-                    importedDocumentId: viewState.documentId,
-                  },
-                })
+                navigate(
+                  viewState.documentId > 0
+                    ? `/documents/${viewState.documentId}/edit`
+                    : projectDocsUrl,
+                  { state: { projectName: projectTitle } }
+                )
               }
             >
               Открыть в редакторе

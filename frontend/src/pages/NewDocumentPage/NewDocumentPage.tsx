@@ -6,6 +6,7 @@ import {
   getSchemaVersions,
   type SchemaVersionItem,
 } from '@/api';
+import { useDashboardUser } from '@/components/layout/DashboardLayout/DashboardLayout';
 import { useProjectTitle } from '@/pages/DocumentsPage/documentHelpers';
 import styles from './NewDocumentPage.module.css';
 
@@ -24,6 +25,8 @@ export const NewDocumentPage: React.FC = () => {
   const { projectId: projectIdParam } = useParams<{ projectId: string }>();
   const navigate = useNavigate();
   const location = useLocation();
+  const currentUser = useDashboardUser();
+  const isViewer = Boolean(currentUser && currentUser.role === 'Viewer' && !currentUser.isServiceAdmin);
 
   const numericProjectId = Number(projectIdParam);
   const locationState = location.state as LocationState;
@@ -48,8 +51,18 @@ export const NewDocumentPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (isViewer) {
+      const target =
+        !Number.isNaN(numericProjectId) && numericProjectId > 0
+          ? `/projects/${numericProjectId}/documents`
+          : '/documents';
+      navigate(target, { replace: true });
+    }
+  }, [isViewer, navigate, numericProjectId]);
+
+  useEffect(() => {
     let isMounted = true;
-    getSchemaVersions().then((res) => {
+    getSchemaVersions('explanatory-note').then((res) => {
       if (!isMounted) return;
       setSchemasLoading(false);
 
@@ -102,7 +115,13 @@ export const NewDocumentPage: React.FC = () => {
     setSubmitting(false);
 
     if (result.ok) {
-      navigate(projectDocsUrl, { state: { projectName: projectTitle } });
+      if (result.data.id > 0) {
+        navigate(`/documents/${result.data.id}/edit`, {
+          state: { projectName: projectTitle },
+        });
+      } else {
+        navigate(projectDocsUrl, { state: { projectName: projectTitle } });
+      }
     } else {
       setError(result.error || 'Не удалось создать пояснительную записку');
     }

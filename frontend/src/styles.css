@@ -8,6 +8,7 @@
   --color-primary: #0071E3;
   --color-primary-hover: #005BB0;
   --color-primary-light: #EAF3FF;
+  --color-primary-light-hover: #D6E7FF;
 
   --color-bg-primary: #FFFFFF;
   --color-bg-secondary: #F5F5F7;
@@ -16,10 +17,19 @@
   --color-text-secondary: #6E6E73;
 
   --color-border: #D2D2D7;
+  --color-border-subtle: #E5E5EA;
+  --color-border-row: #EBEBF0;
 
   --color-status-success: #49AE70;
+  --color-status-success-bg: #ECFDF3;
+  --color-status-success-border: #BBF7D0;
+
   --color-status-error: #C00014;
+  --color-status-error-bg: #FEF2F2;
+  --color-status-error-border: #FECACA;
+
   --color-status-archive: #D8BB5C;
+  --color-badge-neutral-bg: #E8E8ED;
 }
 
 * {
@@ -37,10 +47,25 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+dialog:modal {
+  margin: auto;
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
 select {
   -webkit-appearance: none;
   -moz-appearance: none;
   appearance: none;
+}
+
+select::picker-icon {
+  display: none;
+  content: none;
 }
 
 select::-ms-expand {

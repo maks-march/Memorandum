@@ -3,9 +3,11 @@ import React, { useEffect, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
   createProject,
-  getCurrentUser,
-  type UserProfile,
+  getOrganizationMembers,
+  type OrganizationMember,
 } from '@/api';
+import { useDashboardUser } from '@/components/layout/DashboardLayout/DashboardLayout';
+import { formatDateRu } from '@/utils/format';
 import styles from './NewProjectPage.module.css';
 
 /**
@@ -18,30 +20,39 @@ import styles from './NewProjectPage.module.css';
  */
 export const NewProjectPage: React.FC = () => {
   const navigate = useNavigate();
-  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const currentUser = useDashboardUser();
+  const isViewer = Boolean(currentUser && currentUser.role === 'Viewer' && !currentUser.isServiceAdmin);
+  const [members, setMembers] = useState<OrganizationMember[]>([]);
 
   // Состояние полей формы
   const [name, setName] = useState('');
-  const [responsibleId, setResponsibleId] = useState<number | null>(null);
+  const [responsibleId, setResponsibleId] = useState<number | null>(currentUser?.id ?? null);
   const [objectName, setObjectName] = useState('');
   const [addressText, setAddressText] = useState('');
   const [workType, setWorkType] = useState('Строительство');
 
   // Форматированная дата создания (сегодня)
-  const todayFormatted = (() => {
-    const d = new Date();
-    return `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`;
-  })();
+  const todayFormatted = formatDateRu(new Date().toISOString());
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    document.title = 'Новый проект | Memorandum';
+  }, []);
+
+  useEffect(() => {
+    if (isViewer) {
+      navigate('/projects', { replace: true });
+    }
+  }, [isViewer, navigate]);
+
+  useEffect(() => {
     let isMounted = true;
-    getCurrentUser().then((u) => {
-      if (isMounted && u) {
-        setCurrentUser(u);
-        setResponsibleId(u.id);
+    getOrganizationMembers().then((membersRes) => {
+      if (!isMounted) return;
+      if (membersRes.ok) {
+        setMembers(membersRes.data);
       }
     });
     return () => {
@@ -61,20 +72,17 @@ export const NewProjectPage: React.FC = () => {
       setError('Введите наименование объекта');
       return;
     }
-    if (!addressText.trim()) {
-      setError('Введите адрес (местоположение) объекта');
-      return;
-    }
 
     setLoading(true);
 
+    const selectedMember = members.find((m) => m.userId === responsibleId);
     const result = await createProject({
       name: name.trim(),
       objectName: objectName.trim(),
       addressText: addressText.trim(),
       workType,
       responsibleUserId: responsibleId ?? currentUser?.id ?? null,
-      responsibleName: currentUser?.fullName,
+      responsibleName: selectedMember?.fullName ?? currentUser?.fullName,
       organizationName: currentUser?.organizationName || undefined,
       createdAt: todayFormatted,
     });
@@ -137,11 +145,16 @@ export const NewProjectPage: React.FC = () => {
               <select
                 id="responsible"
                 className={styles.select}
-                style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none' }}
                 value={responsibleId ?? currentUser?.id ?? ''}
                 onChange={(e) => setResponsibleId(Number(e.target.value) || null)}
               >
-                {currentUser ? (
+                {members.length > 0 ? (
+                  members.map((m) => (
+                    <option key={m.userId} value={m.userId}>
+                      {m.fullName}
+                    </option>
+                  ))
+                ) : currentUser ? (
                   <option value={currentUser.id}>{currentUser.fullName}</option>
                 ) : (
                   <option value="">Не назначен</option>
@@ -165,16 +178,16 @@ export const NewProjectPage: React.FC = () => {
             />
           </div>
 
-          {/* 4. Адрес (местоположение) * */}
+          {/* 4. Адрес или местоположение (необязательное по макету Figma Page 8) */}
           <div className={styles.field}>
             <label className={styles.label} htmlFor="address">
-              Адрес (местоположение)<span className={styles.asterisk}>*</span>
+              Адрес или местоположение
             </label>
             <input
               id="address"
               type="text"
               className={styles.input}
-              placeholder="г. Екатеринбург, ул. Красина, 4"
+              placeholder="г. Первоуральск, ул. Ватутина 1"
               value={addressText}
               onChange={(e) => setAddressText(e.target.value)}
             />
@@ -189,7 +202,6 @@ export const NewProjectPage: React.FC = () => {
               <select
                 id="workType"
                 className={styles.select}
-                style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none' }}
                 value={workType}
                 onChange={(e) => setWorkType(e.target.value)}
               >
@@ -197,7 +209,6 @@ export const NewProjectPage: React.FC = () => {
                 <option value="Реконструкция">Реконструкция</option>
                 <option value="Капитальный ремонт">Капитальный ремонт</option>
                 <option value="Снос">Снос</option>
-                <option value="Иные виды работ">Иные виды работ</option>
               </select>
             </div>
 

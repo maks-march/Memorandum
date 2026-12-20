@@ -2,6 +2,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { getProjects, type ProjectItem } from '@/api';
+import { useDashboardUser } from '@/components/layout/DashboardLayout/DashboardLayout';
 import styles from './ProjectsPage.module.css';
 
 /**
@@ -13,6 +14,8 @@ import styles from './ProjectsPage.module.css';
  */
 export const ProjectsPage: React.FC = () => {
   const navigate = useNavigate();
+  const currentUser = useDashboardUser();
+  const isViewer = Boolean(currentUser && currentUser.role === 'Viewer' && !currentUser.isServiceAdmin);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -20,13 +23,17 @@ export const ProjectsPage: React.FC = () => {
   // Фильтры
   const [searchQuery, setSearchQuery] = useState('');
   const [workTypeFilter, setWorkTypeFilter] = useState('all');
-  const [objectFilter, setObjectFilter] = useState('all');
+  const [responsibleFilter, setResponsibleFilter] = useState('all');
+
+  useEffect(() => {
+    document.title = 'Проекты | Memorandum';
+  }, []);
 
   // Запрос проектов через API бэкенда с параметром поиска ?q=...
   useEffect(() => {
     let isMounted = true;
     const timeoutId = setTimeout(() => {
-      getProjects({ q: searchQuery, workType: workTypeFilter }).then(({ items, error }) => {
+      getProjects({ q: searchQuery }).then(({ items, error }) => {
         if (isMounted) {
           setProjects(items);
           setErrorMessage(error || null);
@@ -39,31 +46,38 @@ export const ProjectsPage: React.FC = () => {
       isMounted = false;
       clearTimeout(timeoutId);
     };
-  }, [searchQuery, workTypeFilter]);
+  }, [searchQuery]);
 
-  // Фильтрация по типам объектов
-  const filteredProjects = useMemo(() => {
-    if (objectFilter === 'all') return projects;
-    return projects.filter((p) => {
-      if (objectFilter === 'residential') {
-        return p.objectName.toLowerCase().includes('жилой') || p.name.toLowerCase().includes('жилой');
-      } else if (objectFilter === 'public') {
-        return p.objectName.toLowerCase().includes('школ') || p.name.toLowerCase().includes('школ');
-      } else if (objectFilter === 'industrial') {
-        return p.objectName.toLowerCase().includes('склад') || p.name.toLowerCase().includes('склад');
+  // Динамические опции ответственных из загруженных проектов
+  const responsibleOptions = useMemo(() => {
+    const unique = new Set<string>();
+    projects.forEach((p) => {
+      if (p.responsibleName && p.responsibleName !== 'Не назначен') {
+        unique.add(p.responsibleName);
       }
+    });
+    return Array.from(unique).sort((a, b) => a.localeCompare(b, 'ru'));
+  }, [projects]);
+
+  // Фильтрация по виду работ и ответственному
+  const filteredProjects = useMemo(() => {
+    return projects.filter((p) => {
+      if (workTypeFilter !== 'all' && p.workType !== workTypeFilter) return false;
+      if (responsibleFilter !== 'all' && p.responsibleName !== responsibleFilter) return false;
       return true;
     });
-  }, [projects, objectFilter]);
+  }, [projects, workTypeFilter, responsibleFilter]);
 
   return (
     <div className={styles.container}>
       {/* Заголовок и кнопка создания */}
       <div className={styles.headerRow}>
         <h1 className={styles.title}>Проекты</h1>
-        <NavLink to="/projects/new" className={styles.createButton}>
-          + Новый проект
-        </NavLink>
+        {!isViewer && (
+          <NavLink to="/projects/new" className={styles.createButton}>
+            Новый проект
+          </NavLink>
+        )}
       </div>
 
       {/* Панель фильтров: поиск + выпадающие списки (макет Figma) */}
@@ -95,31 +109,30 @@ export const ProjectsPage: React.FC = () => {
         {/* Выпадающий список «Вид работ» */}
         <select
           className={styles.select}
-          style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none' }}
           value={workTypeFilter}
           onChange={(e) => setWorkTypeFilter(e.target.value)}
           aria-label="Фильтр по виду работ"
         >
-          <option value="all">Все виды работ</option>
+          <option value="all">Вид работ</option>
           <option value="Строительство">Строительство</option>
           <option value="Реконструкция">Реконструкция</option>
           <option value="Капитальный ремонт">Капитальный ремонт</option>
           <option value="Снос">Снос</option>
-          <option value="Иные виды работ">Иные виды работ</option>
         </select>
 
-        {/* Выпадающий список «Все объекты» */}
+        {/* Выпадающий список «Ответственный» */}
         <select
           className={styles.select}
-          style={{ WebkitAppearance: 'none', MozAppearance: 'none', appearance: 'none' }}
-          value={objectFilter}
-          onChange={(e) => setObjectFilter(e.target.value)}
-          aria-label="Фильтр по типам объектов"
+          value={responsibleFilter}
+          onChange={(e) => setResponsibleFilter(e.target.value)}
+          aria-label="Фильтр по ответственному"
         >
-          <option value="all">Все объекты</option>
-          <option value="residential">Жилые дома</option>
-          <option value="public">Общественные здания</option>
-          <option value="industrial">Производственные / склады</option>
+          <option value="all">Ответственный</option>
+          {responsibleOptions.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
         </select>
       </div>
 
@@ -129,7 +142,7 @@ export const ProjectsPage: React.FC = () => {
           <thead>
             <tr className={styles.tableHeadRow}>
               <th className={styles.th}>Проект</th>
-              <th className={styles.th}>Адрес</th>
+              <th className={styles.th}>Объект</th>
               <th className={styles.th}>Вид работ</th>
               <th className={styles.th}>Ответственный</th>
               <th className={styles.th}>Создан</th>
@@ -172,7 +185,7 @@ export const ProjectsPage: React.FC = () => {
                     </Link>
                   </td>
                   <td className={styles.td}>
-                    <span className={styles.projectAddress}>{project.addressText}</span>
+                    <span className={styles.projectAddress}>{project.objectName}</span>
                   </td>
                   <td className={styles.td}>
                     <span className={styles.projectWorkType}>{project.workType}</span>

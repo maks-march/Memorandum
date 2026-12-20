@@ -353,19 +353,20 @@ else
     check "$BASE/api/health" 200 "health"
 
     health="$("${CURL[@]}" -m 5 "$BASE/api/health" 2>/dev/null || true)"
-    if printf '%s\n' "$health" | grep -q '"environment":"Production"'; then
+    if grep -q '"environment":"Production"' <<< "$health"; then
       c_ok "окружение Production"
     else
       c_err "в health не Production"; fails=$((fails+1))
     fi
 
-    if printf '%s\n' "$health" | grep -q '"version":"[0-9][^"]*+'; then
+    if grep -q '"version":"[0-9][^"]*+' <<< "$health"; then
       c_ok "версия сборки есть (sha)"
     else
       c_warn "версия без sha — образ собран локально?"
     fi
 
-    if curl -sIk -m 5 "$BASE/" 2>/dev/null | grep -qi 'content-security-policy'; then
+    headers="$(curl -sIk -m 5 "$BASE/" 2>/dev/null || true)"
+    if grep -qi 'content-security-policy' <<< "$headers"; then
       c_ok "security-заголовки на /"
     else
       c_warn "нет CSP на / — проверьте nginx-сниппет"
