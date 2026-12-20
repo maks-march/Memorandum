@@ -166,7 +166,7 @@ jobs:
       - name: shellcheck
         run: |
           docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable \
-            infra/prod-up.sh backend/migrations.sh
+            infra/prod-up.sh infra/migrations.sh infra/seed.sh
 
       - name: Подготовить .env
         run: cp infra/.env.example infra/.env
@@ -182,9 +182,7 @@ jobs:
           docker build -f infra/web.Dockerfile -t memorandum-web:ci .
 
       # Проверяем артефакт: образ должен стартовать в прод-конфиге и отвечать.
-      # Postgres для этого не нужен — у сервиса api-ci миграции на старте
-      # выключены (Database__ApplyMigrationsOnStartup=false), иначе старт
-      # зависел бы от готовности базы.
+      # Postgres для этого не нужен: API не запускает миграции или сиды при старте.
       - name: Запустить api-образ в прод-конфиге
         run: |
           set -eu

@@ -75,15 +75,7 @@ public static class DependencyInjection
         return services;
     }
 
-    /// <summary>
-    /// Сброс пароля живёт в Redis: тикеты с TTL и атомарная проверка кода.
-    /// Соединение — синглтон; <c>abortConnect=false</c>, чтобы недоступный Redis
-    /// не валил старт сервиса целиком.
-    /// </summary>
-    /// <summary>
-    /// Сиды: в Development включены по умолчанию (Seed:Enabled не задан),
-    /// в остальных окружениях — только по явному флагу.
-    /// </summary>
+    /// <summary>Регистрирует валидатор и сервис ручной загрузки сидов.</summary>
     private static void AddSeeding(
         this IServiceCollection services,
         IConfiguration configuration,
@@ -99,9 +91,13 @@ public static class DependencyInjection
 
         services.AddScoped<ISeedValidator, SeedValidator>();
         services.AddScoped<ISeedService, SeedService>();
-        services.AddScoped<SeedStartup>();
     }
 
+    /// <summary>
+    /// Сброс пароля живёт в Redis: тикеты с TTL и атомарная проверка кода.
+    /// Соединение — синглтон; <c>abortConnect=false</c>, чтобы недоступный Redis
+    /// не валил старт сервиса целиком.
+    /// </summary>
     private static void AddPasswordReset(this IServiceCollection services, IConfiguration configuration)
     {
         services.Configure<PasswordResetOptions>(configuration.GetSection(PasswordResetOptions.SectionName));

@@ -48,9 +48,9 @@ var services = new ServiceCollection();
 // Инструмент печатает итог сам: SQL-лог EF здесь только мешает.
 services.AddLogging(builder => builder
     .SetMinimumLevel(LogLevel.Warning)
-    // EF на пустой базе логирует «таблицы нет» как ошибку — это штатный ход
-    // миграций, а не сбой сидов.
     .AddFilter("Microsoft.EntityFrameworkCore.Database.Command", LogLevel.None)
+    // Строки подключения и сообщения провайдера не нужны в выводе инструмента.
+    .AddFilter("Microsoft.EntityFrameworkCore.Database.Connection", LogLevel.None)
     .AddSimpleConsole(options => options.SingleLine = true));
 
 services.AddSingleton<IHostEnvironment>(host);
@@ -60,11 +60,6 @@ services.AddApplication();
 
 await using var provider = services.BuildServiceProvider();
 await using var scope = provider.CreateAsyncScope();
-
-// Схема нужна до записи: инструмент не заменяет миграции, но и не падает
-// на пустой базе с невнятной ошибкой.
-var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-await context.Database.MigrateAsync();
 
 SeedData? data;
 
@@ -83,6 +78,59 @@ catch (JsonException exception)
 if (data is null)
 {
     Console.Error.WriteLine($"Файл сидов пуст: {path}");
+    return 2;
+}
+
+// Только читающая проверка: сиды не создают схему и не запускают миграции.
+var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+try
+{
+    var pending = (await context.Database.GetPendingMigrationsAsync()).ToArray();
+
+    if (pending.Length > 0)
+    {
+        Console.Error.WriteLine(
+            $"Схема БД не готова: есть неприменённые миграции ({pending.Length}). " +
+            "Сначала запустите ./infra/migrations.sh apply, затем повторите ./infra/seed.sh.");
+        return 2;
+    }
+
+    var connection = context.Database.GetDbConnection();
+    await connection.OpenAsync();
+    var requiredTables = context.Model.GetEntityTypes()
+        .Select(entity => (Name: entity.GetTableName(), Schema: entity.GetSchema() ?? "public"))
+        .Where(table => !string.IsNullOrWhiteSpace(table.Name))
+        .Distinct()
+        .ToArray();
+    var missingTables = new List<string>();
+
+    foreach (var table in requiredTables)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT to_regclass(@table_name) IS NOT NULL";
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = "table_name";
+        parameter.Value = $"{table.Schema}.{table.Name}";
+        command.Parameters.Add(parameter);
+
+        if (await command.ExecuteScalarAsync() is not true)
+            missingTables.Add(table.Name!);
+    }
+
+    if (missingTables.Count > 0)
+    {
+        Console.Error.WriteLine(
+            "Схема БД не готова или не содержит все таблицы приложения. " +
+            "Сначала запустите ./infra/migrations.sh apply, затем повторите ./infra/seed.sh.");
+        return 2;
+    }
+}
+catch (Exception)
+{
+    Console.Error.WriteLine(
+        "Не удалось проверить готовность схемы БД. Проверьте доступность PostgreSQL и строку подключения, " +
+        "затем запустите ./infra/migrations.sh apply и повторите ./infra/seed.sh.");
     return 2;
 }
 

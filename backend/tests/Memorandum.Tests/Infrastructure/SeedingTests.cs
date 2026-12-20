@@ -104,14 +104,27 @@ public sealed class SeedingTests
     }
 
     [Fact]
-    public void Seeding_is_registered_by_default_in_development()
+    public void Manual_seed_service_is_registered_in_development()
     {
-        // Поднятый бэкенд в dev сразу принимает admin/admin: отдельной команды нет.
         using var factory = new MemorandumApiFactory { Settings = WithoutSeedFlag() };
         using var scope = factory.Services.CreateScope();
 
         Assert.NotNull(scope.ServiceProvider.GetService<ISeedService>());
-        Assert.NotNull(scope.ServiceProvider.GetService<SeedStartup>());
+    }
+
+    [Fact]
+    public async Task Api_start_does_not_load_demo_seeds_when_enabled_in_development()
+    {
+        var settings = WithoutSeedFlag();
+        settings["Seed:Enabled"] = "true";
+
+        using var factory = new MemorandumApiFactory { Settings = settings };
+        using var client = factory.CreateClient();
+        await using var context = factory.NewContext();
+
+        Assert.Equal(0, await context.Users.CountAsync());
+        Assert.Equal(0, await context.Organizations.CountAsync());
+        Assert.Equal(0, await context.SchemaVersions.CountAsync());
     }
 
     [Fact]
@@ -124,25 +137,6 @@ public sealed class SeedingTests
         using var scope = factory.Services.CreateScope();
 
         Assert.Null(scope.ServiceProvider.GetService<ISeedService>());
-    }
-
-    [Fact]
-    public void Startup_seeding_is_development_only()
-    {
-        // Флаг включён, но вне Development старт базу не наполняет: боевые данные —
-        // только осознанным запуском инструмента.
-        var enabled = new SeedOptions { Enabled = true, ApplyOnStartup = true };
-
-        Assert.True(enabled.ShouldApplyOnStartup("Development"));
-        Assert.False(enabled.ShouldApplyOnStartup("Production"));
-        Assert.False(enabled.ShouldApplyOnStartup("Staging"));
-    }
-
-    [Fact]
-    public void Startup_seeding_respects_flag_and_startup_switch()
-    {
-        Assert.False(new SeedOptions { Enabled = false }.ShouldApplyOnStartup("Development"));
-        Assert.False(new SeedOptions { ApplyOnStartup = false }.ShouldApplyOnStartup("Development"));
     }
 
     /// <summary>Настройки стенда без флага сидов: значение берётся по умолчанию для окружения.</summary>

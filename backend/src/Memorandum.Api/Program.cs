@@ -30,19 +30,13 @@ var app = builder.Build();
 // 4. Конвейер: forward-заголовки → роутинг → лимиты → auth → антифоржери → ошибки.
 app.UseApiPipeline();
 
-// 5. Карта приложения: контроллеры, Scalar, схема БД.
+// 5. Карта приложения: контроллеры и Scalar.
 app.UseApiDocumentation();
 
 if (app.Environment.IsDevelopment())
     app.UseCors(ServiceCollectionExtensions.DevCorsPolicy);
 
 app.MapControllers();
-
-await app.ApplyMigrationsAsync();
-
-// В Development база сразу наполняется демо-данными (admin/admin): см.
-// SeedOptions — в остальных окружениях этот шаг ничего не делает.
-await app.ApplySeedsAsync();
 
 app.Run();
 

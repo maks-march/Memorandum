@@ -7,44 +7,52 @@
 
 ## DEV
 
+API не применяет миграции и не загружает сиды при старте. Ручной порядок:
+
 ```bash
+# 1. Запустить PostgreSQL, Redis и остальные сервисы
+#    Для подготовки БД достаточно PostgreSQL; полный dev-стек поднимает API и web тоже.
+docker compose -f infra/docker-compose.dev.yml up -d db redis
+
+# 2. Применить миграции с хоста
+./infra/migrations.sh apply
+
+# 3. При необходимости вручную загрузить демо-данные
+./infra/seed.sh
+
+# 4. Запустить dev-стек/API после подготовки БД
 docker compose -f infra/docker-compose.dev.yml up
 ```
 
-- бэкенд перезапускается сам при изменении `backend/**`;
-- фронт — горячая перезагрузка, `/api` и `/mock` проксируются на `api:5000`;
-- Scalar открыт на `http://localhost:5000/scalar/v1`;
-- Redis поднимается рядом (`redis:6379` внутри сети, наружу порт не публикуется) — в нём живут коды смены пароля.
-
-Тестам нужен Redis на хосте: `docker run -d -p 6379:6379 redis:7-alpine` (адрес меняется переменной `REDIS`).
-
-### Демо-данные
-
-`infra/seed-data.json` — администратор `admin@example.ru` / `admin` (сервисный администратор и
-администратор организации), организация «ООО «Проект»», версии схем 01.05–01.07, два проекта и
-пять документов во всех статусах.
-
-В Development бэкенд применяет этот файл сам при старте — отдельная команда не нужна:
+Для локального запуска без Docker сначала запустите PostgreSQL и Redis, затем выполните те же
+команды миграций и сидов, после чего запустите API из `backend`:
 
 ```bash
-docker compose -f infra/docker-compose.dev.yml up     # api наполнит базу после миграций
-cd backend && dotnet run --project src/Memorandum.Api # то же самое без Docker
-# в логе: «Сиды применены (...): организации +1, пользователи +1, ...»
+cd backend && dotnet run --project src/Memorandum.Api
 ```
 
-Записи создаются через домен и ищутся по естественным ключам, поэтому повторный старт
-ничего не дублирует (в логе — «демо-данные уже на месте»). Выключить можно флагом
-`Seed__Enabled=false` (в compose — `SEED_ENABLED=false` в `infra/.env`), отключить только
-применение при старте — `Seed__ApplyOnStartup=false`. Другой файл задаётся `Seed__DataFile`
-(или `SEED_DATA_FILE`).
-
-В проде сидов нет: `SeedOptions` применяет их при старте только в Development, даже если флаг
-включён. Для осознанного наполнения другой базы есть инструмент и скрипт:
+Скрипты можно запускать из любого каталога репозитория. `./infra/migrations.sh` принимает команды
+`add ИМЯ`, `list`, `script [ОТ..ДО] [--idempotent]`, `apply`, `remove`; `list` и `apply` требуют
+доступную БД. `./infra/seed.sh [путь-к-файлу]` загружает сиды. Варианты передачи подключения одинаковы:
+явная переменная `CONNECTION` имеет приоритет; также поддерживаются
+`ConnectionStrings__Postgres`, `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD`, значения PostgreSQL
+из `infra/.env` и строка из `appsettings.Development.json`. Пример явной строки:
 
 ```bash
-./infra/seed.sh
-./infra/seed.sh infra/seed-data.json     # свой файл
+CONNECTION='Host=localhost;Port=5432;Database=memorandum;Username=memorandum;Password=memorandum' ./infra/migrations.sh apply
+CONNECTION='Host=localhost;Port=5432;Database=memorandum;Username=memorandum;Password=memorandum' ./infra/seed.sh
 ```
+
+У Compose PostgreSQL при подключении с хоста обычно указывают `Host=localhost`; имя `db` разрешается
+только внутри Docker-сети. Скрипты не публикуют порт БД. Для dev Compose порт 5432 уже доступен
+хостовым инструментам и тестам; в других конфигурациях подключение должно быть доступно без
+изменения публикации портов.
+
+`infra/seed-data.json` содержит демо-пользователей, организацию, версии схем, проекты и документы.
+Повторный запуск идемпотентен. `./infra/seed.sh [путь-к-файлу]` загружает его только после того,
+как схема готова; при неприменённых миграциях утилита завершится с подсказкой выполнить
+`./infra/migrations.sh apply`. Для другого файла можно задать `SEED_DATA_FILE` или передать путь
+аргументом. `SEED_ENABLED=false` запрещает запуск скрипта; API эта настройка сиды не загружает.
 
 ## PROD — с нуля одной командой
 
@@ -178,6 +186,8 @@ infra/
 ├─ nginx/snippets/hsts.conf   HSTS для HTTPS-блоков
 ├─ prod-up.sh                 подготовка сервера и первый запуск прода (пакеты, клон, .env, smoke)
 ├─ seed-data.json             демо-данные для сидов (администратор, организация, схемы, проекты)
-├─ seed.sh                    запуск сидов без Docker
+├─ migrations.sh              ручные миграции EF Core без Docker
+├─ seed.sh                    ручная загрузка сидов без Docker
+├─ lib/database-connection.sh общий резолвер строки подключения скриптов
 └─ .env.example               переменные окружения для dev и prod (в т.ч. образы GHCR и сиды)
 ```

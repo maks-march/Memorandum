@@ -1,7 +1,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 #  DEV: горячая перезагрузка бэка и фронта, Postgres, Redis, всё локально.
 #  Запуск:  docker compose -f infra/docker-compose.dev.yml up
-#  Демо-данные (admin/admin) применяет сам api при старте: см. Seed в appsettings.Development.json
+#  БД подготавливается вручную: ./infra/migrations.sh apply, затем при необходимости ./infra/seed.sh
 #  Фронт:   http://localhost:5173      API: http://localhost:5000/scalar/v1
 # ─────────────────────────────────────────────────────────────────────────────
 name: memorandum-dev
@@ -34,11 +34,10 @@ services:
       Smtp__From: "${SMTP_FROM:-}"
     volumes:
       - ../backend:/src
-      - ../infra:/src/infra                  # файл демо-данных: infra/seed-data.json
       - nuget:/root/.nuget/packages          # быстрый restore между перезапусками
     depends_on:
       db:
-        condition: service_healthy             # миграции на старте ждут готовую БД
+        condition: service_healthy             # PostgreSQL должен быть доступен приложению
       redis:
         condition: service_healthy
     ports:
