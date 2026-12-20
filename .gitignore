@@ -64,6 +64,7 @@ infra/certs/
 infra/.deployed_tag
 infra/.previous_tag
 backups/
+backend/src/Memorandum.Api/appsettings.Development.json
 
 # ── Local memory and notes ───────────────────────────────────────────────────────────
 .memory/

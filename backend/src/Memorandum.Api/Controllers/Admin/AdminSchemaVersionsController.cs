@@ -38,7 +38,7 @@ public sealed class AdminSchemaVersionsController(
     /// <response code="401">Нет cookie или сессия отозвана.</response>
     /// <response code="403">Пользователь не администратор сервиса.</response>
     /// <response code="409">Версия опубликована.</response>
-    /// <response code="422">Файл не читается или схема не компилируется.</response>
+    /// <response code="422">Файл не читается, схема не компилируется или каталог содержит недопустимые данные.</response>
     [HttpPost]
     [RequireAntiforgeryToken]
     [Consumes("multipart/form-data")]

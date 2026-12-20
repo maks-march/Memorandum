@@ -88,7 +88,7 @@ internal static class SchemaFieldCatalog
                 continue;
 
             // Корень — не поле, а раздел формы: его подпись задаёт заголовок раздела.
-            builder.BeginSection(builder.SectionCode(name), Label(root) ?? Humanize(name));
+            builder.BeginSection(builder.SectionCode(name), Label(root), name);
             builder.Walk(root, string.Empty, string.Empty, [], builder.Section, depth: 0, required: true);
         }
 
@@ -136,12 +136,15 @@ internal static class SchemaFieldCatalog
         /// <summary>Текущий раздел: ветвь верхнего уровня, внутри которой идёт обход.</summary>
         public string Section { get; private set; } = Slug(DefaultSectionTitle);
 
-        public void BeginSection(string code, string title)
+        public void BeginSection(string code, string? title, string elementName)
         {
             Section = code;
 
             if (_sectionCodes.Add(code))
-                _sections.Add(SchemaSection.Define(code, title, _sections.Count + 1));
+                _sections.Add(SchemaSection.Define(
+                    code,
+                    NormalizeSectionTitle(title, elementName),
+                    _sections.Count + 1));
         }
 
         /// <summary>Код раздела из имени: латиница, иначе номер — код обязан быть латинским.</summary>
@@ -399,6 +402,39 @@ internal static class SchemaFieldCatalog
         XmlSchemaAttribute attribute => attribute.AttributeSchemaType,
         _ => null,
     };
+
+    /// <summary>
+    /// Заголовок корневого раздела: длинное описание заменяется первым предложением;
+    /// если оно не подходит для подписи, используется короткое имя элемента.
+    /// </summary>
+    private static string NormalizeSectionTitle(string? documentation, string elementName)
+    {
+        var normalized = string.IsNullOrWhiteSpace(documentation)
+            ? null
+            : Whitespace.Replace(documentation, " ").Trim();
+
+        if (!string.IsNullOrEmpty(normalized) && normalized.Length <= SchemaSection.TitleMaxLength)
+            return normalized;
+
+        if (!string.IsNullOrEmpty(normalized))
+        {
+            var end = normalized.IndexOfAny(['.', '!', '?', '…']);
+            var sentence = end >= 0 ? normalized[..(end + 1)].Trim() : normalized;
+
+            if (sentence.Length > 0 && sentence.Length <= SchemaSection.TitleMaxLength)
+                return sentence;
+        }
+
+        var humanizedName = Humanize(elementName);
+        var fallback = $"Корневой элемент {humanizedName}.";
+
+        if (fallback.Length > SchemaSection.TitleMaxLength)
+            fallback = fallback[..SchemaSection.TitleMaxLength].TrimEnd();
+
+        return string.IsNullOrWhiteSpace(fallback)
+            ? "Корневой элемент схемы."
+            : fallback;
+    }
 
     /// <summary>Подпись из <c>xs:documentation</c>: у элемента своя, иначе — у типа.</summary>
     private static string? Label(XmlSchemaAnnotated annotated) =>

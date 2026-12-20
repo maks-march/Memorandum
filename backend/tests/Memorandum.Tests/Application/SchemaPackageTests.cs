@@ -131,6 +131,50 @@ public sealed class SchemaPackageTests
     }
 
     [Fact]
+    public void Long_root_documentation_uses_first_short_sentence_as_section_title()
+    {
+        var documentation = $"Короткая подпись. {new string('д', 540)}";
+        var xsd = $"""
+            <?xml version="1.0" encoding="utf-8"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:element name="Construction">
+                <xs:annotation><xs:documentation>{documentation}</xs:documentation></xs:annotation>
+                <xs:complexType><xs:sequence><xs:element name="Name" type="xs:string" /></xs:sequence></xs:complexType>
+              </xs:element>
+            </xs:schema>
+            """;
+
+        var archive = SchemaPackage.Read(Bytes(xsd), "construction.xsd", null);
+
+        Assert.True(archive.IsValid, archive.CompileError);
+        var section = Assert.Single(archive.Sections!);
+        Assert.Equal("Короткая подпись.", section.Title);
+        Assert.InRange(section.Title.Length, 1, SchemaSection.TitleMaxLength);
+    }
+
+    [Fact]
+    public void Long_root_documentation_without_short_sentence_uses_element_fallback()
+    {
+        var documentation = new string('д', 555);
+        var xsd = $"""
+            <?xml version="1.0" encoding="utf-8"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:element name="Construction">
+                <xs:annotation><xs:documentation>{documentation}</xs:documentation></xs:annotation>
+                <xs:complexType><xs:sequence><xs:element name="Name" type="xs:string" /></xs:sequence></xs:complexType>
+              </xs:element>
+            </xs:schema>
+            """;
+
+        var archive = SchemaPackage.Read(Bytes(xsd), "construction.xsd", null);
+
+        Assert.True(archive.IsValid, archive.CompileError);
+        var section = Assert.Single(archive.Sections!);
+        Assert.Equal("Корневой элемент Construction.", section.Title);
+        Assert.InRange(section.Title.Length, 1, SchemaSection.TitleMaxLength);
+    }
+
+    [Fact]
     public void Enumerations_of_schema_become_dictionaries()
     {
         var archive = SchemaPackage.Read(Bytes(TypesXsd), "note.xsd", null);

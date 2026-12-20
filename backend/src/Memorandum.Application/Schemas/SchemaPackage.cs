@@ -82,7 +82,8 @@ public static class SchemaPackage
 
     /// <summary>
     /// Разбирает схему: сохраняет файл, компилирует набор и собирает каталог полей.
-    /// Исключения не пробрасываются: битый файл и нерабочая схема — ответ 422.
+    /// Ошибки компиляции и ожидаемые ограничения данных каталога возвращаются
+    /// в <see cref="SchemaPackageArchive.CompileError"/>; непредвиденные ошибки не скрываются.
     /// </summary>
     public static SchemaPackageArchive Read(byte[] xsd, string? fileName, string? rootSection)
     {
@@ -109,7 +110,22 @@ public static class SchemaPackage
 
         // Каталог собирается и у нерабочей схемы: администратору нужно видеть,
         // что именно не разобралось, иначе ошибку компиляции не с чем сопоставить.
-        var catalog = SchemaFieldCatalog.Read(schema, rootSection);
+        SchemaCatalogResult catalog;
+
+        try
+        {
+            catalog = SchemaFieldCatalog.Read(schema, rootSection);
+        }
+        catch (DomainException)
+        {
+            // Ошибка доменной проверки данных схемы — ожидаемый отказ каталога, а не сбой сервера.
+            return new SchemaPackageArchive(
+                entries,
+                [],
+                path,
+                targetNamespace,
+                "Не удалось построить каталог полей: данные схемы не соответствуют ограничениям.");
+        }
 
         return new SchemaPackageArchive(
             entries,
