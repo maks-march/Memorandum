@@ -88,6 +88,15 @@ public interface IDocumentEditorService
         long documentId,
         CancellationToken cancellationToken = default);
 
+    Task<Result<IReadOnlyList<DocumentImportHistoryDto>>> GetImportsAsync(
+        long documentId, CancellationToken cancellationToken = default);
+
+    Task<Result<DocumentImportOriginalDto>> GetImportOriginalAsync(
+        long documentId, long importId, CancellationToken cancellationToken = default);
+
+    Task<Result<IReadOnlyList<DocumentVersionDiffDto>>> GetVersionDiffAsync(
+        long documentId, int from, int to, CancellationToken cancellationToken = default);
+
     /// <summary>Мягкое удаление: документ скрывается, версии и XML остаются.</summary>
     Task<Result> DeleteAsync(long documentId, CancellationToken cancellationToken = default);
 
@@ -127,6 +136,14 @@ internal static class SchemaSectionTitles
 }
 
 /// <summary>Каталог полей версии схемы: по нему считается прогресс заполнения.</summary>
+public sealed record DocumentImportHistoryDto(
+    long Id, string? FileName, string? DetectedSchemaCode, int ImportedFields,
+    string Status, int WarningCount, DateTime ImportedAt, string? ImportedBy);
+
+public sealed record DocumentImportOriginalDto(string? FileName, byte[] Content);
+
+public sealed record DocumentVersionDiffDto(string FieldId, string State, string? From, string? To);
+
 internal static class SchemaFields
 {
     /// <summary>Поля раздела из каталога версии схемы.</summary>

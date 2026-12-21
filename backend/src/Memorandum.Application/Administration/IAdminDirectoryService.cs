@@ -13,6 +13,9 @@ namespace Memorandum.Application.Administration;
 /// </remarks>
 public interface IAdminDirectoryService
 {
+    /// <summary>Сводные счётчики панели сервисного администратора.</summary>
+    Task<Result<AdminStatsDto>> GetStatsAsync(CancellationToken cancellationToken = default);
+
     /// <summary>Все версии схем, включая скрытые и снятые: перечень админки.</summary>
     Task<Result<IReadOnlyList<AdminSchemaVersionDto>>> GetSchemaVersionsAsync(
         CancellationToken cancellationToken = default);
@@ -58,6 +61,8 @@ public interface IAdminDirectoryService
 }
 
 /// <summary>Страница админского перечня.</summary>
+public sealed record AdminStatsDto(int Organizations, int Users, int Projects, int Documents, int Schemas);
+
 public sealed record AdminPageDto<T>(IReadOnlyList<T> Items, int Total, int Page, int PageSize);
 
 /// <summary>Пользователь в админском перечне: организация и роль — его текущее участие.</summary>
@@ -155,6 +160,7 @@ public sealed record AdminSchemaVersionDto(
     DateTime? PublishedAt,
     string? UploadedByName,
     bool IsActive,
+    bool IsDefault,
     bool IsPublic,
     string? RegistryCode,
     bool IsRunnable,

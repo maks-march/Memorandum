@@ -19,6 +19,17 @@ namespace Memorandum.Api.Controllers.Admin;
 [Tags("Admin")]
 public sealed class AdminController(IAdminDirectoryService directoryService) : ControllerBase
 {
+    /// <summary>Сводные счётчики панели сервисного администратора.</summary>
+    [HttpGet("api/v{version:apiVersion}/admin/stats")]
+    [ProducesResponseType<Memorandum.Application.Administration.AdminStatsDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    public async Task<IActionResult> GetStats(CancellationToken cancellationToken)
+    {
+        var result = await directoryService.GetStatsAsync(cancellationToken);
+        return result.IsSuccess ? Ok(result.Value) : result.Error.ToProblem(this);
+    }
+
     /// <summary>Все версии схем: скрытые и снятые с публикации тоже.</summary>
     /// <response code="200">Перечень версий.</response>
     /// <response code="401">Нет cookie или сессия отозвана.</response>

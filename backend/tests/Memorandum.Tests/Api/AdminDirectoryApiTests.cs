@@ -30,6 +30,17 @@ public sealed class AdminDirectoryApiTests : IClassFixture<ApiFixture>
     private HttpClient Client => _fixture.Client;
 
     [Fact]
+    public async Task Admin_stats_route_returns_documented_counters()
+    {
+        var (session, _) = await AdminAsync();
+        using var response = await session.GetAsync("/api/v1/admin/stats");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        foreach (var key in new[] { "organizations", "users", "projects", "documents", "schemas" })
+            Assert.True(body.RootElement.GetProperty(key).GetInt32() >= 0);
+    }
+
+    [Fact]
     public async Task Admin_documents_filter_by_organization_and_schema()
     {
         var (session, userId) = await AdminAsync();
@@ -138,6 +149,21 @@ public sealed class AdminDirectoryApiTests : IClassFixture<ApiFixture>
 
         Assert.False(login.IsSuccessStatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, login.StatusCode);
+    }
+
+    [Fact]
+    public async Task Admin_schema_list_exposes_default_state_and_document_count_by_kind_and_code()
+    {
+        var (session, _) = await AdminAsync();
+        await SeedDefaultSchemaAsync();
+        using var response = await session.GetAsync("/api/v1/admin/schema-versions");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var versions = json.RootElement.EnumerateArray().ToArray();
+        Assert.Contains(versions, item => item.GetProperty("code").GetString() == DefaultSchemaCode
+            && item.GetProperty("kind").GetString() == "explanatory-note"
+            && item.GetProperty("isDefault").GetBoolean()
+            && item.GetProperty("documentsCount").GetInt32() >= 0);
     }
 
     [Fact]

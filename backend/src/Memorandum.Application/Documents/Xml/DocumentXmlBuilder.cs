@@ -69,17 +69,15 @@ public static class DocumentXmlBuilder
             if (segments.Length < 2 || !string.Equals(segments[0], rootName, StringComparison.Ordinal))
                 continue;
 
-            var section = DocumentSections.ParseCode(field.Section);
+            // SectionCode схемы — произвольная строка из её манифеста; enum
+            // применяется только к доменным разделам, а не к схемным разделам.
+            sections.TryGetValue(field.Section, out var data);
 
-            if (section is null)
+            if (!DocumentFields.TryGetValues(data, field.Section, field.FieldId, out var values))
                 continue;
 
-            sections.TryGetValue(DocumentSections.ToCode(section.Value), out var data);
-
-            if (!DocumentFields.TryGetText(data, DocumentSections.ToCode(section.Value), field.FieldId, out var value))
-                continue;
-
-            Add(root, segments[1..], Normalize(value, field.Kind), schema.TargetNamespace);
+            foreach (var value in values)
+                Add(root, segments[1..], Normalize(value, field.Kind), schema.TargetNamespace);
         }
 
         // Порядок схемы применяется после сборки: элементы уже на месте,

@@ -102,7 +102,7 @@ public sealed class SchemaVersionService(
             // Незаданное поле остаётся прежним: PATCH, а не замена сведений целиком.
             version.Describe(
                 request.RegistryCode is { } registryCode ? registryCode.Trim() : version.RegistryCode,
-                request.EffectiveTo ?? version.EffectiveTo,
+                request.EffectiveTo is { } effectiveTo ? Utc(effectiveTo) : version.EffectiveTo,
                 request.IsPublic ?? version.IsPublic,
                 timeProvider.GetUtcNow().UtcDateTime,
                 currentUser.Name);
@@ -120,6 +120,13 @@ public sealed class SchemaVersionService(
     }
 
     /// <summary>Сведения версии с файлами комплекта: ответ админки после правки.</summary>
+    private static DateTime Utc(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Utc => value,
+        DateTimeKind.Local => value.ToUniversalTime(),
+        _ => DateTime.SpecifyKind(value, DateTimeKind.Utc),
+    };
+
     internal static SchemaVersionDetailsDto ToDetails(SchemaVersion version) =>
         new(
             version.Code,

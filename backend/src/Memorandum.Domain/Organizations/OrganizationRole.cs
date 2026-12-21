@@ -1,6 +1,9 @@
+using System.Text.Json.Serialization;
+
 namespace Memorandum.Domain.Organizations;
 
 /// <summary>Роль пользователя внутри организации. Глобального администратора сервиса здесь нет.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter))]
 public enum OrganizationRole
 {
     /// <summary>Управляет организацией, участниками и их ролями.</summary>

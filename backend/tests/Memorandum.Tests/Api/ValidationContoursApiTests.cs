@@ -44,6 +44,18 @@ public sealed class ValidationContoursApiTests : IClassFixture<ApiFixture>
     }
 
     [Fact]
+    public async Task Xsd_contour_is_skipped_when_fields_has_errors()
+    {
+        var (session, documentId) = await CreateDocumentAsync("NonIndustrial");
+        using var response = await session.PostAsync(
+            $"/api/v1/documents/{documentId}/validate",
+            new ValidateDocumentHttpRequest(["fields", "xsd"]));
+        var check = await response.Content.ReadFromJsonAsync<DocumentCheckHttpResponse>(Json);
+        Assert.Contains(check!.Errors, issue => issue.Contour == "fields" && issue.Code == "required_missing");
+        Assert.DoesNotContain(check.Contours, contour => contour == "xsd");
+    }
+
+    [Fact]
     public async Task Contours_limit_the_check()
     {
         var (session, documentId) = await CreateDocumentAsync("NonIndustrial");

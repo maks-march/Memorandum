@@ -102,13 +102,13 @@ public sealed class SchemaPackageService(
                 request.KindTitle,
                 code,
                 request.Title,
-                request.EffectiveFrom ?? now,
+                Utc(request.EffectiveFrom) ?? now,
                 now,
                 currentUser.Name);
 
             if (existing is not null)
             {
-                version.Update(request.Title, request.EffectiveFrom ?? existing.EffectiveFrom, now, currentUser.Name);
+                version.Update(request.Title, Utc(request.EffectiveFrom) ?? existing.EffectiveFrom, now, currentUser.Name);
 
                 // Название вида уточняется повторной загрузкой: из XSD оно не выводится.
                 if (!string.IsNullOrWhiteSpace(request.KindTitle))
@@ -139,7 +139,7 @@ public sealed class SchemaPackageService(
                 archive.Sections);
 
             // Реестр и срок действия — часть публикации, а не отдельная правка.
-            version.Describe(request.RegistryCode, request.EffectiveTo, request.IsPublic ?? true, now, currentUser.Name);
+            version.Describe(request.RegistryCode, Utc(request.EffectiveTo), request.IsPublic ?? true, now, currentUser.Name);
 
             if (!request.IsActive)
                 version.Deactivate(now, currentUser.Name);
@@ -187,6 +187,16 @@ public sealed class SchemaPackageService(
 
         version.MarkDefault(now, currentUser.Name);
     }
+
+    private static DateTime? Utc(DateTime? value) => value is null ? null : Utc(value.Value);
+
+    private static DateTime Utc(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Utc => value,
+        DateTimeKind.Local => value.ToUniversalTime(),
+        // Date-only inputs have no offset; interpret their midnight as UTC consistently.
+        _ => DateTime.SpecifyKind(value, DateTimeKind.Utc),
+    };
 
     private async Task<Error?> EnsureServiceAdminAsync(CancellationToken cancellationToken)
     {
