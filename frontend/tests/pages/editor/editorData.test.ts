@@ -210,17 +210,18 @@ describe('editorData', () => {
 
     // Прямые поля корня "Construction" попадают в rootFields, а не в отдельный подблок
     expect(tree.rootFields.map((f) => f.fieldId)).toEqual(['Construction.ExportDateTime']);
-    // На верхнем уровне только Meta и ObjectDescription (префикс Construction снят)
-    expect(tree.groups.map((g) => g.title)).toEqual(['Meta', 'ObjectDescription']);
-    expect(tree.groups[0].children.map((c) => c.title)).toEqual(['Soft', 'File']);
+    // На верхнем уровне только Meta и ObjectDescription (префикс Construction снят, названия локализованы)
+    expect(tree.groups.map((g) => g.rawName)).toEqual(['Meta', 'ObjectDescription']);
+    expect(tree.groups.map((g) => g.title)).toEqual(['Метаданные', 'Описание объекта']);
+    expect(tree.groups[0].children.map((c) => c.title)).toEqual(['Программный комплекс', 'Файл']);
     expect(tree.groups[0].totalFieldsCount).toBe(2);
 
     const nonInd = tree.groups[1].children[0];
-    expect(nonInd.title).toBe('NonIndustrialObject');
+    expect(nonInd.title).toBe('Непроизводственный объект');
     const addr = nonInd.children[0];
-    expect(addr.title).toBe('Address');
+    expect(addr.title).toBe('Адрес');
     expect(addr.fields).toHaveLength(1);
-    expect(addr.children.map((c) => c.title)).toEqual(['Coordinates', 'PriceZone']);
+    expect(addr.children.map((c) => c.title)).toEqual(['Координаты', 'Ценовая зона']);
     expect(addr.totalFieldsCount).toBe(3);
 
     // Цепочка предков для авто-раскрытия при переходе к ошибке валидации

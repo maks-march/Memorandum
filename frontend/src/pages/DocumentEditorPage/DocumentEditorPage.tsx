@@ -23,6 +23,7 @@ import {
   countGroupNodeFilled,
   findFieldGroupAncestorKeys,
   groupNodeHasErrors,
+  humanizeGroupSegment,
   isGroupNodeComplete,
   isSectionComplete,
   parseSectionJson,
@@ -321,12 +322,13 @@ export const DocumentEditorPage: React.FC = () => {
       const firstCode = sectionsList[0]?.code.toLowerCase() ?? '';
       setActiveSectionCode(firstCode);
 
-      // По умолчанию раскрываем первый раздел (и целевой раздел, если пришли с экрана проверки)
+      // По умолчанию раскрываем первый раздел и первый содержательный раздел (если у первого <= 2 полей)
       const targetSection = searchParams.get('section')?.toLowerCase();
+      const firstRichIdx = sectionsList.findIndex((s) => s.fields.length > 2);
       const initialExpanded: Record<string, boolean> = {};
       sectionsList.forEach((s, idx) => {
         const code = s.code.toLowerCase();
-        initialExpanded[code] = idx === 0 || code === targetSection;
+        initialExpanded[code] = idx === 0 || idx === firstRichIdx || code === targetSection;
       });
       setExpandedSections(initialExpanded);
       setLoading(false);
@@ -360,11 +362,18 @@ export const DocumentEditorPage: React.FC = () => {
 
   const totalFieldsCount = manifest?.fields.length ?? 0;
 
+  const sectionTrees = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof buildSectionGroupTree>>();
+    for (const sec of sections) {
+      map.set(sec.code.toLowerCase(), buildSectionGroupTree(sec.code, sec.fields));
+    }
+    return map;
+  }, [sections]);
+
   const singleSectionTree = useMemo(() => {
     if (sections.length !== 1) return null;
-    const only = sections[0];
-    return buildSectionGroupTree(only.code, only.fields);
-  }, [sections]);
+    return sectionTrees.get(sections[0].code.toLowerCase()) ?? null;
+  }, [sections, sectionTrees]);
 
   // Переход и фокус на конкретное поле из экрана «Проверка документа» (?section=...&field=...)
   useEffect(() => {
@@ -773,7 +782,12 @@ export const DocumentEditorPage: React.FC = () => {
                     (f) =>
                       f.label.toLowerCase().includes(normalizedQuery) ||
                       f.fieldId.toLowerCase().includes(normalizedQuery) ||
-                      (f.group?.toLowerCase().includes(normalizedQuery) ?? false)
+                      (f.group?.toLowerCase().includes(normalizedQuery) ?? false) ||
+                      (f.group
+                        ?.split('.')
+                        .some((seg) =>
+                          humanizeGroupSegment(seg).toLowerCase().includes(normalizedQuery)
+                        ) ?? false)
                   )
                 : section.fields;
 
@@ -1024,6 +1038,7 @@ export const DocumentEditorPage: React.FC = () => {
                         ? participants.length > 0 || isSectionComplete(section, values)
                         : isSectionComplete(section, values);
                     const isActive = activeSectionCode === secKey;
+                    const secTree = sectionTrees.get(secKey);
 
                     return (
                       <li key={section.code} className={styles.stepperItem}>
@@ -1045,6 +1060,34 @@ export const DocumentEditorPage: React.FC = () => {
                           </span>
                           <span className={styles.stepperLabel}>{section.title}</span>
                         </button>
+
+                        {secTree && secTree.groups.length > 1 && (
+                          <ul className={styles.stepperSubList}>
+                            {secTree.groups.map((groupNode) => {
+                              const gKey = `${secKey}::${groupNode.pathKey}`;
+                              const gDone = isGroupNodeComplete(groupNode, section.code, values);
+                              const gActive = activeGroupKey === gKey;
+                              return (
+                                <li key={groupNode.pathKey} className={styles.stepperSubItem}>
+                                  <button
+                                    type="button"
+                                    className={`${styles.stepperSubButton} ${
+                                      gActive ? styles.stepperSubButtonActive : ''
+                                    }`}
+                                    onClick={() => jumpToGroup(section.code, groupNode.pathKey)}
+                                  >
+                                    <span className={styles.stepperSubLabel}>{groupNode.title}</span>
+                                    {gDone && (
+                                      <span className={styles.checkIcon} aria-label="Блок заполнен">
+                                        ✓
+                                      </span>
+                                    )}
+                                  </button>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
                       </li>
                     );
                   })}

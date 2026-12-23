@@ -798,6 +798,53 @@
   line-height: 1.35;
 }
 
+.stepperSubList {
+  list-style: none;
+  margin: 6px 0 4px 10px;
+  padding: 0 0 0 14px;
+  border-left: 1px solid var(--color-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.stepperSubItem {
+  margin: 0;
+}
+
+.stepperSubButton {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--color-text-secondary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.stepperSubButton:hover {
+  background-color: var(--color-bg-secondary);
+  color: var(--color-text-primary);
+}
+
+.stepperSubButtonActive {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.stepperSubLabel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* Адаптивность */
 @container (max-width: 560px) {
   .fieldRow {
@@ -841,6 +888,10 @@
   .stepperList {
     flex-direction: row;
     gap: 12px;
+  }
+
+  .stepperSubList {
+    display: none;
   }
 
   .stepperButton {

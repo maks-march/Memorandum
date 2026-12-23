@@ -10,7 +10,9 @@ export interface FieldGroupBucket {
 export interface FieldGroupNode {
   /** Стабильный ключ пути в дереве (например, "ObjectDescription.NonIndustrialObject.Address"). */
   pathKey: string;
-  /** Короткий заголовок узла (например, "Address" или русское название плоской группы). */
+  /** Исходное имя сегмента из схемы (для поиска по XML-имени). */
+  rawName: string;
+  /** Отображаемый заголовок узла на русском (или человекочитаемое имя сегмента). */
   title: string;
   /** Поля, принадлежащие непосредственно этому узлу. */
   fields: FormField[];
@@ -217,6 +219,96 @@ export function groupSectionFields(fields: FormField[]): FieldGroupBucket[] {
 
 const HIERARCHICAL_GROUP_RE = /^[A-Za-z0-9_@:-]+(\.[A-Za-z0-9_@:-]+)+$/;
 
+const KNOWN_XML_GROUP_TITLES: Record<string, string> = {
+  meta: 'Метаданные',
+  soft: 'Программный комплекс',
+  file: 'Файл',
+  objectdescription: 'Описание объекта',
+  nonindustrialobject: 'Непроизводственный объект',
+  industrialobject: 'Производственный объект',
+  linearobject: 'Линейный объект',
+  constructiondates: 'Сроки строительства',
+  address: 'Адрес',
+  objectaddress: 'Адрес части объекта',
+  coordinates: 'Координаты',
+  pricezone: 'Ценовая зона',
+  functions: 'Функциональное назначение',
+  objectfunctions: 'Функциональное назначение части',
+  functionsfeatures: 'Особенности функционального назначения',
+  maintei: 'Основные ТЭП',
+  additionaltei: 'Дополнительные ТЭП',
+  objectparts: 'Части объекта',
+  objectpart: 'Часть объекта',
+  peoplepermanentstay: 'Постоянное пребывание людей',
+  resources: 'Ресурсы',
+  resource: 'Ресурс',
+  projectdocumentationcontent: 'Состав проектной документации',
+  projectdocument: 'Документ проектной документации',
+  dependencies: 'Связанные документы',
+  summarydata: 'Сводные данные',
+  basicpricelevel: 'Базисный уровень цен',
+  currentpricelevel: 'Текущий уровень цен',
+  curentpricelevel: 'Текущий уровень цен',
+  explanatorynoteestimate: 'Пояснительная записка к смете',
+  financesource: 'Источники финансирования',
+  budgetsource: 'Бюджетное финансирование',
+  privatesource: 'Внебюджетное финансирование',
+  statecustomersource: 'Средства заказчика / юрлиц',
+  owner: 'Правообладатель',
+  organization: 'Российская организация',
+  foreignorganization: 'Иностранная организация',
+  person: 'Физическое лицо',
+  sro: 'СРО',
+  costsummary: 'Сводка сметной стоимости',
+  total: 'Всего',
+  constructionworks: 'Строительно-монтажные работы (СМР)',
+  designandsurveyworks: 'Проектно-изыскательские работы (ПИР)',
+  equipment: 'Оборудование',
+  othercosts: 'Прочие затраты',
+  vat: 'НДС',
+  legal: 'Сметные нормативы',
+  main: 'Основные нормативы',
+  indexes: 'Индексы изменения стоимости',
+  metodology: 'Методики',
+  methodology: 'Методики',
+  overheads: 'Накладные расходы',
+  profits: 'Сметная прибыль',
+  other: 'Прочие нормативы',
+  date: 'Дата',
+  coefficients: 'Коэффициенты',
+  coefficient: 'Коэффициент',
+  values: 'Значения',
+  value: 'Значение',
+  signatures: 'Подписи',
+  composefio: 'Составил (ФИО)',
+  verifyfio: 'Проверил (ФИО)',
+  designernote: 'Примечание разработчика',
+  table: 'Таблица',
+  titlerow: 'Строка заголовка',
+  row: 'Строка',
+  cell: 'Ячейка',
+  text: 'Текст',
+  developer: 'Застройщик',
+  customer: 'Технический заказчик',
+  contractor: 'Подрядчик',
+  author: 'Разработчик',
+};
+
+/** Переводит XML-имя сегмента пути группы в понятный русский заголовок (или читаемый CamelCase). */
+export function humanizeGroupSegment(segment: string): string {
+  const trimmed = segment.trim();
+  if (!trimmed) return trimmed;
+  const known = KNOWN_XML_GROUP_TITLES[trimmed.toLowerCase()];
+  if (known) return known;
+  // Если уже есть пробелы или кириллица — оставляем как есть
+  if (/[\s\u0400-\u04FF]/.test(trimmed)) return trimmed;
+  return trimmed
+    .replace(/[_-]+/g, ' ')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .trim();
+}
+
 function resolveGroupSegments(sectionCode: string, rawGroup: string | null | undefined): string[] {
   const trimmed = rawGroup?.trim();
   if (!trimmed) return [];
@@ -281,7 +373,8 @@ export function buildSectionGroupTree(
       if (!existing) {
         existing = {
           pathKey: pathAcc,
-          title: seg,
+          rawName: seg,
+          title: humanizeGroupSegment(seg),
           fields: [],
           children: [],
           totalFieldsCount: 0,
