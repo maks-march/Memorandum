@@ -160,7 +160,8 @@ public sealed class AdminDirectoryApiTests : IClassFixture<ApiFixture>
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var versions = json.RootElement.EnumerateArray().ToArray();
-        Assert.Contains(versions, item => item.GetProperty("code").GetString() == DefaultSchemaCode
+        // [fix(backend-ci)] PrepareDefaultSchemaTestDataAsync регистрирует дефолтную схему "03.43" (а не DefaultSchemaCode "03.42").
+        Assert.Contains(versions, item => item.GetProperty("code").GetString() == "03.43"
             && item.GetProperty("kind").GetString() == "explanatory-note"
             && item.GetProperty("isDefault").GetBoolean()
             && item.GetProperty("documentsCount").GetInt32() >= 0);
@@ -206,15 +207,16 @@ public sealed class AdminDirectoryApiTests : IClassFixture<ApiFixture>
         var suffix = Guid.NewGuid().ToString("N")[..8];
         var previousCode = $"R{suffix}1";
         var nextCode = $"R{suffix}2";
-        await using (var context = _fixture.NewContext())
+        // [fix(backend-ci)] Переименовано из context в seedContext: ниже в этом же методе объявлена переменная context (устраняет CS0136).
+        await using (var seedContext = _fixture.NewContext())
         {
-            foreach (var existingDefault in await context.SchemaVersions
+            foreach (var existingDefault in await seedContext.SchemaVersions
                          .Where(version => version.Kind == "explanatory-note" && version.IsDefault).ToListAsync())
                 existingDefault.UnmarkDefault(DateTime.UtcNow, "test");
-            await context.SaveChangesAsync();
-            context.SchemaVersions.Add(Build(previousCode, isDefault: true));
-            context.SchemaVersions.Add(Build(nextCode, isDefault: false));
-            await context.SaveChangesAsync();
+            await seedContext.SaveChangesAsync();
+            seedContext.SchemaVersions.Add(Build(previousCode, isDefault: true));
+            seedContext.SchemaVersions.Add(Build(nextCode, isDefault: false));
+            await seedContext.SaveChangesAsync();
         }
 
         using var reassigned = await session.PostAsync(

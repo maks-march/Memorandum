@@ -70,7 +70,8 @@ public sealed class SchemaVersionsApiTests : IClassFixture<ApiFixture>
     [Fact]
     public async Task Private_schema_is_hidden_from_member_but_visible_to_service_admin()
     {
-        var code = $"private-{Guid.NewGuid():N}";
+        // [fix(backend-ci)] Код укорочен до 16 символов, чтобы укладываться в SchemaVersion.CodeMaxLength (20).
+        var code = $"priv-{Guid.NewGuid():N}"[..16];
         var now = DateTime.UtcNow;
         await using (var context = _fixture.NewContext())
         {

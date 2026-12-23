@@ -53,7 +53,9 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     public async Task Kind_filter_returns_own_versions_with_kind_fields()
     {
         await PrepareTestDataAsync();
-        var (session, _) = await SignInAsync();
+        // [fix(backend-ci)] ConclusionCode в PrepareTestDataAsync помечена isPublic=false, поэтому после включения
+        // фильтрации приватных схем её видит только администратор сервиса.
+        var (session, _) = await SignInServiceAdminAsync();
 
         using var notes = await session.GetAsync("/api/v1/schema-versions?kind=explanatory-note");
         using var conclusions = await session.GetAsync("/api/v1/schema-versions?kind=conclusion");
@@ -73,7 +75,8 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     public async Task Old_client_without_kind_sees_all_kinds()
     {
         await PrepareTestDataAsync();
-        var (session, _) = await SignInAsync();
+        // [fix(backend-ci)] ConclusionCode помечена isPublic=false — используем администратора сервиса.
+        var (session, _) = await SignInServiceAdminAsync();
 
         using var response = await session.GetAsync("/api/v1/schema-versions");
 
@@ -87,7 +90,8 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     public async Task Sections_come_from_manifest_of_the_kind()
     {
         await PrepareTestDataAsync();
-        var (session, _) = await SignInAsync();
+        // [fix(backend-ci)] ConclusionCode помечена isPublic=false — используем администратора сервиса.
+        var (session, _) = await SignInServiceAdminAsync();
 
         using var response = await session.GetAsync($"/api/v1/schema-versions/{ConclusionCode}/sections?kind=conclusion");
 
@@ -327,6 +331,17 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
         var userId = await session.RegisterAsync(email, "ООО Виды документов");
         await session.LoginAsync(email);
 
+        return (session, userId);
+    }
+
+    // [fix(backend-ci)] Вспомогательный вход администратора сервиса для тестов с приватной версией ConclusionCode.
+    private async Task<(Session Session, long UserId)> SignInServiceAdminAsync()
+    {
+        var (session, userId) = await SignInAsync();
+        await using var context = _fixture.NewContext();
+        var user = await context.Users.SingleAsync(item => item.Id == userId);
+        user.SetServiceAdmin(true, DateTime.UtcNow, "test");
+        await context.SaveChangesAsync();
         return (session, userId);
     }
 

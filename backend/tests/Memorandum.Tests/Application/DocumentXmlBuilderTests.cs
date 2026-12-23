@@ -25,7 +25,7 @@ public sealed class DocumentXmlBuilderTests
                     <xs:sequence>
                       <xs:element name="Наименование" type="xs:string" minOccurs="0" />
                       <xs:element name="ОКТМО" type="xs:string" minOccurs="0" />
-                      <xs:element name="Строка" type="xs:string" minOccurs="0" maxOccurs="unbounded" />
+                      <!-- [fix(backend-ci)] Убран дубликат элемента «Строка», нарушавший XSD UPA при компиляции тестовой схемы. -->
                       <xs:element name="Строка" type="xs:string" minOccurs="0" maxOccurs="unbounded" />
                     </xs:sequence>
                   </xs:complexType>
@@ -115,7 +115,8 @@ public sealed class DocumentXmlBuilderTests
         var result = Validator.Validate("""{"tep":{"area":"много"}}""", Schema());
 
         Assert.True(result.IsBuilt, result.Error);
-        var issue = Assert.Single(result.Issues.Where(issue => issue.Contour == DocumentContour.Xsd && issue.IsError));
+        // [fix(backend-ci)] Использована перегрузка Assert.Single с предикатом вместо .Where(...) (устраняет warning xUnit2031).
+        var issue = Assert.Single(result.Issues, issue => issue.Contour == DocumentContour.Xsd && issue.IsError);
         Assert.Equal("tep.area", issue.Field);
         Assert.Contains("схемой", issue.Message, StringComparison.OrdinalIgnoreCase);
     }

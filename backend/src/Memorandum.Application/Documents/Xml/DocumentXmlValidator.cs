@@ -67,9 +67,11 @@ public sealed class DocumentXmlValidator(SchemaSetCache cache)
         {
             try
             {
-                document.Validate(compiled.Set, (_, args) =>
+                // [fix(backend-ci)] XDocument.Validate передаёт проблемный XElement/XAttribute в sender,
+                // тогда как args.Exception.SourceObject при проверке текста элемента часто бывает null.
+                document.Validate(compiled.Set, (sender, args) =>
                 {
-                    var path = PathOf(args.Exception);
+                    var path = PathOf(sender, args.Exception);
 
                     var code = CodeOf(args.Exception, args.Message);
                     var field = FieldForPath(schema!.Fields, path);
@@ -77,8 +79,8 @@ public sealed class DocumentXmlValidator(SchemaSetCache cache)
                         code,
                         FriendlyMessage(code, field),
                         path,
-                        ExpectedOf(args.Exception),
-                        ActualOf(args.Exception),
+                        ExpectedOf(sender, args.Exception),
+                        ActualOf(sender, args.Exception),
                         field));
                 });
             }
@@ -149,10 +151,27 @@ public sealed class DocumentXmlValidator(SchemaSetCache cache)
     }
 
     /// <summary>Адрес ошибки в XML: по нему фронт делает «Перейти».</summary>
-    private static string? PathOf(XmlSchemaException? exception) =>
-        (exception as XmlSchemaValidationException)?.SourceObject is XElement element
+    private static string? PathOf(XmlSchemaException? exception) => PathOf(null, exception);
+
+    private static string? PathOf(object? sender, XmlSchemaException? exception)
+    {
+        var source = sender ?? (exception as XmlSchemaValidationException)?.SourceObject;
+        if (source is XAttribute attribute && attribute.Parent is { } owner)
+            return $"{XPath(owner)}/@{attribute.Name.LocalName}";
+
+        return ElementOf(sender, exception) is { } element
             ? XPath(element)
             : null;
+    }
+
+    private static XElement? ElementOf(object? sender, XmlSchemaException? exception) =>
+        (sender ?? (exception as XmlSchemaValidationException)?.SourceObject) switch
+        {
+            XElement element => element,
+            XNode node => node.Parent,
+            XAttribute attribute => attribute.Parent,
+            _ => null,
+        };
 
     private static string XPath(XElement element)
     {
@@ -231,15 +250,15 @@ public sealed class DocumentXmlValidator(SchemaSetCache cache)
     }
 
     /// <summary>Что ожидалось: имя элемента, на котором споткнулся валидатор.</summary>
-    private static string? ExpectedOf(XmlSchemaException? exception) =>
-        (exception as XmlSchemaValidationException)?.SourceObject is XElement element
+    private static string? ExpectedOf(object? sender, XmlSchemaException? exception) =>
+        ElementOf(sender, exception) is { } element
             && element.Value.Length > 0
                 ? Truncate(element.Name.LocalName)
                 : null;
 
     /// <summary>Что пришло: значение элемента.</summary>
-    private static string? ActualOf(XmlSchemaException? exception) =>
-        (exception as XmlSchemaValidationException)?.SourceObject is XElement element
+    private static string? ActualOf(object? sender, XmlSchemaException? exception) =>
+        ElementOf(sender, exception) is { } element
             && element.Value.Length > 0
                 ? Truncate(element.Value)
                 : null;

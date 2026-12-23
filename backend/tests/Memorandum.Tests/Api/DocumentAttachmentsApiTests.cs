@@ -237,7 +237,8 @@ public sealed class DocumentAttachmentsApiTests
 
         // Клиент запускает приложение: до этого строка подключения стенда ещё не собрана.
         var session = await Session.StartAsync(factory.CreateClient());
-        await EnsureSchemaAsync(factory, schemaCode, sectionCode);
+        // [fix(backend-ci)] Исправлен порядок аргументов EnsureSchemaAsync(factory, sectionCode, schemaCode).
+        await EnsureSchemaAsync(factory, sectionCode, schemaCode);
         var email = $"attachments-{Guid.NewGuid():N}@example.ru";
         await session.RegisterAsync(email, "ООО «Вложения»");
         await session.LoginAsync(email);

@@ -48,7 +48,8 @@ public class MemorandumApiFactory : WebApplicationFactory<Program>
         ["Mock:Enabled"] = "true",
         ["PasswordReset:CodePepper"] = "test-pepper",
         ["Invitations:CodePepper"] = "test-pepper",
-        ["Redis:Configuration"] = "localhost:6379,abortConnect=false,connectTimeout=1000",
+        // [fix(backend-ci)] Учитываем переменную окружения REDIS (как в ci.yml и Docker-сети), иначе localhost:6379.
+        ["Redis:Configuration"] = $"{System.Environment.GetEnvironmentVariable("REDIS") ?? "localhost:6379"},abortConnect=false,connectTimeout=1000",
         // API не изменяет содержимое базы при запуске.
         // Тесты не должны упираться в лимит: конкретные значения задаются в RateLimitTests.
         ["RateLimit:AuthPermitLimit"] = "1000",
@@ -65,6 +66,12 @@ public class MemorandumApiFactory : WebApplicationFactory<Program>
         // Тестовая база создаётся и мигрируется отдельной инфраструктурой до запуска API.
         ConnectionString ??= (_ownDatabase ??= PostgresTestDatabase.CreateAsync().GetAwaiter().GetResult())
             .ConnectionString;
+
+        // [fix(backend-ci)] Передаём ConnectionStrings:Postgres в конфигурацию до вызова Program.Main/AddInfrastructure:
+        // после удаления appsettings.Development.json без этого падают все API-тесты в ResolveConnection.
+        // Если тест явно передал ключ (например пустую строку в EnvironmentGuardsTests), не перезаписываем его.
+        if (!Settings.ContainsKey("ConnectionStrings:Postgres"))
+            builder.UseSetting("ConnectionStrings:Postgres", ConnectionString);
 
         builder.ConfigureTestServices(services =>
         {

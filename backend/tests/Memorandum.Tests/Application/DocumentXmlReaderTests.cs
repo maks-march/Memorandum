@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Text;
 using Memorandum.Application.Documents.Xml;
+// [fix(backend-ci)] Добавлен using для DocumentKinds.Default (строка 48), иначе сборка тестов падает с CS0103.
+using Memorandum.Domain.Documents;
 using Memorandum.Domain.Schemas;
 
 namespace Memorandum.Tests.Application;
