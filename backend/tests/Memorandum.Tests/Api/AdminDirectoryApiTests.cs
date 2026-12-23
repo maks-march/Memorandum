@@ -237,6 +237,56 @@ public sealed class AdminDirectoryApiTests : IClassFixture<ApiFixture>
             && version.Code == previousCode));
     }
 
+    // [fix(backend-schema-delete)] Регрессионный тест: создание документа -> /validate -> soft-delete документа -> удаление схемы (204).
+    [Fact]
+    public async Task Schema_version_with_only_soft_deleted_checked_document_can_be_deleted()
+    {
+        var (session, _) = await AdminAsync();
+        var code = $"D{Guid.NewGuid():N}"[..10];
+        await using (var seedContext = _fixture.NewContext())
+        {
+            seedContext.SchemaVersions.Add(Build(code, isDefault: false));
+            await seedContext.SaveChangesAsync();
+        }
+
+        using var project = await session.PostAsync(
+            "/api/v1/projects",
+            new
+            {
+                name = $"Удаление {Guid.NewGuid():N}"[..20],
+                objectName = "Объект для проверки удаления схемы",
+                workType = "Construction",
+                objectKind = "NonIndustrial",
+                addressText = "г. Екатеринбург, ул. Ленина, 1",
+            });
+        Assert.Equal(HttpStatusCode.Created, project.StatusCode);
+        var projectId = JsonSerializer.Deserialize<ProjectDetailsHttpResponse>(
+            await project.Content.ReadAsStringAsync(), Json)!.Project.Id;
+
+        using var createdDoc = await session.PostAsync(
+            $"/api/v1/projects/{projectId}/documents",
+            new { title = $"Док {Guid.NewGuid():N}"[..16], schemaCode = code });
+        Assert.Equal(HttpStatusCode.Created, createdDoc.StatusCode);
+        var docId = JsonSerializer.Deserialize<DocumentHttpResponse>(
+            await createdDoc.Content.ReadAsStringAsync(), Json)!.Id;
+
+        using var validated = await session.PostAsync($"/api/v1/documents/{docId}/validate", new { });
+        Assert.Equal(HttpStatusCode.OK, validated.StatusCode);
+
+        using var deletedDoc = await session.SendAsync(HttpMethod.Delete, $"/api/v1/documents/{docId}", content: null);
+        Assert.Equal(HttpStatusCode.NoContent, deletedDoc.StatusCode);
+
+        using var deletedSchema = await session.SendAsync(
+            HttpMethod.Delete,
+            $"/api/v1/admin/schema-versions/{code}?kind=explanatory-note",
+            content: null);
+        var raw = await deletedSchema.Content.ReadAsStringAsync();
+        Assert.True(deletedSchema.StatusCode == HttpStatusCode.NoContent, $"Удаление схемы не прошло: {raw}");
+
+        await using var checkContext = _fixture.NewContext();
+        Assert.False(await checkContext.SchemaVersions.AnyAsync(v => v.Code == code));
+    }
+
     [Fact]
     public async Task Deleting_same_code_only_removes_the_requested_kind()
     {
