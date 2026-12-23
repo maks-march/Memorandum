@@ -208,6 +208,12 @@ public sealed class SchemaAdminService(
             return Result<SchemaManifestDto>.Failure(found.Error);
 
         var version = found.Value!;
+        if (!version.IsPublic)
+        {
+            var forbidden = await EnsureServiceAdminAsync(cancellationToken);
+            if (forbidden is not null)
+                return Result<SchemaManifestDto>.Failure(Error.NotFound("Версия схемы", code));
+        }
 
         return Result<SchemaManifestDto>.Success(
             new SchemaManifestDto(

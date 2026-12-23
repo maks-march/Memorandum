@@ -128,8 +128,6 @@ services:
       Smtp__UseStartTls: "false"
       Smtp__From: "CI <ci@example.test>"
       Redis__Configuration: "redis:6379,password=${REDIS_PASSWORD:?задайте REDIS_PASSWORD в infra/.env}"
-      # проверяем контракт HTTP, а не подключение к БД: в CI нет Postgres
-      Database__ApplyMigrationsOnStartup: "false"
     ports:
       - "18080:8080"
     logging: *default-logging

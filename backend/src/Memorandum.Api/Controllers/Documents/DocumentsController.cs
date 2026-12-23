@@ -328,6 +328,17 @@ public sealed class DocumentsController(
             : result.Error.ToProblem(this);
     }
 
+    /// <summary>Изменения между двумя сохранёнными версиями документа.</summary>
+    [HttpGet("{id:long}/versions/diff")]
+    [ProducesResponseType<IReadOnlyList<DocumentVersionDiffDto>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> VersionDiff(
+        long id, [FromQuery] int from, [FromQuery] int to, CancellationToken cancellationToken)
+    {
+        var result = await editorService.GetVersionDiffAsync(id, from, to, cancellationToken);
+        return result.IsSuccess ? Ok(result.Value) : result.Error.ToProblem(this);
+    }
+
     /// <summary>Снять ручной снапшот содержимого.</summary>
     /// <response code="201">Версия создана.</response>
     /// <response code="401">Нет cookie или сессия отозвана.</response>
@@ -694,8 +705,34 @@ public sealed class DocumentsController(
     {
         var result = await previewService.GetHtmlAsync(id, cancellationToken);
 
+        if (result.IsFailure)
+            return result.Error.ToProblem(this);
+
+        Response.Headers["Content-Security-Policy"] =
+            "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:";
+        return Content(result.Value, "text/html; charset=utf-8");
+    }
+
+    /// <summary>История XML-импортов документа.</summary>
+    [HttpGet("{id:long}/imports")]
+    [ProducesResponseType<IReadOnlyList<DocumentImportHistoryDto>>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Imports(long id, CancellationToken cancellationToken)
+    {
+        var result = await editorService.GetImportsAsync(id, cancellationToken);
+        return result.IsSuccess ? Ok(result.Value) : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Исходный XML, сохранённый при импорте.</summary>
+    [HttpGet("{id:long}/imports/{importId:long}/original")]
+    [Produces("application/xml")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> ImportOriginal(long id, long importId, CancellationToken cancellationToken)
+    {
+        var result = await editorService.GetImportOriginalAsync(id, importId, cancellationToken);
         return result.IsSuccess
-            ? Content(result.Value, "text/html; charset=utf-8")
+            ? File(result.Value.Content, "application/xml", result.Value.FileName ?? "import.xml")
             : result.Error.ToProblem(this);
     }
 

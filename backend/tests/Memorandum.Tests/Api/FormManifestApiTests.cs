@@ -33,7 +33,7 @@ public sealed class FormManifestApiTests : IClassFixture<ApiFixture>
     [Fact]
     public async Task Manifest_returns_fields_with_format_hint_and_group()
     {
-        await SeedAsync();
+        await PrepareTestDataAsync();
         var session = await SignInAsync();
 
         using var response = await session.GetAsync($"/api/v1/schema-versions/{Code}/form-manifest");
@@ -65,7 +65,7 @@ public sealed class FormManifestApiTests : IClassFixture<ApiFixture>
     [Fact]
     public async Task Manifest_returns_etag_with_package_hash()
     {
-        await SeedAsync();
+        await PrepareTestDataAsync();
         var session = await SignInAsync();
 
         using var response = await session.GetAsync($"/api/v1/schema-versions/{Code}/form-manifest");
@@ -77,7 +77,7 @@ public sealed class FormManifestApiTests : IClassFixture<ApiFixture>
     [Fact]
     public async Task Manifest_groups_fields_by_section_in_document_order()
     {
-        await SeedAsync();
+        await PrepareTestDataAsync();
         var session = await SignInAsync();
 
         using var response = await session.GetAsync($"/api/v1/schema-versions/{Code}/form-manifest");
@@ -98,7 +98,7 @@ public sealed class FormManifestApiTests : IClassFixture<ApiFixture>
     [Fact]
     public async Task Manifest_answers_304_for_matching_etag()
     {
-        await SeedAsync();
+        await PrepareTestDataAsync();
         var session = await SignInAsync();
 
         using var first = await session.GetAsync($"/api/v1/schema-versions/{Code}/form-manifest");
@@ -126,7 +126,7 @@ public sealed class FormManifestApiTests : IClassFixture<ApiFixture>
     [Fact]
     public async Task Fields_endpoint_returns_the_same_catalog()
     {
-        await SeedAsync();
+        await PrepareTestDataAsync();
         var session = await SignInAsync();
 
         using var manifestResponse = await session.GetAsync($"/api/v1/schema-versions/{Code}/form-manifest");
@@ -152,7 +152,7 @@ public sealed class FormManifestApiTests : IClassFixture<ApiFixture>
     }
 
     /// <summary>Версия с тремя полями: два в разделе объекта и одно в ТЭП.</summary>
-    private async Task SeedAsync()
+    private async Task PrepareTestDataAsync()
     {
         await using var context = _fixture.NewContext();
 

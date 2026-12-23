@@ -218,6 +218,53 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
     }
 
     [Fact]
+    public async Task Version_diff_and_import_history_routes_work_for_owned_document()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+        await session.SendAsync(HttpMethod.Put, $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"1200"}""")));
+        using var first = await session.PostAsync($"/api/v1/documents/{documentId}/versions", new CreateVersionHttpRequest("one"));
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        await session.SendAsync(HttpMethod.Put, $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"1500"}""")));
+        using var second = await session.PostAsync($"/api/v1/documents/{documentId}/versions", new CreateVersionHttpRequest("two"));
+        Assert.Equal(HttpStatusCode.Created, second.StatusCode);
+
+        using var diff = await session.GetAsync($"/api/v1/documents/{documentId}/versions/diff?from=1&to=2");
+        Assert.Equal(HttpStatusCode.OK, diff.StatusCode);
+        var changes = await diff.Content.ReadFromJsonAsync<JsonElement[]>(Json);
+        Assert.Contains(changes!, change => change.GetProperty("fieldId").GetString() == "tep.area"
+            && change.GetProperty("state").GetString() == "changed");
+
+        using var imports = await session.GetAsync($"/api/v1/documents/{documentId}/imports");
+        Assert.Equal(HttpStatusCode.OK, imports.StatusCode);
+        Assert.Empty(await imports.Content.ReadFromJsonAsync<JsonElement[]>(Json) ?? []);
+    }
+
+    [Fact]
+    public async Task Import_history_returns_original_xml_for_the_same_document()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+        var original = System.Text.Encoding.UTF8.GetBytes("<Документ />");
+        long importId;
+        await using (var context = _fixture.NewContext())
+        {
+            var document = await context.Documents.SingleAsync(item => item.Id == documentId);
+            var import = document.RecordImport(ImportStatus.Success, "original.xml", "01.07", 1,
+                DateTime.UtcNow, originalFile: original, createdBy: "test");
+            await context.SaveChangesAsync();
+            importId = import.Id;
+        }
+
+        using var list = await session.GetAsync($"/api/v1/documents/{documentId}/imports");
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        Assert.Contains("original.xml", await list.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        using var file = await session.GetAsync($"/api/v1/documents/{documentId}/imports/{importId}/original");
+        Assert.Equal(HttpStatusCode.OK, file.StatusCode);
+        Assert.Equal(original, await file.Content.ReadAsByteArrayAsync());
+    }
+
+    [Fact]
     public async Task Missing_version_returns_404()
     {
         var (session, documentId) = await CreateDocumentAsync();
@@ -794,6 +841,8 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("text/html", response.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+            response.Headers.GetValues("Content-Security-Policy"));
 
         var html = await response.Content.ReadAsStringAsync();
 

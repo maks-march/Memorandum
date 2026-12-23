@@ -83,7 +83,7 @@ public sealed class DocumentValidationService(
 
         var schema = document.SchemaVersion;
         var contours = request.EffectiveContours;
-        var context = DocumentContext.Create(document, document.DataJson);
+        var context = DocumentContext.Create(document, document.DataJson, schema);
         var issues = new List<DocumentCheckIssue>();
         string? lastXml = null;
 

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   getCurrentOrganization,
   getOrganizationMembers,
+  updateCurrentOrganization,
   ORGANIZATION_ROLE_LABELS,
   removeOrganizationMember,
   requestInviteCode,
@@ -54,6 +55,8 @@ export const OrganizationPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [orgDraft, setOrgDraft] = useState<Partial<OrganizationInfo>>({});
+  const [orgSaving, setOrgSaving] = useState(false);
 
   const [busyUserId, setBusyUserId] = useState<number | null>(null);
   const [pendingRemove, setPendingRemove] = useState<OrganizationMember | null>(null);
@@ -80,6 +83,7 @@ export const OrganizationPage: React.FC = () => {
 
     if (orgRes.ok) {
       setOrganization(orgRes.data);
+      setOrgDraft(orgRes.data);
       setInviteCode((prev) => prev ?? readStoredInvite(orgRes.data.id));
     } else if (!user) {
       setError('Необходима авторизация для просмотра организации');
@@ -109,6 +113,17 @@ export const OrganizationPage: React.FC = () => {
       dialog.close();
     }
   }, [pendingRemove]);
+
+  const handleOrganizationSave = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setActionError(null);
+    setOrgSaving(true);
+    const result = await updateCurrentOrganization(orgDraft);
+    setOrgSaving(false);
+    if (!result.ok) { setActionError(result.error); return; }
+    setOrganization(result.data);
+    setOrgDraft(result.data);
+  };
 
   const handleRoleChange = async (member: OrganizationMember, nextRole: OrganizationRole) => {
     if (member.role === nextRole) return;
@@ -189,6 +204,26 @@ export const OrganizationPage: React.FC = () => {
         <div role="alert" className={styles.alertError}>
           {actionError}
         </div>
+      )}
+
+      {!loading && organization && (
+        <section aria-labelledby="org-details-title" className={styles.inviteCard}>
+          <h2 id="org-details-title" className={styles.inviteTitle}>Реквизиты организации</h2>
+          {isAdmin ? (
+            <form onSubmit={handleOrganizationSave} style={{ display: 'grid', gap: 12, maxWidth: 720 }}>
+              {(['name','inn','kpp','ogrn','address','nrsNopriz','selfRegulatoryOrganization'] as const).map((key) => (
+                <label key={key} style={{ display: 'grid', gap: 4 }}>
+                  <span>{{name:'Название',inn:'ИНН',kpp:'КПП',ogrn:'ОГРН',address:'Адрес',nrsNopriz:'Реестр НОПРИЗ',selfRegulatoryOrganization:'Саморегулируемая организация'}[key]}</span>
+                  <input style={{ padding: 8, border: '1px solid #ccc', borderRadius: 6 }} value={String(orgDraft[key] ?? '')} onChange={(e) => setOrgDraft((prev) => ({...prev,[key]:e.target.value || null}))} />
+                </label>
+              ))}
+              <label><input type="checkbox" checked={Boolean(orgDraft.isForeign)} onChange={(e) => setOrgDraft((prev) => ({...prev,isForeign:e.target.checked}))} /> Иностранная организация</label>
+              <button type="submit" className={styles.primaryPillButton} disabled={orgSaving}>{orgSaving ? 'Сохранение…' : 'Сохранить реквизиты'}</button>
+            </form>
+          ) : (
+            <dl>{[['Название',organization.name],['ИНН',organization.inn],['КПП',organization.kpp],['ОГРН',organization.ogrn],['Адрес',organization.address],['Реестр НОПРИЗ',organization.nrsNopriz],['Саморегулируемая организация',organization.selfRegulatoryOrganization]].map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value || '—'}</dd></div>)}</dl>
+          )}
+        </section>
       )}
 
       <div className={styles.tableWrapper}>

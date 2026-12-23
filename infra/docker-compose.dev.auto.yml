@@ -1,0 +1,72 @@
+# Одноразовая подготовка dev-БД. Используется только вместе с docker-compose.dev.yml.
+# Запускается после старта dev-стека через сервис restore-dev-dump; production compose не подключается.
+services:
+  migrate:
+    image: mcr.microsoft.com/dotnet/sdk:10.0
+    working_dir: /workspace
+    command:
+      - bash
+      - -lc
+      - |
+        set -euo pipefail
+        dotnet tool install dotnet-ef --tool-path /tmp/ef-tools --version 10.0.15 --verbosity quiet
+        /tmp/ef-tools/dotnet-ef database update \
+          --project backend/src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj \
+          --startup-project backend/src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj \
+          --connection "$${ConnectionStrings__Postgres}"
+    environment:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      ConnectionStrings__Postgres: "Host=db;Port=5432;Database=${POSTGRES_DB:-memorandum};Username=${POSTGRES_USER:-memorandum};Password=${POSTGRES_PASSWORD:-memorandum}"
+    volumes:
+      - ..:/workspace
+      - nuget:/root/.nuget/packages
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  restore-dev-dump:
+    image: postgres:17-alpine
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ ! -s /dump/dev.dump ]; then
+          echo "Database dump missing or empty: $${DEV_DATABASE_DUMP}" >&2
+          exit 2
+        fi
+        if ! pg_restore --list /dump/dev.dump >/dev/null 2>&1; then
+          echo "Expected a PostgreSQL custom-format dump readable by pg_restore: $${DEV_DATABASE_DUMP}" >&2
+          exit 2
+        fi
+        export PGPASSWORD="$${POSTGRES_PASSWORD}"
+        if [ "$$(psql -h db -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -tAqc "SELECT to_regclass('public._infra_dev_dump_state') IS NOT NULL")" = "t" ]; then
+          echo "Development dump already loaded; skipping."
+          exit 0
+        fi
+        if [ "$$(psql -h db -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -tAqc "SELECT EXISTS (SELECT 1 FROM organizations LIMIT 1) OR EXISTS (SELECT 1 FROM users LIMIT 1) OR EXISTS (SELECT 1 FROM dictionaries LIMIT 1) OR EXISTS (SELECT 1 FROM schema_versions LIMIT 1) OR EXISTS (SELECT 1 FROM projects LIMIT 1) OR EXISTS (SELECT 1 FROM documents LIMIT 1)")" = "t" ]; then
+          echo "Refusing to load demo dump into a non-empty database." >&2
+          exit 3
+        fi
+        pg_restore --list /dump/dev.dump > /tmp/dev.dump.list
+        awk '
+          /^;/ { print; next }
+          /TABLE DATA/ && /(^|[[:space:]])"?(__EFMigrationsHistory|_infra_dev_dump_state)"?([[:space:]]|$)/ { next }
+          { print }
+        ' /tmp/dev.dump.list > /tmp/dev.dump.filtered.list
+        pg_restore --use-list=/tmp/dev.dump.filtered.list --host=db --username="$${POSTGRES_USER}" --dbname="$${POSTGRES_DB}" --data-only --no-owner --no-privileges --single-transaction --exit-on-error /dump/dev.dump
+        psql -h db -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -v ON_ERROR_STOP=1 -c "CREATE TABLE public._infra_dev_dump_state (loaded_at timestamptz NOT NULL DEFAULT now()); INSERT INTO public._infra_dev_dump_state DEFAULT VALUES;"
+        echo "Development dump loaded."
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-memorandum}
+      POSTGRES_USER: ${POSTGRES_USER:-memorandum}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-memorandum}
+      DEV_DATABASE_DUMP: ${DEV_DATABASE_DUMP:-./dumps/dev.dump}
+    volumes:
+      - type: bind
+        source: ${DEV_DATABASE_DUMP:-./dumps/dev.dump}
+        target: /dump/dev.dump
+        read_only: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"

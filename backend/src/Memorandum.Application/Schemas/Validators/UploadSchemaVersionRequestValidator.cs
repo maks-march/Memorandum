@@ -22,13 +22,8 @@ public sealed class UploadSchemaVersionRequestValidator : AbstractValidator<Uplo
             .WithMessage($"Название не должно быть длиннее {SchemaVersion.TitleMaxLength} символов.")
             .OverridePropertyName("title");
 
-        // Дата действия не может быть в прошлом больше чем на сутки: версия либо
-        // действует сейчас, либо планируется. Ограничение проверяется по запросу,
-        // поэтому сравнение идёт с переданным значением, а не с часами.
-        RuleFor(request => request.EffectiveFrom)
-            .Must(date => date is null || date.Value <= DateTime.UtcNow.AddDays(1))
-            .WithMessage("Дата начала действия не может быть в прошлом.")
-            .OverridePropertyName("effectiveFrom");
+        // EffectiveFrom может быть прошедшей, текущей или будущей датой; DTO
+        // уже содержит корректный DateTime, а SchemaPackageService нормализует его в UTC.
 
         RuleFor(request => request)
             .Must(request => !request.IsDefault || request.IsActive)

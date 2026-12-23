@@ -16,7 +16,7 @@ public sealed class DocumentAttachment : AuditableEntity
 {
     public const int FileNameMaxLength = 255;
     public const int ContentTypeMaxLength = 100;
-    public const int SectionMaxLength = 30;
+    public const int SectionMaxLength = Memorandum.Domain.Schemas.SchemaSection.CodeMaxLength;
     public const int FieldIdMaxLength = 100;
     public const int Sha256Length = 64;
 
@@ -61,7 +61,7 @@ public sealed class DocumentAttachment : AuditableEntity
         string? contentType,
         long sizeBytes,
         string? sha256,
-        DocumentSectionCode section,
+        string? section,
         string? fieldId,
         int? rowIndex,
         DateTime utcNow,
@@ -75,7 +75,7 @@ public sealed class DocumentAttachment : AuditableEntity
         ContentType = Guard.Required(contentType, "Тип файла", ContentTypeMaxLength).ToLowerInvariant();
         SizeBytes = Guard.NotNegative(sizeBytes, "Размер файла");
         Sha256 = Guard.Matches(sha256, "Хеш файла", Guard.Sha256(), "64 шестнадцатеричных символа", Sha256Length);
-        Section = section;
+        Section = Guard.Required(section, "Раздел", SectionMaxLength);
         FieldId = Guard.Optional(fieldId, "Поле", FieldIdMaxLength);
         RowIndex = rowIndex;
         UploadedByUserId = uploadedByUserId;
@@ -104,7 +104,7 @@ public sealed class DocumentAttachment : AuditableEntity
     public string Sha256 { get; private set; } = null!;
 
     /// <summary>Раздел документа, к которому относится файл.</summary>
-    public DocumentSectionCode Section { get; private set; }
+    public string Section { get; private set; } = null!;
 
     /// <summary>Поле формы, к которому относится файл: у вложений раздела его нет.</summary>
     public string? FieldId { get; private set; }

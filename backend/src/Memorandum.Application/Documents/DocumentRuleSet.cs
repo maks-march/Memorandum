@@ -205,7 +205,7 @@ internal static partial class DocumentRuleSet
         DocumentContext context,
         IReadOnlySet<string> dictionaryValues)
     {
-        foreach (var (fieldId, value) in context.ReferenceValues())
+        foreach (var (section, fieldId, value) in context.ReferenceValues())
         {
             if (dictionaryValues.Contains(value))
                 continue;
@@ -213,18 +213,9 @@ internal static partial class DocumentRuleSet
             yield return Issue(
                 DocumentIssueCodes.DictionaryValue,
                 $"Значение «{value}» отсутствует в справочнике: выберите значение из списка.",
-                section: DocumentSections.ToCode(SectionOf(fieldId)),
+                section: section,
                 fieldId: fieldId);
         }
-    }
-
-    /// <summary>Раздел по идентификатору поля: «tep.area» → <c>tep</c>.</summary>
-    private static DocumentSectionCode SectionOf(string fieldId)
-    {
-        var dot = fieldId.IndexOf('.', StringComparison.Ordinal);
-        var code = dot > 0 ? fieldId[..dot] : fieldId;
-
-        return DocumentSections.ParseCode(code) ?? DocumentSectionCode.Extra;
     }
 
     /// <summary>Заказчик — юридическое лицо: тип стороны приходит из карточки участника.</summary>

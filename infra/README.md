@@ -1,183 +1,22 @@
-# infra — два окружения
+# Development PostgreSQL dump
 
-| Файл | Что поднимает | Куда смотреть |
-|---|---|---|
-| `docker-compose.dev.yml` | api (`dotnet watch`) + db (Postgres) + web (Vite dev-server) + redis | фронт `:5173`, API `:5000`, Scalar `:5000/scalar/v1`, База `:5432` |
-| `docker-compose.prod.yml` | nginx (SPA + прокси) + api (Postgres) + db + redis + опц. certbot | `:80` (и `:443` с профилем `tls`) |
+The dev auto Compose overlay expects a PostgreSQL custom-format, data-only archive at `dev.dump` in this directory. The archive is intentionally ignored by Git because it may contain personal or sensitive data.
 
-## DEV
+Create a compatible archive, for example:
 
 ```bash
-docker compose -f infra/docker-compose.dev.yml up
+pg_dump --format=custom --data-only --no-owner --no-acl \
+  --exclude-table-data='public."__EFMigrationsHistory"' \
+  --exclude-table-data='public._infra_dev_dump_state' \
+  --dbname="$CONNECTION" --file=infra/dumps/dev.dump
 ```
 
-- бэкенд перезапускается сам при изменении `backend/**`;
-- фронт — горячая перезагрузка, `/api` и `/mock` проксируются на `api:5000`;
-- Scalar открыт на `http://localhost:5000/scalar/v1`;
-- Redis поднимается рядом (`redis:6379` внутри сети, наружу порт не публикуется) — в нём живут коды смены пароля.
-
-Тестам нужен Redis на хосте: `docker run -d -p 6379:6379 redis:7-alpine` (адрес меняется переменной `REDIS`).
-
-### Демо-данные
-
-`infra/seed-data.json` — администратор `admin@example.ru` / `admin` (сервисный администратор и
-администратор организации), организация «ООО «Проект»», версии схем 01.05–01.07, два проекта и
-пять документов во всех статусах.
-
-В Development бэкенд применяет этот файл сам при старте — отдельная команда не нужна:
+Then start the dev stack and run the one-shot Compose service:
 
 ```bash
-docker compose -f infra/docker-compose.dev.yml up     # api наполнит базу после миграций
-cd backend && dotnet run --project src/Memorandum.Api # то же самое без Docker
-# в логе: «Сиды применены (...): организации +1, пользователи +1, ...»
+docker compose -f infra/docker-compose.dev.yml -f infra/docker-compose.dev.auto.yml run --rm restore-dev-dump
 ```
 
-Записи создаются через домен и ищутся по естественным ключам, поэтому повторный старт
-ничего не дублирует (в логе — «демо-данные уже на месте»). Выключить можно флагом
-`Seed__Enabled=false` (в compose — `SEED_ENABLED=false` в `infra/.env`), отключить только
-применение при старте — `Seed__ApplyOnStartup=false`. Другой файл задаётся `Seed__DataFile`
-(или `SEED_DATA_FILE`).
+The service applies the EF migrations first, then restores the dump only if the database is empty. It records a marker so repeat runs do not import the same dump again. It never resets a database and is not for production.
 
-В проде сидов нет: `SeedOptions` применяет их при старте только в Development, даже если флаг
-включён. Для осознанного наполнения другой базы есть инструмент и скрипт:
-
-```bash
-./infra/seed.sh
-./infra/seed.sh infra/seed-data.json     # свой файл
-```
-
-## PROD — с нуля одной командой
-
-```bash
-./infra/prod-up.sh                                   # собрать, поднять, дождаться healthy
-APP_HOST=memorandum.example.ru ./infra/prod-up.sh --tls     # + Let's Encrypt (нужен домен)
-./infra/prod-up.sh --reset                           # снести данные и поднять заново
-./infra/prod-up.sh --rebuild                         # пересобрать образы без кэша
-```
-
-Скрипт создаёт `infra/.env` с сгенерированным паролем БД (chmod 600), проверяет docker/compose
-(не устанавливает), тянет образы и ждёт ответа `/api/health`.
-
-Вручную:
-
-```bash
-cp infra/.env.example infra/.env && $EDITOR infra/.env && chmod 600 infra/.env
-# локальная репетиция прода: собрать образы и поднять стек
-docker build -f infra/api.Dockerfile -t memorandum-api:local .
-docker build -f infra/web.Dockerfile -t memorandum-web:local .
-API_IMAGE=memorandum-api WEB_IMAGE=memorandum-web IMAGE_TAG=local \
-  docker compose -f infra/docker-compose.prod.yml --env-file infra/.env up -d
-curl -fsS http://localhost/api/health
-```
-
-### Redis
-
-Redis — отдельный сервис в прод-стеке: `redis:7-alpine` с `--requirepass`, `--maxmemory 128mb
---maxmemory-policy noeviction`, без персистентности. Порт наружу не публикуется, доступен только
-`api` по имени `redis`. Пароль и соль кодов — `REDIS_PASSWORD` и `PASSWORD_RESET_PEPPER`
-в `infra/.env` (генерируются `prod-up.sh`). Смена `PASSWORD_RESET_PEPPER` делает
-недействительными все выданные коды.
-
-```bash
-docker compose -f infra/docker-compose.prod.yml --env-file infra/.env exec redis redis-cli ping
-```
-
-Без персистентности: тикеты живут 15 минут, при перезапуске Redis пользователь просто
-запрашивает код заново — это дешевле, чем гонять AOF/RDB ради временных ключей.
-
-TLS — `infra/docker-compose.tls.yml` поверх прод-стека. Нужен домен в `APP_HOST`
-(или публичный IP) и A-запись на сервер.
-
-```bash
-# одной командой: приложение → certbot → ожидание сертификата → web на 443 → smoke по https
-./infra/prod-up.sh --app-host example.ru --tls
-
-# вручную
-docker compose -f infra/docker-compose.prod.yml -f infra/docker-compose.tls.yml \
-  --env-file infra/.env up -d db api web
-docker compose -f infra/docker-compose.prod.yml -f infra/docker-compose.tls.yml \
-  --env-file infra/.env up -d certbot
-docker compose -f infra/docker-compose.prod.yml -f infra/docker-compose.tls.yml \
-  --env-file infra/.env logs certbot
-```
-
-Состояние режима — `TLS_ENABLED` в `infra/.env`: его ставит скрипт после успешного
-smoke по https, читают и скрипт, и `deploy.yml` (иначе деплой по кнопке пересоздал бы
-web без оверрайда и 443 бы пропал). Откат на HTTP — `TLS_ENABLED=0` и
-`./infra/prod-up.sh` без `--tls`.
-
-Override добавляет 443, тома `certs`/`certbot_www`, сервис `certbot` и подменяет
-шаблон nginx на `infra/nginx/tls/default.conf.template` — в нём сразу и ACME на 80,
-и `301` на 443, и HTTPS-блок с HSTS (`snippets/hsts.conf` в каждом location).
-`/healthz` — техническая ручка для healthcheck контейнера, не публичный монитор.
-
-Certbot: домен — `-d $APP_HOST`, renew раз в 12 ч; IP — `--ip-address $APP_HOST
---preferred-profile shortlived` (сертификаты на IP живут ~6 дней), renew раз в сутки.
-Обновление само nginx не перезагружает: `--deploy-hook` трогает
-`/var/www/certbot/.reload`.
-
-Отличия прода (проверяется автоматически при старте API):
-- `Database:Provider` обязан быть `Postgres`, иначе приложение не стартует;
-- `ConnectionStrings:Postgres` обязательна;
-- `/mock/**` → 404 (и в API, и в nginx);
-- Scalar/OpenAPI выключены; включаются флагом `OpenApi__Enabled=true` — удобно на демо/стенде:
-
-```bash
-docker compose -f infra/docker-compose.prod.yml exec api printenv OpenApi__Enabled
-# включить: добавить в docker-compose.prod.yml в environment: OpenApi__Enabled: "true"
-```
-
-## CD (только VPS)
-
-Dev деплоя не требует: `docker compose -f infra/docker-compose.dev.yml up`.
-
-Первый запуск на сервере — `prod-up.sh` (он же готовит машину):
-
-```bash
-sudo ./infra/prod-up.sh --app-host 203.0.113.10
-sudo ./infra/prod-up.sh --app-host example.ru --ssh-key ~/.ssh/deploy.pub --ufw
-sudo ./infra/prod-up.sh --app-host 203.0.113.10 --dry-run     # только показать команды
-```
-
-Флаги: `--app-host` (обязателен), `--web-port`, `--path` (по умолчанию `/opt/memorandum`),
-`--branch`, `--user`, `--ssh-key`, `--ufw`, `--skip-up`, `--force`, `--dry-run`.
-Скрипт не пушит в git и не меняет отслеживаемые файлы (кроме `infra/.env`), поэтому
-последующий CD с `git reset --hard` ничего не ломает.
-
-На VPS деплой запускается кнопкой **Actions → Deploy** (`workflow_dispatch` в Environment
-`production`, требует подтверждения). Workflow делает на сервере:
-
-1. **зависимости** — проверяет `git`, `curl`, `docker`, `docker compose`; ставит только
-   недостающее (тогда нужен `sudo` без пароля), включает демон, добавляет в группу `docker`;
-2. `docker login ghcr.io` — если заданы `GHCR_USER` и `GHCR_TOKEN`;
-3. `git reset --hard` на **тот же** sha, что уходит в тег образа;
-4. `pull` → `up -d --wait` → smoke (`/`, health, `Production`, версия = sha, mock → 404);
-5. успех — `infra/.deployed_tag` и `infra/.previous_tag`; провал smoke — откат на предыдущий тег
-   и повторный smoke.
-
-Порт для smoke берётся из `WEB_PORT` в `infra/.env`.
-
-Порядок первого запуска: `prod-up.sh` (готовит сервер, клон, `infra/.env`, стек) →
-`docker login ghcr.io`, если пакеты приватные → Actions → Deploy.
-
-Секреты workflow: `DEPLOY_HOST`, `DEPLOY_USER`, `SSH_KEY` (ed25519), `GHCR_USER`, `GHCR_TOKEN`.
-
-## Файлы
-
-```
-infra/
-├─ docker-compose.dev.yml     dev: api + vite + redis
-├─ docker-compose.prod.yml    prod: web + api + db + redis
-├─ api.Dockerfile             publish API, non-root (собирается в CI или вручную)
-├─ web.Dockerfile             build Vite → nginx + статика (собирается в CI или вручную)
-├─ nginx/default.conf.template  SPA, /api → api:8080, /mock → 404
-├─ docker-compose.tls.yml     TLS поверх прода: 443, сертификаты, certbot
-├─ nginx/tls/default.conf.template  подменяет HTTP-шаблон в TLS-режиме (80 → 443, HSTS, /healthz)
-├─ reload-certs.sh            nginx -s reload после продления сертификата (по флагу)
-├─ nginx/snippets/proxy.conf  заголовки прокси
-├─ nginx/snippets/hsts.conf   HSTS для HTTPS-блоков
-├─ prod-up.sh                 подготовка сервера и первый запуск прода (пакеты, клон, .env, smoke)
-├─ seed-data.json             демо-данные для сидов (администратор, организация, схемы, проекты)
-├─ seed.sh                    запуск сидов без Docker
-└─ .env.example               переменные окружения для dev и prod (в т.ч. образы GHCR и сиды)
-```
+For a dump elsewhere, prefix the command with `DEV_DATABASE_DUMP=/absolute/path/to/dev.dump`.

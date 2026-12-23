@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [frontend]
+    branches: [frontend, schemas]
   pull_request:
   workflow_dispatch:
 
@@ -166,14 +166,15 @@ jobs:
       - name: shellcheck
         run: |
           docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable \
-            infra/prod-up.sh backend/migrations.sh
+            infra/prod-up.sh infra/migrations.sh infra/database.sh
 
       - name: Подготовить .env
         run: cp infra/.env.example infra/.env
 
       - name: compose config (все профили)
         run: |
-          docker compose -f infra/docker-compose.dev.yml config -q
+          docker compose --env-file infra/.env -f infra/docker-compose.dev.yml config -q
+          docker compose --env-file infra/.env -f infra/docker-compose.dev.yml -f infra/docker-compose.dev.auto.yml config -q
           docker compose -f infra/docker-compose.prod.yml --env-file infra/.env config -q
 
       - name: Сборка образов (без push)
@@ -182,9 +183,7 @@ jobs:
           docker build -f infra/web.Dockerfile -t memorandum-web:ci .
 
       # Проверяем артефакт: образ должен стартовать в прод-конфиге и отвечать.
-      # Postgres для этого не нужен — у сервиса api-ci миграции на старте
-      # выключены (Database__ApplyMigrationsOnStartup=false), иначе старт
-      # зависел бы от готовности базы.
+      # Postgres для этого не нужен: API не запускает миграции и не загружает dump при старте.
       - name: Запустить api-образ в прод-конфиге
         run: |
           set -eu

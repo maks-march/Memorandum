@@ -461,6 +461,20 @@ public sealed class Document : AuditableEntity
         string? fieldId = null,
         int? rowIndex = null,
         long? uploadedByUserId = null,
+        string? createdBy = null) =>
+        AddAttachment(fileName, contentType, sizeBytes, sha256, DocumentSections.ToCode(section),
+            utcNow, fieldId, rowIndex, uploadedByUserId, createdBy);
+
+    public DocumentAttachment AddAttachment(
+        string? fileName,
+        string? contentType,
+        long sizeBytes,
+        string? sha256,
+        string section,
+        DateTime utcNow,
+        string? fieldId = null,
+        int? rowIndex = null,
+        long? uploadedByUserId = null,
         string? createdBy = null)
     {
         EnsureNotArchived("Нельзя изменить архивный документ.");

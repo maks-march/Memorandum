@@ -71,6 +71,33 @@ internal static class DocumentFields
             yield return fieldId[(dot + 1)..];
     }
 
+    /// <summary>Поле в виде одного значения или массива строк для повторяющихся XSD-элементов.</summary>
+    public static bool TryGetValues(
+        JsonElement? section,
+        string sectionCode,
+        string fieldId,
+        out IReadOnlyList<string> values)
+    {
+        values = [];
+        if (section is not { ValueKind: JsonValueKind.Object } data)
+            return false;
+
+        foreach (var path in FieldPaths(sectionCode, fieldId))
+        {
+            if (!TryGet(data, path, out var value) || !IsFilled(value))
+                continue;
+
+            values = value.ValueKind == JsonValueKind.Array
+                ? value.EnumerateArray().Where(IsFilled).Select(item => item.ValueKind == JsonValueKind.String
+                    ? item.GetString()!.Trim()
+                    : item.GetRawText()).ToArray()
+                : [value.ValueKind == JsonValueKind.String ? value.GetString()!.Trim() : value.GetRawText()];
+            return values.Count > 0;
+        }
+
+        return false;
+    }
+
     /// <summary>Значение по пути «группа.поле»: промежуточные узлы — объекты.</summary>
     public static bool TryGet(JsonElement data, string path, out JsonElement value)
     {

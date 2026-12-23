@@ -29,15 +29,19 @@ public sealed class SmtpEmailSender(
         SendAsync(
             email,
             "Код для смены пароля",
-            $"""
-             Здравствуйте!
-
-             Код для смены пароля: {code}
-             Код действует до {Format(expiresAt)}.
-
-             Если вы не запрашивали смену пароля, просто не отвечайте на письмо.
-             """,
+            BuildPasswordResetBody(userId, code, expiresAt),
             cancellationToken);
+
+    public static string BuildPasswordResetBody(long userId, string code, DateTimeOffset expiresAt) =>
+        $"""
+         Здравствуйте!
+
+         Код для смены пароля: {code}
+         Идентификатор пользователя: {userId}
+         Код действует до {Format(expiresAt)}.
+
+         Если вы не запрашивали смену пароля, просто не отвечайте на письмо.
+         """;
 
     private async Task SendAsync(string email, string subject, string body, CancellationToken cancellationToken)
     {

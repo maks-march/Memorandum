@@ -45,6 +45,9 @@ public sealed class SchemaVersionService(
         }
 
         var versions = await schemas.GetActiveAsync(filter, cancellationToken);
+        var isServiceAdmin = await IsServiceAdminAsync(userId, cancellationToken);
+        if (!isServiceAdmin)
+            versions = versions.Where(version => version.IsPublic).ToArray();
 
         // Версия по умолчанию — первая в списке: интерфейс подписывает её «актуальная».
         var items = versions
@@ -102,7 +105,7 @@ public sealed class SchemaVersionService(
             // Незаданное поле остаётся прежним: PATCH, а не замена сведений целиком.
             version.Describe(
                 request.RegistryCode is { } registryCode ? registryCode.Trim() : version.RegistryCode,
-                request.EffectiveTo ?? version.EffectiveTo,
+                request.EffectiveTo is { } effectiveTo ? Utc(effectiveTo) : version.EffectiveTo,
                 request.IsPublic ?? version.IsPublic,
                 timeProvider.GetUtcNow().UtcDateTime,
                 currentUser.Name);
@@ -120,6 +123,13 @@ public sealed class SchemaVersionService(
     }
 
     /// <summary>Сведения версии с файлами комплекта: ответ админки после правки.</summary>
+    private static DateTime Utc(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Utc => value,
+        DateTimeKind.Local => value.ToUniversalTime(),
+        _ => DateTime.SpecifyKind(value, DateTimeKind.Utc),
+    };
+
     internal static SchemaVersionDetailsDto ToDetails(SchemaVersion version) =>
         new(
             version.Code,
@@ -143,6 +153,71 @@ public sealed class SchemaVersionService(
             version.RegistryCode,
             version.EffectiveTo,
             version.IsPublic);
+
+    public async Task<Result<SchemaVersionDetailsDto>> SetDefaultAsync(
+        string code, string kind, CancellationToken cancellationToken = default)
+    {
+        if (currentUser.Id is not { } userId)
+            return Result<SchemaVersionDetailsDto>.Failure(
+                Error.Business(ErrorCodes.InvalidCredentials, "Требуется вход."));
+
+        var user = await users.GetTrackedAsync(userId, cancellationToken);
+        if (user is null)
+            return Result<SchemaVersionDetailsDto>.Failure(Error.NotFound("Пользователь", userId));
+        if (!user.IsActive)
+            return Result<SchemaVersionDetailsDto>.Failure(
+                Error.Business(ErrorCodes.UserInactive, "Учётная запись заблокирована."));
+        if (!user.IsServiceAdmin)
+            return Result<SchemaVersionDetailsDto>.Failure(
+                Error.Forbidden("Назначать версию схемы по умолчанию может только администратор сервиса."));
+
+        string normalizedKind;
+        try
+        {
+            normalizedKind = DocumentKinds.ParseOrThrow(kind);
+        }
+        catch (DomainException exception)
+        {
+            return Result<SchemaVersionDetailsDto>.Failure(Error.FromDomainException(exception));
+        }
+
+        var version = await schemas.GetByCodeAsync(normalizedKind, code, cancellationToken);
+        if (version is null)
+            return Result<SchemaVersionDetailsDto>.Failure(Error.NotFound("Версия схемы", $"{normalizedKind}/{code}"));
+        if (!version.IsActive)
+            return Result<SchemaVersionDetailsDto>.Failure(Error.Business(
+                ErrorCodes.SchemaVersionInactive, "Назначить по умолчанию можно только активную версию."));
+        if (version.IsDefault)
+            return Result<SchemaVersionDetailsDto>.Success(ToDetails(version));
+
+        var currentDefault = await schemas.GetDefaultAsync(normalizedKind, cancellationToken);
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        try
+        {
+            var updated = await unitOfWork.ExecuteInTransactionAsync(async token =>
+            {
+                // Два сохранения внутри одной транзакции освобождают уникальный ключ
+                // до назначения новой версии; при любой ошибке транзакция откатывается.
+                if (currentDefault is not null)
+                {
+                    currentDefault.UnmarkDefault(now, currentUser.Name);
+                    await unitOfWork.SaveChangesAsync(token);
+                }
+                version.MarkDefault(now, currentUser.Name);
+                await unitOfWork.SaveChangesAsync(token);
+                return ToDetails(version);
+            }, cancellationToken);
+            return Result<SchemaVersionDetailsDto>.Success(updated);
+        }
+        catch (ConflictException exception)
+        {
+            return Result<SchemaVersionDetailsDto>.Failure(Error.FromDomainException(exception));
+        }
+        catch (DomainException exception)
+        {
+            return Result<SchemaVersionDetailsDto>.Failure(Error.FromDomainException(exception));
+        }
+    }
 
     public async Task<Result<IReadOnlyList<SchemaFieldDto>>> GetFieldsAsync(
         string code,
@@ -276,6 +351,21 @@ public sealed class SchemaVersionService(
 #pragma warning restore CS0618
     }
 
+    private async Task<bool> CanViewAsync(SchemaVersion version, CancellationToken cancellationToken)
+    {
+        if (version.IsPublic)
+            return true;
+        if (currentUser.Id is not { } userId)
+            return false;
+        return await IsServiceAdminAsync(userId, cancellationToken);
+    }
+
+    private async Task<bool> IsServiceAdminAsync(long userId, CancellationToken cancellationToken)
+    {
+        var user = await users.GetTrackedAsync(userId, cancellationToken);
+        return user is { IsActive: true, IsServiceAdmin: true };
+    }
+
     /// <summary>
     /// Версия по коду: вид уточняет поиск, без вида код ищется среди всех видов.
     /// </summary>
@@ -307,13 +397,18 @@ public sealed class SchemaVersionService(
                 ? await schemas.GetWithPackageAsync(parsed, code, cancellationToken)
                 : await schemas.GetByCodeAsync(parsed, code, cancellationToken);
 
-            return exact is null
-                ? Result<SchemaVersion?>.Failure(Error.NotFound("Версия схемы", code))
-                : Result<SchemaVersion?>.Success(exact);
+            if (exact is null || !await CanViewAsync(exact, cancellationToken))
+                return Result<SchemaVersion?>.Failure(Error.NotFound("Версия схемы", code));
+            return Result<SchemaVersion?>.Success(exact);
         }
 
         var active = await schemas.GetActiveAsync(cancellationToken: cancellationToken);
-        var matches = active
+        var visible = new List<SchemaVersion>(active.Count);
+        foreach (var item in active)
+            if (await CanViewAsync(item, cancellationToken))
+                visible.Add(item);
+
+        var matches = visible
             .Where(version => string.Equals(version.Code, code, StringComparison.OrdinalIgnoreCase))
             .ToArray();
 

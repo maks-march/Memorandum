@@ -71,12 +71,15 @@ public sealed class DocumentXmlValidator(SchemaSetCache cache)
                 {
                     var path = PathOf(args.Exception);
 
+                    var code = CodeOf(args.Exception, args.Message);
+                    var field = FieldForPath(schema!.Fields, path);
                     issues.Add(Error(
-                        CodeOf(args.Exception, args.Message),
-                        args.Message,
+                        code,
+                        FriendlyMessage(code, field),
                         path,
                         ExpectedOf(args.Exception),
-                        ActualOf(args.Exception)));
+                        ActualOf(args.Exception),
+                        field));
                 });
             }
             catch (XmlSchemaValidationException exception)
@@ -119,15 +122,17 @@ public sealed class DocumentXmlValidator(SchemaSetCache cache)
         string message,
         string? path,
         string? expected,
-        string? actual) =>
+        string? actual,
+        SchemaField? definition = null) =>
         new(
             DocumentIssueSeverity.Error,
             code,
             Build(message, expected, actual),
-            section: null,
-            field: null,
+            section: definition is null ? null : DocumentSections.ParseCode(definition.Section),
+            field: definition?.FieldId,
             DocumentContour.Xsd,
-            path);
+            definition?.XmlPath ?? path,
+            sectionCode: definition?.Section);
 
     /// <summary>Сообщение с ожидаемым и фактическим значением: эксперту нужны оба.</summary>
     private static string Build(string message, string? expected, string? actual)
@@ -163,6 +168,35 @@ public sealed class DocumentXmlValidator(SchemaSetCache cache)
         }
 
         return string.Concat(segments);
+    }
+
+    private static string FriendlyMessage(string code, SchemaField? field)
+    {
+        var subject = field is null ? "Документ" : $"Поле «{field.Label}»";
+        return code switch
+        {
+            var value when value == DocumentIssueCodes.XsdUnexpected => $"{subject}: XML содержит элемент, которого нет в схеме.",
+            var value when value == DocumentIssueCodes.XsdIncomplete => $"{subject}: отсутствует обязательный элемент.",
+            var value when value == DocumentIssueCodes.XsdPattern => $"{subject}: значение не соответствует формату, заданному схемой.",
+            var value when value == DocumentIssueCodes.XsdEnum => $"{subject}: значение отсутствует в допустимом перечне схемы.",
+            var value when value == DocumentIssueCodes.XsdOrder => $"{subject}: нарушен порядок элементов, заданный схемой.",
+            _ => $"{subject}: значение не соответствует типу данных, заданному схемой.",
+        };
+    }
+
+    private static SchemaField? FieldForPath(IReadOnlyCollection<SchemaField> fields, string? xmlPath)
+    {
+        if (string.IsNullOrWhiteSpace(xmlPath)) return null;
+        static string Normalize(string path) => "/" + string.Join('/', path.Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Select(segment => segment.Contains('[') ? segment[..segment.IndexOf('[')] : segment));
+        var normalized = Normalize(xmlPath);
+        var exact = fields.FirstOrDefault(field => field.XmlPath is { Length: > 0 } path
+            && string.Equals(Normalize(path), normalized, StringComparison.OrdinalIgnoreCase));
+        if (exact is not null) return exact;
+        var parents = fields.Where(field => field.XmlPath is { Length: > 0 } path
+                && Normalize(path).StartsWith(normalized + "/", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        return parents.Length == 1 ? parents[0] : null;
     }
 
     /// <summary>Код замечания по виду ошибки схемы: от него зависит подсветка.</summary>

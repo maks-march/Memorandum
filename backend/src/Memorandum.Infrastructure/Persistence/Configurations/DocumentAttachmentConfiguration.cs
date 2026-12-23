@@ -42,7 +42,6 @@ public sealed class DocumentAttachmentConfiguration : IEntityTypeConfiguration<D
         builder.Property(attachment => attachment.Section)
             .HasColumnName("section")
             .HasMaxLength(DocumentAttachment.SectionMaxLength)
-            .HasConversion<string>()
             .IsRequired();
 
         builder.Property(attachment => attachment.FieldId)

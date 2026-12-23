@@ -6,6 +6,7 @@ using Memorandum.Domain.Admin;
 using Memorandum.Domain.Common;
 using Memorandum.Domain.Documents;
 using Memorandum.Domain.Interfaces;
+using Memorandum.Domain.Schemas;
 
 namespace Memorandum.Application.Documents;
 
@@ -50,18 +51,20 @@ public sealed class DocumentAttachmentService(
                     ErrorCodes.FileTypeNotAllowed,
                     $"Тип файла не поддерживается: допустимые расширения — {DocumentAttachment.AllowedExtensions}."));
 
-        if (DocumentSections.ParseCode(upload.Section) is not { } section)
-            return Result<DocumentAttachmentDto>.Failure(
-                Error.Business(
-                    ErrorCodes.SectionNotFound,
-                    $"Неизвестный раздел «{upload.Section}»: допустимые — {string.Join(", ", DocumentSections.All)}."));
+        var codes = SchemaSections.Codes(document.SchemaVersion);
+        var section = codes.FirstOrDefault(code =>
+            string.Equals(code, upload.Section?.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (section is null)
+            return Result<DocumentAttachmentDto>.Failure(Error.Business(
+                ErrorCodes.SectionNotFound,
+                $"Неизвестный раздел «{upload.Section}»: допустимые — {string.Join(", ", codes)}."));
 
         // Поле адресуется полным идентификатором каталога: по нему правило находит вложение.
         var fieldId = string.IsNullOrWhiteSpace(upload.FieldId)
             ? null
             : upload.FieldId.Trim().Contains('.')
                 ? upload.FieldId.Trim()
-                : $"{DocumentSections.ToCode(section)}.{upload.FieldId.Trim()}";
+                : $"{section}.{upload.FieldId.Trim()}";
 
         var sha256 = Convert.ToHexStringLower(SHA256.HashData(upload.Content));
 
@@ -123,17 +126,18 @@ public sealed class DocumentAttachmentService(
 
         var section = query.Section;
 
-        if (!string.IsNullOrWhiteSpace(section) && DocumentSections.ParseCode(section) is null)
-            return Result<IReadOnlyList<DocumentAttachmentDto>>.Failure(
-                Error.Business(
-                    ErrorCodes.SectionNotFound,
-                    $"Неизвестный раздел «{section}»: допустимые — {string.Join(", ", DocumentSections.All)}."));
+        var codes = SchemaSections.Codes(access.Value.SchemaVersion);
+        var code = string.IsNullOrWhiteSpace(section)
+            ? null
+            : codes.FirstOrDefault(item => string.Equals(item, section.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(section) && code is null)
+            return Result<IReadOnlyList<DocumentAttachmentDto>>.Failure(Error.Business(
+                ErrorCodes.SectionNotFound,
+                $"Неизвестный раздел «{section}»: допустимые — {string.Join(", ", codes)}."));
 
         // Фильтры необязательны: без них отдаются все вложения документа.
-        var code = string.IsNullOrWhiteSpace(section) ? null : SectionCode(DocumentSections.Parse(section));
-
         var items = access.Value.Attachments
-            .Where(item => code is null || string.Equals(SectionCode(item.Section), code, StringComparison.Ordinal))
+            .Where(item => code is null || string.Equals(NormalizeSectionCode(item.Section), code, StringComparison.OrdinalIgnoreCase))
             .Where(item => string.IsNullOrWhiteSpace(query.FieldId)
                            || string.Equals(item.FieldId, query.FieldId.Trim(), StringComparison.OrdinalIgnoreCase))
             .OrderBy(item => item.UploadedAt)
@@ -219,13 +223,16 @@ public sealed class DocumentAttachmentService(
             attachment.SizeBytes,
             attachment.ContentType,
             attachment.Sha256,
-            SectionCode(attachment.Section),
+            NormalizeSectionCode(attachment.Section),
             attachment.FieldId,
             attachment.RowIndex,
             attachment.UploadedBy,
             attachment.UploadedAt);
 
-    private static string SectionCode(DocumentSectionCode section) => DocumentSections.ToCode(section);
+    private static string NormalizeSectionCode(string stored) =>
+        DocumentSections.ParseCode(stored) is { } standard
+            ? DocumentSections.ToCode(standard)
+            : stored.ToLowerInvariant();
 
     /// <summary>Документ организации пользователя: чтение или изменение вложений.</summary>
     private async Task<Result<Document>> ResolveAsync(

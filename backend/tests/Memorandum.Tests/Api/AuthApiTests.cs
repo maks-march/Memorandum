@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Memorandum.Api.Contracts;
+using Memorandum.Domain.Organizations;
 
 namespace Memorandum.Tests.Infrastructure.Api;
 
@@ -63,6 +64,11 @@ public sealed class AuthApiTests : IClassFixture<ApiFixture>
 
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         Assert.NotNull(created.Headers.Location);
+        var registration = await created.Content.ReadFromJsonAsync<MeHttpResponse>(Json);
+        Assert.NotNull(registration);
+        Assert.NotNull(registration.OrganizationId);
+        Assert.Equal("ООО Ромашка", registration.OrganizationName);
+        Assert.Equal(OrganizationRole.OrgAdmin, registration.Role);
 
         using var duplicate = await session.PostAsync(
             "/api/v1/auth/register",
@@ -115,6 +121,9 @@ public sealed class AuthApiTests : IClassFixture<ApiFixture>
 
         Assert.Equal(HttpStatusCode.OK, me.StatusCode);
 
+        var rawProfile = JsonDocument.Parse(await me.Content.ReadAsStringAsync());
+        Assert.Equal("OrgAdmin", rawProfile.RootElement.GetProperty("role").GetString());
+        rawProfile.Dispose();
         var profile = await me.Content.ReadFromJsonAsync<MeHttpResponse>(Json);
         Assert.Equal(email, profile!.Email);
         Assert.Equal("ООО Ромашка", profile.OrganizationName);

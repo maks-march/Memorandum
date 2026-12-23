@@ -25,9 +25,11 @@ describe('AdminSchemasTab', () => {
     HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
       this.removeAttribute('open');
     });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -112,5 +114,103 @@ describe('AdminSchemasTab', () => {
     // Для схемы по умолчанию кнопка «Удалить» заблокирована
     await userEvent.click(screen.getAllByRole('button', { name: 'Изменить' })[1]);
     expect(screen.getByRole('button', { name: 'Удалить' })).toBeDisabled();
+  });
+
+  it('показывает backend 409 и перечитывает перечень после гонки при удалении, а также позволяет назначить схему по умолчанию', async () => {
+    let defaultRequestedUrl: string | null = null;
+    let schemasLoadCount = 0;
+
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/admin/schema-versions/03/default') && init?.method === 'POST') {
+        defaultRequestedUrl = url;
+        return jsonResponse({ code: '03', isDefault: true });
+      }
+      if (url.includes('/api/v1/admin/schema-versions/03') && init?.method === 'DELETE') {
+        return jsonResponse(
+          { title: 'Конфликт', detail: 'По версии теперь есть документы.', status: 409 },
+          409
+        );
+      }
+      if (url.includes('/api/v1/admin/schema-versions')) {
+        schemasLoadCount += 1;
+        return jsonResponse([
+          {
+            code: '01',
+            title: 'Версия 1',
+            kind: 'note',
+            kindTitle: 'Записка',
+            effectiveFrom: '2025-01-01T00:00:00Z',
+            effectiveTo: null,
+            publishedAt: '2025-01-01T00:00:00Z',
+            uploadedByName: null,
+            isActive: true,
+            isDefault: true,
+            isPublic: true,
+            registryCode: null,
+            isRunnable: true,
+            compileMessage: null,
+            documentsCount: 0,
+          },
+          {
+            code: '02',
+            title: 'Версия 2',
+            kind: 'note',
+            kindTitle: 'Записка',
+            effectiveFrom: '2025-02-01T00:00:00Z',
+            effectiveTo: null,
+            publishedAt: '2025-02-01T00:00:00Z',
+            uploadedByName: null,
+            isActive: true,
+            isDefault: false,
+            isPublic: true,
+            registryCode: null,
+            isRunnable: true,
+            compileMessage: null,
+            documentsCount: 2,
+          },
+          {
+            code: '03',
+            title: 'Версия 3',
+            kind: 'note',
+            kindTitle: 'Записка',
+            effectiveFrom: '2025-03-01T00:00:00Z',
+            effectiveTo: null,
+            publishedAt: '2025-03-01T00:00:00Z',
+            uploadedByName: null,
+            isActive: true,
+            isDefault: false,
+            isPublic: true,
+            registryCode: null,
+            isRunnable: true,
+            compileMessage: null,
+            documentsCount: 0,
+          },
+        ]);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const onActionError = vi.fn();
+    render(<AdminSchemasTab onActionError={onActionError} />);
+
+    expect(await screen.findByText('03')).toBeInTheDocument();
+
+    // Используемая схема (documentsCount = 2) показывает причину и блокирует удаление
+    await userEvent.click(screen.getAllByRole('button', { name: 'Изменить' })[1]);
+    expect(screen.getByRole('button', { name: 'Удалить' })).toBeDisabled();
+    expect(screen.getByText(/по версии создано документов \(2\)/i)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Отмена' }));
+
+    // Назначение по умолчанию и 409 при удалении
+    await userEvent.click(screen.getAllByRole('button', { name: 'Изменить' })[2]);
+    await userEvent.click(screen.getByRole('button', { name: /по умолчанию/i }));
+    await waitFor(() => {
+      expect(defaultRequestedUrl).toContain('/api/v1/admin/schema-versions/03/default?kind=note');
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: 'Удалить' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('По версии теперь есть документы.');
+    expect(schemasLoadCount).toBeGreaterThanOrEqual(2);
   });
 });

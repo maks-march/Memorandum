@@ -15,14 +15,17 @@ namespace Memorandum.Application.Documents;
 internal sealed class DocumentContext
 {
     private readonly IReadOnlyDictionary<string, JsonElement> _sections;
+    private readonly IReadOnlyDictionary<string, Domain.Schemas.SchemaField> _fields;
 
     private DocumentContext(
         IReadOnlyDictionary<string, JsonElement> sections,
+        IReadOnlyDictionary<string, Domain.Schemas.SchemaField> fields,
         DocumentObjectSnapshot snapshot,
         IReadOnlyCollection<DocumentParticipant> participants,
         IReadOnlyCollection<DocumentAttachment> attachments)
     {
         _sections = sections;
+        _fields = fields;
         Snapshot = snapshot;
         Participants = participants;
         Attachments = attachments;
@@ -35,19 +38,39 @@ internal sealed class DocumentContext
     /// <summary>Вложения документа: по ним проверяется наличие файла у поля.</summary>
     public IReadOnlyCollection<DocumentAttachment> Attachments { get; }
 
-    public static DocumentContext Create(Document? document, string? dataJson)
+    public static DocumentContext Create(Document? document, string? dataJson, Domain.Schemas.SchemaVersion? schema = null)
     {
         var snapshot = document?.Object ?? DocumentObjectSnapshot.Empty;
         var participants = document?.Participants ?? [];
         var attachments = document?.Attachments ?? [];
+        var fields = (schema is null ? Array.Empty<Domain.Schemas.SchemaField>() : schema.Fields)
+            .ToDictionary(field => field.FieldId, StringComparer.OrdinalIgnoreCase);
 
-        return new DocumentContext(DocumentFields.Sections(dataJson), snapshot, participants, attachments);
+        return new DocumentContext(DocumentFields.Sections(dataJson), fields, snapshot, participants, attachments);
     }
 
     /// <summary>Значение поля раздела: <c>tep.area</c> ищется и по короткому имени.</summary>
     public string? Text(string fieldId)
     {
         var dot = fieldId.IndexOf('.', StringComparison.Ordinal);
+        _fields.TryGetValue(fieldId, out var definition);
+        if (definition is null && dot > 0)
+        {
+            var requestedSection = fieldId[..dot];
+            var requestedField = fieldId[(dot + 1)..];
+            definition = _fields.Values.FirstOrDefault(field =>
+                string.Equals(field.Section, requestedSection, StringComparison.OrdinalIgnoreCase)
+                && (string.Equals(field.FieldId, requestedField, StringComparison.OrdinalIgnoreCase)
+                    || field.FieldId.EndsWith("." + requestedField, StringComparison.OrdinalIgnoreCase)));
+        }
+        if (definition is not null)
+        {
+            _sections.TryGetValue(definition.Section, out var schemaData);
+            return DocumentFields.TryGetText(schemaData, definition.Section, definition.FieldId, out var schemaText)
+                ? schemaText
+                : null;
+        }
+
 
         if (dot <= 0 || dot == fieldId.Length - 1)
             return null;
@@ -73,15 +96,8 @@ internal sealed class DocumentContext
     /// <summary>Заполнено ли поле каталога: проверяется и полный, и короткий ключ.</summary>
     public bool HasValue(Domain.Schemas.SchemaField field)
     {
-        var section = DocumentSections.ParseCode(field.Section);
-
-        if (section is null)
-            return false;
-
-        var code = DocumentSections.ToCode(section.Value);
-        _sections.TryGetValue(code, out var data);
-
-        return DocumentFields.HasValue(data, code, field.FieldId);
+        _sections.TryGetValue(field.Section, out var data);
+        return DocumentFields.HasValue(data, field.Section, field.FieldId);
     }
 
     /// <summary>Число из поля: сумма, граница диапазона.</summary>
@@ -139,23 +155,15 @@ internal sealed class DocumentContext
     /// Заполненные поля-справочники: правила проверяют их значения по словарю версии.
     /// Ключ — идентификатор поля, значение — код из справочника.
     /// </summary>
-    public IEnumerable<(string FieldId, string Value)> ReferenceValues()
+    public IEnumerable<(string Section, string FieldId, string Value)> ReferenceValues()
     {
-        foreach (var (section, data) in _sections)
+        foreach (var field in _fields.Values.Where(field => !string.IsNullOrWhiteSpace(field.Dictionary)))
         {
-            if (data.ValueKind != JsonValueKind.Object)
+            _sections.TryGetValue(field.Section, out var data);
+            if (!DocumentFields.TryGetText(data, field.Section, field.FieldId, out var value))
                 continue;
-
-            foreach (var property in data.EnumerateObject())
-            {
-                if (property.Value.ValueKind != JsonValueKind.String)
-                    continue;
-
-                var value = property.Value.GetString();
-
-                if (!string.IsNullOrWhiteSpace(value) && LooksLikeCode(value))
-                    yield return ($"{section}.{property.Name}", value);
-            }
+            if (LooksLikeCode(value))
+                yield return (field.Section, field.FieldId, value);
         }
     }
 
