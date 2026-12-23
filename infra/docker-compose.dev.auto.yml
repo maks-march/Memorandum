@@ -1,5 +1,7 @@
 # Одноразовая подготовка dev-БД. Используется только вместе с docker-compose.dev.yml.
-# Запускается после старта dev-стека через сервис restore-dev-dump; production compose не подключается.
+# При запуске `docker compose -f infra/docker-compose.dev.yml -f infra/docker-compose.dev.auto.yml up`
+# применяет EF-миграции, восстанавливает dev.dump в пустую БД и только потом запускает api;
+# web стартует параллельно. Production compose не подключается.
 services:
   migrate:
     image: mcr.microsoft.com/dotnet/sdk:10.0
@@ -9,8 +11,11 @@ services:
       - -lc
       - |
         set -euo pipefail
-        dotnet tool install dotnet-ef --tool-path /tmp/ef-tools --version 10.0.15 --verbosity quiet
-        /tmp/ef-tools/dotnet-ef database update \
+        if [ ! -x /root/.nuget/packages/.ef-tools/dotnet-ef ]; then
+          dotnet tool install dotnet-ef --tool-path /root/.nuget/packages/.ef-tools --version 10.0.15 --verbosity quiet
+        fi
+        dotnet restore backend/src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj --verbosity quiet
+        /root/.nuget/packages/.ef-tools/dotnet-ef database update \
           --project backend/src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj \
           --startup-project backend/src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj \
           --connection "$${ConnectionStrings__Postgres}"
@@ -50,10 +55,9 @@ services:
         pg_restore --list /dump/dev.dump > /tmp/dev.dump.list
         awk '
           /^;/ { print; next }
-          /TABLE DATA/ && /(^|[[:space:]])"?(__EFMigrationsHistory|_infra_dev_dump_state)"?([[:space:]]|$)/ { next }
-          { print }
+          /(TABLE DATA|SEQUENCE SET)/ && !/(^|[[:space:]])"?(__EFMigrationsHistory|_infra_dev_dump_state)"?([[:space:]]|$)/ { print }
         ' /tmp/dev.dump.list > /tmp/dev.dump.filtered.list
-        pg_restore --use-list=/tmp/dev.dump.filtered.list --host=db --username="$${POSTGRES_USER}" --dbname="$${POSTGRES_DB}" --data-only --no-owner --no-privileges --single-transaction --exit-on-error /dump/dev.dump
+        pg_restore --use-list=/tmp/dev.dump.filtered.list --host=db --username="$${POSTGRES_USER}" --dbname="$${POSTGRES_DB}" --data-only --disable-triggers --no-owner --no-privileges --single-transaction --exit-on-error /dump/dev.dump
         psql -h db -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -v ON_ERROR_STOP=1 -c "CREATE TABLE public._infra_dev_dump_state (loaded_at timestamptz NOT NULL DEFAULT now()); INSERT INTO public._infra_dev_dump_state DEFAULT VALUES;"
         echo "Development dump loaded."
     environment:
@@ -70,3 +74,14 @@ services:
       migrate:
         condition: service_completed_successfully
     restart: "no"
+
+  api:
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      restore-dev-dump:
+        condition: service_completed_successfully

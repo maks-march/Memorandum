@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [frontend, schemas]
+    branches: [frontend, frontend_fixes, schemas]
   pull_request:
   workflow_dispatch:
 
@@ -166,7 +166,7 @@ jobs:
       - name: shellcheck
         run: |
           docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable \
-            infra/prod-up.sh infra/migrations.sh infra/database.sh
+            -x infra/prod-up.sh infra/database.sh
 
       - name: Подготовить .env
         run: cp infra/.env.example infra/.env
