@@ -57,6 +57,7 @@ export const OrganizationPage: React.FC = () => {
   const [actionError, setActionError] = useState<string | null>(null);
   const [orgDraft, setOrgDraft] = useState<Partial<OrganizationInfo>>({});
   const [orgSaving, setOrgSaving] = useState(false);
+  const [orgSaved, setOrgSaved] = useState(false);
 
   const [busyUserId, setBusyUserId] = useState<number | null>(null);
   const [pendingRemove, setPendingRemove] = useState<OrganizationMember | null>(null);
@@ -117,12 +118,17 @@ export const OrganizationPage: React.FC = () => {
   const handleOrganizationSave = async (event: React.FormEvent) => {
     event.preventDefault();
     setActionError(null);
+    setOrgSaved(false);
     setOrgSaving(true);
     const result = await updateCurrentOrganization(orgDraft);
     setOrgSaving(false);
-    if (!result.ok) { setActionError(result.error); return; }
+    if (!result.ok) {
+      setActionError(result.error);
+      return;
+    }
     setOrganization(result.data);
     setOrgDraft(result.data);
+    setOrgSaved(true);
   };
 
   const handleRoleChange = async (member: OrganizationMember, nextRole: OrganizationRole) => {
@@ -204,26 +210,6 @@ export const OrganizationPage: React.FC = () => {
         <div role="alert" className={styles.alertError}>
           {actionError}
         </div>
-      )}
-
-      {!loading && organization && (
-        <section aria-labelledby="org-details-title" className={styles.inviteCard}>
-          <h2 id="org-details-title" className={styles.inviteTitle}>Реквизиты организации</h2>
-          {isAdmin ? (
-            <form onSubmit={handleOrganizationSave} style={{ display: 'grid', gap: 12, maxWidth: 720 }}>
-              {(['name','inn','kpp','ogrn','address','nrsNopriz','selfRegulatoryOrganization'] as const).map((key) => (
-                <label key={key} style={{ display: 'grid', gap: 4 }}>
-                  <span>{{name:'Название',inn:'ИНН',kpp:'КПП',ogrn:'ОГРН',address:'Адрес',nrsNopriz:'Реестр НОПРИЗ',selfRegulatoryOrganization:'Саморегулируемая организация'}[key]}</span>
-                  <input style={{ padding: 8, border: '1px solid #ccc', borderRadius: 6 }} value={String(orgDraft[key] ?? '')} onChange={(e) => setOrgDraft((prev) => ({...prev,[key]:e.target.value || null}))} />
-                </label>
-              ))}
-              <label><input type="checkbox" checked={Boolean(orgDraft.isForeign)} onChange={(e) => setOrgDraft((prev) => ({...prev,isForeign:e.target.checked}))} /> Иностранная организация</label>
-              <button type="submit" className={styles.primaryPillButton} disabled={orgSaving}>{orgSaving ? 'Сохранение…' : 'Сохранить реквизиты'}</button>
-            </form>
-          ) : (
-            <dl>{[['Название',organization.name],['ИНН',organization.inn],['КПП',organization.kpp],['ОГРН',organization.ogrn],['Адрес',organization.address],['Реестр НОПРИЗ',organization.nrsNopriz],['Саморегулируемая организация',organization.selfRegulatoryOrganization]].map(([label,value]) => <div key={label}><dt>{label}</dt><dd>{value || '—'}</dd></div>)}</dl>
-          )}
-        </section>
       )}
 
       <div className={styles.tableWrapper}>
@@ -321,39 +307,130 @@ export const OrganizationPage: React.FC = () => {
         </table>
       </div>
 
-      {isAdmin && (
-        <section className={styles.inviteCard} aria-labelledby="invite-heading">
-          <h2 id="invite-heading" className={styles.inviteTitle}>
-            Приглашение сотрудника
-          </h2>
+      <div className={styles.bottomCards}>
+        {isAdmin && (
+          <section className={styles.inviteCard} aria-labelledby="invite-heading">
+            <h2 id="invite-heading" className={styles.inviteTitle}>
+              Приглашение сотрудника
+            </h2>
 
-          <div className={styles.inviteCodeRow}>
-            <span className={styles.inviteLabel}>Код Вашей организации:</span>
-            <output className={styles.inviteCodeBox} aria-live="polite">
-              {inviteCode ?? 'Не создан'}
-            </output>
-          </div>
+            <div className={styles.inviteCodeRow}>
+              <span className={styles.inviteLabel}>Код Вашей организации:</span>
+              <output className={styles.inviteCodeBox} aria-live="polite">
+                {inviteCode ?? 'Не создан'}
+              </output>
+            </div>
 
-          <div className={styles.inviteActions}>
-            <button
-              type="button"
-              className={styles.secondaryPillButton}
-              onClick={() => void handleGenerateInvite()}
-              disabled={inviteLoading}
-            >
-              {inviteLoading ? 'Генерация...' : 'Сгенерировать новый код'}
-            </button>
-            <button
-              type="button"
-              className={styles.primaryPillButton}
-              onClick={() => void handleCopyInvite()}
-              disabled={!inviteCode}
-            >
-              {copied ? 'Скопировано' : 'Скопировать'}
-            </button>
-          </div>
-        </section>
-      )}
+            <div className={styles.inviteActions}>
+              <button
+                type="button"
+                className={styles.secondaryPillButton}
+                onClick={() => void handleGenerateInvite()}
+                disabled={inviteLoading}
+              >
+                {inviteLoading ? 'Генерация...' : 'Сгенерировать новый код'}
+              </button>
+              <button
+                type="button"
+                className={styles.primaryPillButton}
+                onClick={() => void handleCopyInvite()}
+                disabled={!inviteCode}
+              >
+                {copied ? 'Скопировано' : 'Скопировать'}
+              </button>
+            </div>
+          </section>
+        )}
+
+        {!loading && organization && (
+          <section aria-labelledby="org-details-title" className={styles.orgDetailsCard}>
+            <h2 id="org-details-title" className={styles.inviteTitle}>
+              Реквизиты организации
+            </h2>
+            {isAdmin ? (
+              <form onSubmit={handleOrganizationSave} className={styles.orgForm}>
+                <div className={styles.orgFormGrid}>
+                  {(
+                    [
+                      ['name', 'Название'],
+                      ['inn', 'ИНН'],
+                      ['kpp', 'КПП'],
+                      ['ogrn', 'ОГРН'],
+                      ['address', 'Адрес'],
+                      ['nrsNopriz', 'Реестр НОПРИЗ'],
+                      ['selfRegulatoryOrganization', 'Саморегулируемая организация'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label
+                      key={key}
+                      className={`${styles.orgField} ${
+                        key === 'name' || key === 'address' || key === 'selfRegulatoryOrganization'
+                          ? styles.orgFieldFull
+                          : ''
+                      }`}
+                    >
+                      <span className={styles.orgFieldLabel}>{label}</span>
+                      <input
+                        type="text"
+                        className={styles.orgInput}
+                        value={String(orgDraft[key] ?? '')}
+                        onChange={(e) => {
+                          setOrgSaved(false);
+                          setOrgDraft((prev) => ({ ...prev, [key]: e.target.value || null }));
+                        }}
+                      />
+                    </label>
+                  ))}
+                </div>
+                <label className={styles.orgCheckboxRow}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(orgDraft.isForeign)}
+                    onChange={(e) => {
+                      setOrgSaved(false);
+                      setOrgDraft((prev) => ({ ...prev, isForeign: e.target.checked }));
+                    }}
+                  />
+                  <span>Иностранная организация</span>
+                </label>
+                <div className={styles.orgFormFooter}>
+                  <button
+                    type="submit"
+                    className={styles.primaryPillButton}
+                    disabled={orgSaving}
+                  >
+                    {orgSaving ? 'Сохранение...' : 'Сохранить реквизиты'}
+                  </button>
+                  {orgSaved && (
+                    <span className={styles.orgSavedNote} role="status">
+                      Реквизиты сохранены
+                    </span>
+                  )}
+                </div>
+              </form>
+            ) : (
+              <dl className={styles.orgDetailsList}>
+                {(
+                  [
+                    ['Название', organization.name],
+                    ['ИНН', organization.inn],
+                    ['КПП', organization.kpp],
+                    ['ОГРН', organization.ogrn],
+                    ['Адрес', organization.address],
+                    ['Реестр НОПРИЗ', organization.nrsNopriz],
+                    ['Саморегулируемая организация', organization.selfRegulatoryOrganization],
+                  ] as const
+                ).map(([label, value]) => (
+                  <div key={label} className={styles.orgDetailsItem}>
+                    <dt className={styles.orgDetailsTerm}>{label}</dt>
+                    <dd className={styles.orgDetailsValue}>{value || '—'}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+          </section>
+        )}
+      </div>
 
       <dialog
         ref={removeDialogRef}

@@ -7,6 +7,24 @@ export interface FieldGroupBucket {
   fields: FormField[];
 }
 
+export interface FieldGroupNode {
+  /** Стабильный ключ пути в дереве (например, "ObjectDescription.NonIndustrialObject.Address"). */
+  pathKey: string;
+  /** Короткий заголовок узла (например, "Address" или русское название плоской группы). */
+  title: string;
+  /** Поля, принадлежащие непосредственно этому узлу. */
+  fields: FormField[];
+  /** Дочерние подблоки в порядке объявления в схеме. */
+  children: FieldGroupNode[];
+  /** Общее число полей в узле и всех его подблоках. */
+  totalFieldsCount: number;
+}
+
+export interface SectionFieldTree {
+  rootFields: FormField[];
+  groups: FieldGroupNode[];
+}
+
 export function parseSectionJson(dataJson: string | null | undefined): SectionValues {
   if (!dataJson) return {};
   try {
@@ -195,6 +213,169 @@ export function groupSectionFields(fields: FormField[]): FieldGroupBucket[] {
     bucket.fields.push(field);
   }
   return buckets;
+}
+
+const HIERARCHICAL_GROUP_RE = /^[A-Za-z0-9_@:-]+(\.[A-Za-z0-9_@:-]+)+$/;
+
+function resolveGroupSegments(sectionCode: string, rawGroup: string | null | undefined): string[] {
+  const trimmed = rawGroup?.trim();
+  if (!trimmed) return [];
+
+  const lowerSection = sectionCode.trim().toLowerCase();
+  if (lowerSection && trimmed.toLowerCase() === lowerSection) {
+    return [];
+  }
+
+  if (HIERARCHICAL_GROUP_RE.test(trimmed)) {
+    const parts = trimmed.split('.').filter(Boolean);
+    if (parts.length > 0 && lowerSection && parts[0].toLowerCase() === lowerSection) {
+      return parts.slice(1);
+    }
+    return parts;
+  }
+
+  return [trimmed];
+}
+
+function finalizeNodeCounts(node: FieldGroupNode): number {
+  let total = node.fields.length;
+  for (const child of node.children) {
+    total += finalizeNodeCounts(child);
+  }
+  node.totalFieldsCount = total;
+  return total;
+}
+
+/**
+ * Строит иерархическое дерево блоков и подблоков раздела по путям `field.group`.
+ * - Иерархические пути вида `Construction.ObjectDescription.NonIndustrialObject.Address.Coordinates`
+ *   раскладываются во вложенные подблоки со снятием корневого префикса раздела (`Construction`).
+ * - Обычные текстовые названия групп с пробелами остаются плоскими блоками верхнего уровня.
+ */
+export function buildSectionGroupTree(
+  sectionCode: string,
+  fields: FormField[]
+): SectionFieldTree {
+  const rootFields: FormField[] = [];
+  const groups: FieldGroupNode[] = [];
+  const rootMap = new Map<string, FieldGroupNode>();
+  const childMaps = new WeakMap<FieldGroupNode, Map<string, FieldGroupNode>>();
+
+  const sorted = [...fields].sort((a, b) => a.sortOrder - b.sortOrder);
+
+  for (const field of sorted) {
+    const segments = resolveGroupSegments(sectionCode, field.group);
+    if (segments.length === 0) {
+      rootFields.push(field);
+      continue;
+    }
+
+    let currentMap = rootMap;
+    let currentList = groups;
+    let currentNode: FieldGroupNode | null = null;
+    let pathAcc = '';
+
+    for (const seg of segments) {
+      pathAcc = pathAcc ? `${pathAcc}.${seg}` : seg;
+      let existing = currentMap.get(seg);
+      if (!existing) {
+        existing = {
+          pathKey: pathAcc,
+          title: seg,
+          fields: [],
+          children: [],
+          totalFieldsCount: 0,
+        };
+        currentMap.set(seg, existing);
+        currentList.push(existing);
+        childMaps.set(existing, new Map<string, FieldGroupNode>());
+      }
+      currentNode = existing;
+      currentMap = childMaps.get(existing)!;
+      currentList = existing.children;
+    }
+
+    if (currentNode) {
+      currentNode.fields.push(field);
+    }
+  }
+
+  for (const node of groups) {
+    finalizeNodeCounts(node);
+  }
+
+  return { rootFields, groups };
+}
+
+export function collectSubtreeFields(node: FieldGroupNode): FormField[] {
+  const out: FormField[] = [...node.fields];
+  for (const child of node.children) {
+    out.push(...collectSubtreeFields(child));
+  }
+  return out;
+}
+
+export function countGroupNodeFilled(
+  node: FieldGroupNode,
+  sectionCode: string,
+  values: SectionValues
+): number {
+  let count = 0;
+  for (const field of node.fields) {
+    if (isValueFilled(readFieldValue(values, sectionCode, field.fieldId))) {
+      count += 1;
+    }
+  }
+  for (const child of node.children) {
+    count += countGroupNodeFilled(child, sectionCode, values);
+  }
+  return count;
+}
+
+export function isGroupNodeComplete(
+  node: FieldGroupNode,
+  sectionCode: string,
+  values: SectionValues
+): boolean {
+  const all = collectSubtreeFields(node);
+  if (all.length === 0) return false;
+  const required = all.filter((f) => f.required);
+  if (required.length > 0) {
+    return required.every((f) => isValueFilled(readFieldValue(values, sectionCode, f.fieldId)));
+  }
+  return all.some((f) => isValueFilled(readFieldValue(values, sectionCode, f.fieldId)));
+}
+
+export function groupNodeHasErrors(
+  node: FieldGroupNode,
+  sectionCodeLower: string,
+  fieldErrors: Record<string, string>
+): boolean {
+  for (const field of node.fields) {
+    if (fieldErrors[`${sectionCodeLower}::${field.fieldId.toLowerCase()}`]) {
+      return true;
+    }
+  }
+  return node.children.some((child) =>
+    groupNodeHasErrors(child, sectionCodeLower, fieldErrors)
+  );
+}
+
+export function findFieldGroupAncestorKeys(
+  nodes: FieldGroupNode[],
+  fieldId: string
+): string[] {
+  const targetLower = fieldId.toLowerCase();
+  for (const node of nodes) {
+    if (node.fields.some((f) => f.fieldId.toLowerCase() === targetLower)) {
+      return [node.pathKey];
+    }
+    const nested = findFieldGroupAncestorKeys(node.children, fieldId);
+    if (nested.length > 0) {
+      return [node.pathKey, ...nested];
+    }
+  }
+  return [];
 }
 
 export function isAttachmentField(field: FormField): boolean {

@@ -86,6 +86,14 @@ export function sanitizeServerError(raw: string | undefined | null, status?: num
     return fallback;
   }
 
+  // Перехватываем внутренние ошибки СУБД / EF Core (не светим имена классов CLR и SQL-ограничения пользователю)
+  if (/violates foreign key constraint|\b23503\b/i.test(text)) {
+    return 'Операция невозможна: на запись ссылаются связанные данные.';
+  }
+  if (/^(?:Microsoft\.EntityFrameworkCore\.DbUpdateException|Npgsql\.PostgresException)\b/i.test(text)) {
+    return status ? `Ошибка базы данных на сервере (HTTP ${status})` : 'Ошибка базы данных на сервере';
+  }
+
   // Отрезаем стектрейс C# / JS (многострочный или в одну строку: " at Namespace.Type.Method(")
   text = text.replace(/\r?\n\s*at\s+[\s\S]*$/i, '').trim();
   const inlineStackIdx = text.search(/\s+at\s+[A-Z][\w.`+<>\[\]]+\.[A-Za-z_][\w.`+<>\[\]]*\s*\(/);
@@ -93,15 +101,15 @@ export function sanitizeServerError(raw: string | undefined | null, status?: num
     text = text.slice(0, inlineStackIdx).trim();
   }
 
-  // Снимаем префикс типа CLR-исключения ("Memorandum.Domain.Common.ValidationException: ...")
-  const exceptionPrefix = text.match(/^(?:[A-Za-z_][\w]*\.)+[A-Za-z_][\w]*Exception:\s*(.+)$/);
-  if (exceptionPrefix?.[1]) {
-    text = exceptionPrefix[1].trim();
-  }
-
   // Берём первую содержательную строку, если сервер вернул многострочный дамп
-  const firstLine = text.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? '';
+  let firstLine = text.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? '';
   if (!firstLine) return fallback;
+
+  // Снимаем префикс типа CLR-исключения ("Memorandum.Domain.Common.ValidationException: ...")
+  const exceptionPrefix = firstLine.match(/^(?:[A-Za-z_][\w]*\.)+[A-Za-z_][\w]*Exception:\s*(.+)$/);
+  if (exceptionPrefix?.[1]) {
+    firstLine = exceptionPrefix[1].trim();
+  }
 
   if (firstLine.length > MAX_ERROR_TEXT_LENGTH) {
     return `${firstLine.slice(0, MAX_ERROR_TEXT_LENGTH - 1).trimEnd()}…`;

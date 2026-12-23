@@ -19,11 +19,16 @@ import {
 } from '@/api';
 import { useDashboardUser } from '@/components/layout/DashboardLayout/DashboardLayout';
 import {
-  groupSectionFields,
+  buildSectionGroupTree,
+  countGroupNodeFilled,
+  findFieldGroupAncestorKeys,
+  groupNodeHasErrors,
+  isGroupNodeComplete,
   isSectionComplete,
   parseSectionJson,
   readFieldValue,
   writeFieldValue,
+  type FieldGroupNode,
   type SectionValues,
 } from './editorData';
 import { FieldRenderer } from './FieldRenderer';
@@ -38,6 +43,143 @@ const AUTOSAVE_DEBOUNCE_MS = 2000;
 function draftBackupKey(documentId: number): string {
   return `memorandum_draft_backup_${documentId}`;
 }
+
+function groupAnchorId(sectionCodeLower: string, pathKey: string): string {
+  return `group-${sectionCodeLower}-${pathKey.replace(/[^A-Za-z0-9_-]+/g, '-')}`;
+}
+
+interface GroupTreeCardProps {
+  node: FieldGroupNode;
+  depth: number;
+  index: number;
+  sectionCode: string;
+  secKey: string;
+  schemaCode?: string;
+  values: SectionValues;
+  fieldErrors: Record<string, string>;
+  readOnly: boolean;
+  attachments: DocumentAttachmentItem[];
+  normalizedQuery: string;
+  expandedGroups: Record<string, boolean>;
+  onToggleGroup: (groupKey: string, nextOpen: boolean) => void;
+  onFieldChange: (sectionCode: string, fieldId: string, nextValue: unknown) => void;
+  onUploadAttachment: (sectionCode: string, fieldId: string, file: File) => Promise<void>;
+  onDeleteAttachment: (attachmentId: number) => Promise<void>;
+}
+
+const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
+  node,
+  depth,
+  index,
+  sectionCode,
+  secKey,
+  schemaCode,
+  values,
+  fieldErrors,
+  readOnly,
+  attachments,
+  normalizedQuery,
+  expandedGroups,
+  onToggleGroup,
+  onFieldChange,
+  onUploadAttachment,
+  onDeleteAttachment,
+}) => {
+  const groupKey = `${secKey}::${node.pathKey}`;
+  const hasErrors = groupNodeHasErrors(node, secKey, fieldErrors);
+  const filledCount = countGroupNodeFilled(node, sectionCode, values);
+  const completed = isGroupNodeComplete(node, sectionCode, values);
+
+  const isOpen =
+    normalizedQuery.length > 0 ||
+    (expandedGroups[groupKey] ?? (hasErrors || (depth === 0 && index === 0)));
+
+  const cardClass = depth === 0 ? styles.subCard : styles.nestedCard;
+  const headerClass = depth === 0 ? styles.subCardHeader : styles.nestedCardHeader;
+  const bodyClass = depth === 0 ? styles.subCardBody : styles.nestedCardBody;
+
+  return (
+    <div id={groupAnchorId(secKey, node.pathKey)} className={cardClass}>
+      <button
+        type="button"
+        className={headerClass}
+        aria-expanded={isOpen}
+        onClick={() => onToggleGroup(groupKey, !isOpen)}
+      >
+        <span className={styles.subCardTitle}>{node.title}</span>
+        <span className={styles.groupHeaderRight}>
+          {hasErrors ? (
+            <span className={styles.groupErrorBadge}>Ошибки</span>
+          ) : completed ? (
+            <span className={styles.checkIcon} aria-label="Блок заполнен">
+              ✓
+            </span>
+          ) : null}
+          <span className={styles.groupCounter}>
+            {filledCount}/{node.totalFieldsCount}
+          </span>
+          <svg
+            className={`${styles.chevronIcon} ${isOpen ? styles.chevronOpen : ''}`}
+            width={depth === 0 ? '15' : '14'}
+            height={depth === 0 ? '15' : '14'}
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M10 3.5L5.5 8L10 12.5"
+              stroke="currentColor"
+              strokeWidth="1.75"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </span>
+      </button>
+
+      {isOpen && (
+        <div className={bodyClass}>
+          {node.fields.map((field) => (
+            <FieldRenderer
+              key={field.fieldId}
+              field={field}
+              schemaCode={schemaCode}
+              value={readFieldValue(values, sectionCode, field.fieldId)}
+              errorText={fieldErrors[`${secKey}::${field.fieldId.toLowerCase()}`]}
+              readOnly={readOnly}
+              attachments={attachments}
+              onChange={(next) => onFieldChange(sectionCode, field.fieldId, next)}
+              onUploadAttachment={(fId, file) => onUploadAttachment(sectionCode, fId, file)}
+              onDeleteAttachment={onDeleteAttachment}
+            />
+          ))}
+
+          {node.children.map((child, childIdx) => (
+            <GroupTreeCard
+              key={child.pathKey}
+              node={child}
+              depth={depth + 1}
+              index={childIdx}
+              sectionCode={sectionCode}
+              secKey={secKey}
+              schemaCode={schemaCode}
+              values={values}
+              fieldErrors={fieldErrors}
+              readOnly={readOnly}
+              attachments={attachments}
+              normalizedQuery={normalizedQuery}
+              expandedGroups={expandedGroups}
+              onToggleGroup={onToggleGroup}
+              onFieldChange={onFieldChange}
+              onUploadAttachment={onUploadAttachment}
+              onDeleteAttachment={onDeleteAttachment}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+});
 
 export const DocumentEditorPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -62,6 +204,7 @@ export const DocumentEditorPage: React.FC = () => {
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({});
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [activeSectionCode, setActiveSectionCode] = useState<string>('');
+  const [activeGroupKey, setActiveGroupKey] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
 
   const [loading, setLoading] = useState(true);
@@ -73,6 +216,8 @@ export const DocumentEditorPage: React.FC = () => {
   const objectInfoRef = useRef<DocumentObjectInfo | null>(null);
   const sectionDataRef = useRef<Record<string, SectionValues>>({});
   const autosaveTimerRef = useRef<number | null>(null);
+  const inFlightFlushRef = useRef<Promise<boolean> | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
     sectionDataRef.current = sectionData;
@@ -187,8 +332,10 @@ export const DocumentEditorPage: React.FC = () => {
       setLoading(false);
     })();
 
+    mountedRef.current = true;
     return () => {
       active = false;
+      mountedRef.current = false;
       if (autosaveTimerRef.current !== null) {
         window.clearTimeout(autosaveTimerRef.current);
       }
@@ -213,6 +360,12 @@ export const DocumentEditorPage: React.FC = () => {
 
   const totalFieldsCount = manifest?.fields.length ?? 0;
 
+  const singleSectionTree = useMemo(() => {
+    if (sections.length !== 1) return null;
+    const only = sections[0];
+    return buildSectionGroupTree(only.code, only.fields);
+  }, [sections]);
+
   // Переход и фокус на конкретное поле из экрана «Проверка документа» (?section=...&field=...)
   useEffect(() => {
     if (loading || sections.length === 0) return;
@@ -227,18 +380,23 @@ export const DocumentEditorPage: React.FC = () => {
 
     if (targetField) {
       const ownerSection = sections.find((s) =>
-        s.fields.some((f) => f.fieldId === targetField)
+        s.fields.some((f) => f.fieldId.toLowerCase() === targetField.toLowerCase())
       );
       if (ownerSection) {
         const secCode = ownerSection.code.toLowerCase();
         setExpandedSections((prev) => ({ ...prev, [secCode]: true }));
         setActiveSectionCode(secCode);
-        const field = ownerSection.fields.find((f) => f.fieldId === targetField);
-        if (field?.group) {
-          setExpandedGroups((prev) => ({
-            ...prev,
-            [`${secCode}::${field.group}`]: true,
-          }));
+        const tree = buildSectionGroupTree(ownerSection.code, ownerSection.fields);
+        const ancestorKeys = findFieldGroupAncestorKeys(tree.groups, targetField);
+        if (ancestorKeys.length > 0) {
+          setExpandedGroups((prev) => {
+            const next = { ...prev };
+            for (const pathKey of ancestorKeys) {
+              next[`${secCode}::${pathKey}`] = true;
+            }
+            return next;
+          });
+          setActiveGroupKey(`${secCode}::${ancestorKeys[0]}`);
         }
       }
     }
@@ -261,80 +419,99 @@ export const DocumentEditorPage: React.FC = () => {
     setSearchParams({}, { replace: true });
   }, [loading, sections, searchParams, setSearchParams]);
 
-  // Сохранение изменённых сведений об объекте и разделов
+  // Сохранение изменённых сведений об объекте и разделов (с защитой от параллельных вызовов)
   const flushDirtySections = useCallback(async (): Promise<boolean> => {
     if (readOnly) return true;
+    if (inFlightFlushRef.current) {
+      await inFlightFlushRef.current;
+    }
+
     const dirtyCodes = Array.from(dirtySectionsRef.current);
     const hasObjectChanges = objectDirtyRef.current && objectInfoRef.current !== null;
     if (dirtyCodes.length === 0 && !hasObjectChanges) return true;
 
-    setSaveStatus('saving');
-    setError(null);
+    const runFlush = async (): Promise<boolean> => {
+      setSaveStatus('saving');
+      setError(null);
 
-    if (hasObjectChanges && objectInfoRef.current) {
-      const objRes = await updateDocumentObject(documentId, objectInfoRef.current);
-      if (!objRes.ok) {
-        if (objRes.status === 401) {
-          navigate('/login');
+      if (hasObjectChanges && objectInfoRef.current) {
+        const objRes = await updateDocumentObject(documentId, objectInfoRef.current);
+        if (!mountedRef.current) return false;
+        if (!objRes.ok) {
+          if (objRes.status === 401) {
+            navigate('/login');
+            return false;
+          }
+          setError(objRes.error);
+          setSaveStatus('error');
           return false;
         }
-        setError(objRes.error);
-        setSaveStatus('error');
-        return false;
-      }
-      objectDirtyRef.current = false;
-      setDetails(objRes.data);
-    }
-
-    let allOk = true;
-    for (const code of dirtyCodes) {
-      const values = sectionDataRef.current[code] ?? {};
-      const payload = Object.keys(values).length > 0 ? JSON.stringify(values) : null;
-      const res = await saveDocumentSection(documentId, code, payload);
-
-      if (!res.ok) {
-        allOk = false;
-        if (res.status === 401) {
-          try {
-            sessionStorage.setItem(
-              draftBackupKey(documentId),
-              JSON.stringify(sectionDataRef.current)
-            );
-          } catch {
-            // ignore
-          }
-          navigate('/login');
-          return false;
-        }
-        setError(res.error);
-        setSaveStatus('error');
-        return false;
+        objectDirtyRef.current = false;
+        setDetails(objRes.data);
       }
 
-      dirtySectionsRef.current.delete(code);
+      let allOk = true;
+      for (const code of dirtyCodes) {
+        const values = sectionDataRef.current[code] ?? {};
+        const payload = Object.keys(values).length > 0 ? JSON.stringify(values) : null;
+        const res = await saveDocumentSection(documentId, code, payload);
+        if (!mountedRef.current) return false;
 
-      // Быстрая проверка раздела для мгновенной подсветки ошибок полей
-      const checkRes = await validateDocumentSection(documentId, code);
-      if (checkRes.ok) {
-        setFieldErrors((prev) => {
-          const next: Record<string, string> = {};
-          for (const [key, msg] of Object.entries(prev)) {
-            if (!key.startsWith(`${code}::`)) next[key] = msg;
-          }
-          for (const err of checkRes.data.errors) {
-            if (err.fieldId) {
-              next[`${code}::${err.fieldId.toLowerCase()}`] = err.message;
+        if (!res.ok) {
+          allOk = false;
+          if (res.status === 401) {
+            try {
+              sessionStorage.setItem(
+                draftBackupKey(documentId),
+                JSON.stringify(sectionDataRef.current)
+              );
+            } catch {
+              // ignore
             }
+            navigate('/login');
+            return false;
           }
-          return next;
-        });
+          setError(res.error);
+          setSaveStatus('error');
+          return false;
+        }
+
+        dirtySectionsRef.current.delete(code);
+
+        // Быстрая проверка раздела для мгновенной подсветки ошибок полей
+        const checkRes = await validateDocumentSection(documentId, code);
+        if (!mountedRef.current) return true;
+        if (checkRes.ok) {
+          setFieldErrors((prev) => {
+            const next: Record<string, string> = {};
+            for (const [key, msg] of Object.entries(prev)) {
+              if (!key.startsWith(`${code}::`)) next[key] = msg;
+            }
+            for (const err of checkRes.data.errors) {
+              if (err.fieldId) {
+                next[`${code}::${err.fieldId.toLowerCase()}`] = err.message;
+              }
+            }
+            return next;
+          });
+        }
+      }
+
+      if (allOk && mountedRef.current) {
+        setSaveStatus('saved');
+      }
+      return allOk;
+    };
+
+    const promise = runFlush();
+    inFlightFlushRef.current = promise;
+    try {
+      return await promise;
+    } finally {
+      if (inFlightFlushRef.current === promise) {
+        inFlightFlushRef.current = null;
       }
     }
-
-    if (allOk) {
-      setSaveStatus('saved');
-    }
-    return allOk;
   }, [documentId, navigate, readOnly]);
 
   const scheduleAutosave = useCallback(() => {
@@ -433,6 +610,13 @@ export const DocumentEditorPage: React.FC = () => {
     navigate(`/documents/${documentId}/check?run=1`);
   };
 
+  const handleToggleGroup = useCallback((groupKey: string, nextOpen: boolean) => {
+    setExpandedGroups((prev) => ({ ...prev, [groupKey]: nextOpen }));
+    if (nextOpen) {
+      setActiveGroupKey(groupKey);
+    }
+  }, []);
+
   const jumpToSection = (sectionCode: string) => {
     const key = sectionCode.toLowerCase();
     setActiveSectionCode(key);
@@ -440,6 +624,20 @@ export const DocumentEditorPage: React.FC = () => {
     window.setTimeout(() => {
       document
         .getElementById(`section-${key}`)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 30);
+  };
+
+  const jumpToGroup = (sectionCode: string, pathKey: string) => {
+    const secKey = sectionCode.toLowerCase();
+    const groupKey = `${secKey}::${pathKey}`;
+    setActiveSectionCode(secKey);
+    setActiveGroupKey(groupKey);
+    setExpandedSections((prev) => ({ ...prev, [secKey]: true }));
+    setExpandedGroups((prev) => ({ ...prev, [groupKey]: true }));
+    window.setTimeout(() => {
+      document
+        .getElementById(groupAnchorId(secKey, pathKey))
         ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 30);
   };
@@ -574,7 +772,8 @@ export const DocumentEditorPage: React.FC = () => {
                 ? section.fields.filter(
                     (f) =>
                       f.label.toLowerCase().includes(normalizedQuery) ||
-                      f.fieldId.toLowerCase().includes(normalizedQuery)
+                      f.fieldId.toLowerCase().includes(normalizedQuery) ||
+                      (f.group?.toLowerCase().includes(normalizedQuery) ?? false)
                   )
                 : section.fields;
 
@@ -587,7 +786,7 @@ export const DocumentEditorPage: React.FC = () => {
               }
 
               const isOpen = normalizedQuery ? true : Boolean(expandedSections[secKey]);
-              const buckets = groupSectionFields(matchingFields);
+              const tree = buildSectionGroupTree(section.code, matchingFields);
               const sectionAttachments = attachments.filter(
                 (a) => a.section.toLowerCase() === secKey
               );
@@ -662,97 +861,50 @@ export const DocumentEditorPage: React.FC = () => {
                         />
                       )}
 
-                      {buckets.map((bucket, bucketIdx) => {
-                        if (!bucket.groupName) {
-                          return (
-                            <div key={`root-${bucketIdx}`} className={styles.fieldsList}>
-                              {bucket.fields.map((field) => (
-                                <FieldRenderer
-                                  key={field.fieldId}
-                                  field={field}
-                                  schemaCode={doc?.schemaCode}
-                                  value={readFieldValue(values, section.code, field.fieldId)}
-                                  errorText={fieldErrors[`${secKey}::${field.fieldId.toLowerCase()}`]}
-                                  readOnly={readOnly}
-                                  attachments={sectionAttachments}
-                                  onChange={(next) =>
-                                    handleFieldChange(section.code, field.fieldId, next)
-                                  }
-                                  onUploadAttachment={(fId, file) =>
-                                    handleUploadAttachment(section.code, fId, file)
-                                  }
-                                  onDeleteAttachment={handleDeleteAttachment}
-                                />
-                              ))}
-                            </div>
-                          );
-                        }
-
-                        const groupKey = `${secKey}::${bucket.groupName}`;
-                        const groupHasErrors = bucket.fields.some((f) =>
-                          Boolean(fieldErrors[`${secKey}::${f.fieldId.toLowerCase()}`])
-                        );
-                        const isGroupOpen =
-                          normalizedQuery.length > 0 ||
-                          (expandedGroups[groupKey] ?? (bucketIdx === 0 || groupHasErrors));
-
-                        return (
-                          <div key={groupKey} className={styles.subCard}>
-                            <button
-                              type="button"
-                              className={styles.subCardHeader}
-                              aria-expanded={isGroupOpen}
-                              onClick={() =>
-                                setExpandedGroups((prev) => ({
-                                  ...prev,
-                                  [groupKey]: !isGroupOpen,
-                                }))
+                      {tree.rootFields.length > 0 && (
+                        <div className={styles.fieldsList}>
+                          {tree.rootFields.map((field) => (
+                            <FieldRenderer
+                              key={field.fieldId}
+                              field={field}
+                              schemaCode={doc?.schemaCode}
+                              value={readFieldValue(values, section.code, field.fieldId)}
+                              errorText={fieldErrors[`${secKey}::${field.fieldId.toLowerCase()}`]}
+                              readOnly={readOnly}
+                              attachments={sectionAttachments}
+                              onChange={(next) =>
+                                handleFieldChange(section.code, field.fieldId, next)
                               }
-                            >
-                              <span className={styles.subCardTitle}>{bucket.groupName}</span>
-                              <svg
-                                className={`${styles.chevronIcon} ${isGroupOpen ? styles.chevronOpen : ''}`}
-                                width="15"
-                                height="15"
-                                viewBox="0 0 16 16"
-                                fill="none"
-                                aria-hidden="true"
-                              >
-                                <path
-                                  d="M10 3.5L5.5 8L10 12.5"
-                                  stroke="currentColor"
-                                  strokeWidth="1.75"
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                />
-                              </svg>
-                            </button>
+                              onUploadAttachment={(fId, file) =>
+                                handleUploadAttachment(section.code, fId, file)
+                              }
+                              onDeleteAttachment={handleDeleteAttachment}
+                            />
+                          ))}
+                        </div>
+                      )}
 
-                            {isGroupOpen && (
-                              <div className={styles.subCardBody}>
-                                {bucket.fields.map((field) => (
-                                  <FieldRenderer
-                                    key={field.fieldId}
-                                    field={field}
-                                    schemaCode={doc?.schemaCode}
-                                    value={readFieldValue(values, section.code, field.fieldId)}
-                                    errorText={fieldErrors[`${secKey}::${field.fieldId.toLowerCase()}`]}
-                                    readOnly={readOnly}
-                                    attachments={sectionAttachments}
-                                    onChange={(next) =>
-                                      handleFieldChange(section.code, field.fieldId, next)
-                                    }
-                                    onUploadAttachment={(fId, file) =>
-                                      handleUploadAttachment(section.code, fId, file)
-                                    }
-                                    onDeleteAttachment={handleDeleteAttachment}
-                                  />
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
+                      {tree.groups.map((groupNode, groupIdx) => (
+                        <GroupTreeCard
+                          key={groupNode.pathKey}
+                          node={groupNode}
+                          depth={0}
+                          index={groupIdx}
+                          sectionCode={section.code}
+                          secKey={secKey}
+                          schemaCode={doc?.schemaCode}
+                          values={values}
+                          fieldErrors={fieldErrors}
+                          readOnly={readOnly}
+                          attachments={sectionAttachments}
+                          normalizedQuery={normalizedQuery}
+                          expandedGroups={expandedGroups}
+                          onToggleGroup={handleToggleGroup}
+                          onFieldChange={handleFieldChange}
+                          onUploadAttachment={handleUploadAttachment}
+                          onDeleteAttachment={handleDeleteAttachment}
+                        />
+                      ))}
 
                       {rawExtraEntries.length > 0 && (
                         <div className={styles.fieldsList}>
@@ -822,47 +974,80 @@ export const DocumentEditorPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Правая липкая колонка: нумерованный трекер разделов (Figma Page 13) */}
+          {/* Правая липкая колонка: нумерованный трекер разделов (или ветвей верхнего уровня для однораздельных XSD) */}
           <aside className={styles.stepperAside} aria-label="Навигация по разделам">
             <ol className={styles.stepperList}>
-              {sections.map((section, idx) => {
-                const secKey = section.code.toLowerCase();
-                const values = sectionData[secKey] ?? {};
-                const isObj =
-                  secKey === 'object' ||
-                  (idx === 0 && !sections.some((s) => s.code.toLowerCase() === 'object'));
-                const isPart = secKey === 'participants';
-                const completed = isObj
-                  ? Boolean(objectInfo?.objectName?.trim() && objectInfo?.addressText?.trim()) &&
-                    (section.fields.length === 0 || isSectionComplete(section, values))
-                  : isPart
-                    ? participants.length > 0 || isSectionComplete(section, values)
-                    : isSectionComplete(section, values);
-                const isActive = activeSectionCode === secKey;
+              {sections.length === 1 && singleSectionTree && singleSectionTree.groups.length > 1
+                ? singleSectionTree.groups.map((groupNode, idx) => {
+                    const onlySection = sections[0];
+                    const secKey = onlySection.code.toLowerCase();
+                    const values = sectionData[secKey] ?? {};
+                    const groupKey = `${secKey}::${groupNode.pathKey}`;
+                    const completed = isGroupNodeComplete(groupNode, onlySection.code, values);
+                    const isActive =
+                      activeGroupKey === groupKey || (!activeGroupKey && idx === 0);
 
-                return (
-                  <li key={section.code} className={styles.stepperItem}>
-                    <button
-                      type="button"
-                      className={`${styles.stepperButton} ${isActive ? styles.stepperButtonActive : ''}`}
-                      onClick={() => jumpToSection(section.code)}
-                    >
-                      <span
-                        className={`${styles.stepperBadge} ${
-                          completed
-                            ? styles.stepperBadgeDone
-                            : isActive
-                              ? styles.stepperBadgeActive
-                              : ''
-                        }`}
-                      >
-                        {completed ? '✓' : idx + 1}
-                      </span>
-                      <span className={styles.stepperLabel}>{section.title}</span>
-                    </button>
-                  </li>
-                );
-              })}
+                    return (
+                      <li key={groupNode.pathKey} className={styles.stepperItem}>
+                        <button
+                          type="button"
+                          className={`${styles.stepperButton} ${isActive ? styles.stepperButtonActive : ''}`}
+                          onClick={() => jumpToGroup(onlySection.code, groupNode.pathKey)}
+                        >
+                          <span
+                            className={`${styles.stepperBadge} ${
+                              completed
+                                ? styles.stepperBadgeDone
+                                : isActive
+                                  ? styles.stepperBadgeActive
+                                  : ''
+                            }`}
+                          >
+                            {completed ? '✓' : idx + 1}
+                          </span>
+                          <span className={styles.stepperLabel}>{groupNode.title}</span>
+                        </button>
+                      </li>
+                    );
+                  })
+                : sections.map((section, idx) => {
+                    const secKey = section.code.toLowerCase();
+                    const values = sectionData[secKey] ?? {};
+                    const isObj =
+                      secKey === 'object' ||
+                      (idx === 0 && !sections.some((s) => s.code.toLowerCase() === 'object'));
+                    const isPart = secKey === 'participants';
+                    const completed = isObj
+                      ? Boolean(objectInfo?.objectName?.trim() && objectInfo?.addressText?.trim()) &&
+                        (section.fields.length === 0 || isSectionComplete(section, values))
+                      : isPart
+                        ? participants.length > 0 || isSectionComplete(section, values)
+                        : isSectionComplete(section, values);
+                    const isActive = activeSectionCode === secKey;
+
+                    return (
+                      <li key={section.code} className={styles.stepperItem}>
+                        <button
+                          type="button"
+                          className={`${styles.stepperButton} ${isActive ? styles.stepperButtonActive : ''}`}
+                          onClick={() => jumpToSection(section.code)}
+                        >
+                          <span
+                            className={`${styles.stepperBadge} ${
+                              completed
+                                ? styles.stepperBadgeDone
+                                : isActive
+                                  ? styles.stepperBadgeActive
+                                  : ''
+                            }`}
+                          >
+                            {completed ? '✓' : idx + 1}
+                          </span>
+                          <span className={styles.stepperLabel}>{section.title}</span>
+                        </button>
+                      </li>
+                    );
+                  })}
             </ol>
           </aside>
         </div>

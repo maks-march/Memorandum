@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { FormField, FormSection } from '@/api';
 import {
+  buildSectionGroupTree,
+  countGroupNodeFilled,
+  findFieldGroupAncestorKeys,
+  groupNodeHasErrors,
   groupSectionFields,
   isAttachmentField,
+  isGroupNodeComplete,
   isSectionComplete,
   isValueFilled,
   parseSectionJson,
@@ -156,5 +161,108 @@ describe('editorData', () => {
     expect(isAttachmentField(makeField({ fieldId: 'basis.doc', format: 'file' }))).toBe(true);
     expect(isAttachmentField(makeField({ fieldId: 'basis.fileName' }))).toBe(true);
     expect(isAttachmentField(makeField({ fieldId: 'tep.area', label: 'Площадь' }))).toBe(false);
+  });
+
+  it('buildSectionGroupTree раскладывает пути XSD (как ExplanatoryNoteEstimate) в дерево блоков и подблоков', () => {
+    const fields: FormField[] = [
+      makeField({
+        fieldId: 'Construction.ExportDateTime',
+        section: 'construction',
+        group: 'Construction',
+        sortOrder: 1,
+        required: true,
+      }),
+      makeField({
+        fieldId: 'Construction.Meta.Soft.Name',
+        section: 'construction',
+        group: 'Construction.Meta.Soft',
+        sortOrder: 2,
+        required: true,
+      }),
+      makeField({
+        fieldId: 'Construction.Meta.File.Type',
+        section: 'construction',
+        group: 'Construction.Meta.File',
+        sortOrder: 3,
+      }),
+      makeField({
+        fieldId: 'Construction.ObjectDescription.NonIndustrialObject.Address.Region',
+        section: 'construction',
+        group: 'Construction.ObjectDescription.NonIndustrialObject.Address',
+        sortOrder: 4,
+        required: true,
+      }),
+      makeField({
+        fieldId: 'Construction.ObjectDescription.NonIndustrialObject.Address.Coordinates.Latitude',
+        section: 'construction',
+        group: 'Construction.ObjectDescription.NonIndustrialObject.Address.Coordinates',
+        sortOrder: 5,
+      }),
+      makeField({
+        fieldId: 'Construction.ObjectDescription.NonIndustrialObject.Address.PriceZone.SubRegionCode',
+        section: 'construction',
+        group: 'Construction.ObjectDescription.NonIndustrialObject.Address.PriceZone',
+        sortOrder: 6,
+      }),
+    ];
+
+    const tree = buildSectionGroupTree('construction', fields);
+
+    // Прямые поля корня "Construction" попадают в rootFields, а не в отдельный подблок
+    expect(tree.rootFields.map((f) => f.fieldId)).toEqual(['Construction.ExportDateTime']);
+    // На верхнем уровне только Meta и ObjectDescription (префикс Construction снят)
+    expect(tree.groups.map((g) => g.title)).toEqual(['Meta', 'ObjectDescription']);
+    expect(tree.groups[0].children.map((c) => c.title)).toEqual(['Soft', 'File']);
+    expect(tree.groups[0].totalFieldsCount).toBe(2);
+
+    const nonInd = tree.groups[1].children[0];
+    expect(nonInd.title).toBe('NonIndustrialObject');
+    const addr = nonInd.children[0];
+    expect(addr.title).toBe('Address');
+    expect(addr.fields).toHaveLength(1);
+    expect(addr.children.map((c) => c.title)).toEqual(['Coordinates', 'PriceZone']);
+    expect(addr.totalFieldsCount).toBe(3);
+
+    // Цепочка предков для авто-раскрытия при переходе к ошибке валидации
+    expect(
+      findFieldGroupAncestorKeys(
+        tree.groups,
+        'Construction.ObjectDescription.NonIndustrialObject.Address.Coordinates.Latitude'
+      )
+    ).toEqual([
+      'ObjectDescription',
+      'ObjectDescription.NonIndustrialObject',
+      'ObjectDescription.NonIndustrialObject.Address',
+      'ObjectDescription.NonIndustrialObject.Address.Coordinates',
+    ]);
+
+    // Подсчёт заполненности и ошибок по поддереву
+    const values = writeFieldValue(
+      {},
+      'construction',
+      'Construction.ObjectDescription.NonIndustrialObject.Address.Region',
+      '66'
+    );
+    expect(countGroupNodeFilled(tree.groups[1], 'construction', values)).toBe(1);
+    expect(isGroupNodeComplete(tree.groups[1], 'construction', values)).toBe(true);
+    expect(
+      groupNodeHasErrors(tree.groups[1], 'construction', {
+        'construction::construction.objectdescription.nonindustrialobject.address.coordinates.latitude':
+          'Неверное число',
+      })
+    ).toBe(true);
+  });
+
+  it('buildSectionGroupTree сохраняет обычные русские названия групп с пробелами плоскими', () => {
+    const fields: FormField[] = [
+      makeField({ fieldId: 'sec.a', section: 'sec', group: 'Общие сведения (п. 1.2)', sortOrder: 1 }),
+      makeField({ fieldId: 'sec.b', section: 'sec', group: 'Общие сведения (п. 1.2)', sortOrder: 2 }),
+    ];
+    const tree = buildSectionGroupTree('sec', fields);
+    expect(tree.rootFields).toHaveLength(0);
+    expect(tree.groups).toHaveLength(1);
+    expect(tree.groups[0].title).toBe('Общие сведения (п. 1.2)');
+    expect(tree.groups[0].children).toHaveLength(0);
+    expect(tree.groups[0].fields).toHaveLength(2);
   });
 });

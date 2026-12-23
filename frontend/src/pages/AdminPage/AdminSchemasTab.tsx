@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   compileAdminSchemaVersion,
   deleteAdminSchemaVersion,
@@ -23,11 +23,13 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
   const [editRegistryCode, setEditRegistryCode] = useState('');
   const [editEffectiveTo, setEditEffectiveTo] = useState('');
   const [dialogError, setDialogError] = useState<string | null>(null);
+  const [dialogSuccess, setDialogSuccess] = useState<string | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const editDialogRef = useRef<HTMLDialogElement | null>(null);
 
-  const loadSchemas = useCallback(async () => {
+  const loadSchemas = useCallback(async (): Promise<AdminSchemaVersionItem[]> => {
     setLoading(true);
     setError(null);
     const res = await getAdminSchemaVersions();
@@ -56,13 +58,37 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
     }
   }, [editingSchema]);
 
+  const hasMultipleKinds = useMemo(
+    () => new Set(schemas.map((s) => s.kind)).size > 1,
+    [schemas]
+  );
+
+  const syncEditingSchema = useCallback(
+    (latest: AdminSchemaVersionItem[], target: AdminSchemaVersionItem) => {
+      const updated = latest.find(
+        (item) => item.kind === target.kind && item.code === target.code
+      );
+      setEditingSchema(updated ?? null);
+    },
+    []
+  );
+
   const handleOpenEdit = (schema: AdminSchemaVersionItem) => {
     onActionError(null);
     setDialogError(null);
+    setDialogSuccess(null);
+    setConfirmingDelete(false);
     setEditingSchema(schema);
     setEditPublic(schema.isPublic);
     setEditRegistryCode(schema.registryCode ?? '');
     setEditEffectiveTo(schema.effectiveTo ? schema.effectiveTo.slice(0, 10) : '');
+  };
+
+  const handleCloseEdit = () => {
+    setEditingSchema(null);
+    setDialogError(null);
+    setDialogSuccess(null);
+    setConfirmingDelete(false);
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -70,6 +96,7 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
     if (!editingSchema) return;
     setSaving(true);
     setDialogError(null);
+    setDialogSuccess(null);
     onActionError(null);
 
     const res = await updateAdminSchemaVersion(editingSchema.code, {
@@ -85,7 +112,7 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
       return;
     }
 
-    setEditingSchema(null);
+    handleCloseEdit();
     await loadSchemas();
   };
 
@@ -93,66 +120,72 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
     if (!editingSchema) return;
     setSaving(true);
     setDialogError(null);
+    setDialogSuccess(null);
+    setConfirmingDelete(false);
     onActionError(null);
-    const res = await compileAdminSchemaVersion(editingSchema.code, editingSchema.kind);
+    const target = editingSchema;
+    const res = await compileAdminSchemaVersion(target.code, target.kind);
     setSaving(false);
     if (!res.ok) {
       setDialogError(res.error);
       return;
     }
-    setEditingSchema(null);
-    await loadSchemas();
-  };
-
-  const handleSetDefault = async (target: AdminSchemaVersionItem) => {
-    if (!target.isActive || target.isDefault) return;
-    const current = schemas.find((item) => item.kind === target.kind && item.isDefault);
-    const message = current
-      ? `Назначить «${target.code}» версией по умолчанию для вида «${target.kindTitle}» вместо «${current.code}»?`
-      : `Назначить «${target.code}» версией по умолчанию для вида «${target.kindTitle}»?`;
-    if (!window.confirm(message)) return;
-
-    setSaving(true);
-    onActionError(null);
-    const result = await setAdminSchemaVersionDefault(target.code, target.kind);
-    setSaving(false);
-    if (!result.ok) {
-      onActionError(result.status === 409 ? (result.detail || result.error) : result.error);
-      const latest = await loadSchemas();
-      setEditingSchema((currentEditing) => currentEditing
-        ? latest.find((item) => item.kind === currentEditing.kind && item.code === currentEditing.code) ?? null
-        : currentEditing);
-      return;
-    }
     const latest = await loadSchemas();
-    setEditingSchema((currentEditing) => currentEditing
-      ? latest.find((item) => item.kind === currentEditing.kind && item.code === currentEditing.code) ?? currentEditing
-      : currentEditing);
+    syncEditingSchema(latest, target);
+    setDialogSuccess('Комплект схемы успешно пересобран.');
   };
 
-  const handleDelete = async () => {
-    if (!editingSchema) return;
-    if (!window.confirm(`Удалить схему ${editingSchema.code} для вида «${editingSchema.kindTitle}»? Документы не будут затронуты.`)) return;
+  const handleSetDefault = async () => {
+    if (!editingSchema || !editingSchema.isActive || editingSchema.isDefault) return;
     setSaving(true);
     setDialogError(null);
+    setDialogSuccess(null);
+    setConfirmingDelete(false);
     onActionError(null);
-    const res = await deleteAdminSchemaVersion(editingSchema.code, editingSchema.kind);
+    const target = editingSchema;
+    const result = await setAdminSchemaVersionDefault(target.code, target.kind);
     setSaving(false);
+
+    const latest = await loadSchemas();
+    if (!result.ok) {
+      const msg = result.status === 409 ? (result.detail || result.error) : result.error;
+      setDialogError(msg);
+      onActionError(msg);
+      syncEditingSchema(latest, target);
+      return;
+    }
+    syncEditingSchema(latest, target);
+    setDialogSuccess(`Версия ${target.code} назначена по умолчанию.`);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!editingSchema) return;
+    setSaving(true);
+    setDialogError(null);
+    setDialogSuccess(null);
+    onActionError(null);
+    const target = editingSchema;
+    const res = await deleteAdminSchemaVersion(target.code, target.kind);
+    setSaving(false);
+    setConfirmingDelete(false);
+
     if (!res.ok) {
       const errMsg = res.status === 409 ? (res.detail || res.error) : res.error;
       setDialogError(errMsg);
       onActionError(errMsg);
       if (res.status === 409) {
         const latest = await loadSchemas();
-        setEditingSchema(
-          latest.find((item) => item.kind === editingSchema.kind && item.code === editingSchema.code) ?? null
-        );
+        syncEditingSchema(latest, target);
       }
       return;
     }
-    setEditingSchema(null);
+    handleCloseEdit();
     await loadSchemas();
   };
+
+  const canDeleteEditing = Boolean(
+    editingSchema && !editingSchema.isDefault && editingSchema.documentsCount === 0
+  );
 
   return (
     <section>
@@ -160,12 +193,11 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
         <table className={styles.table}>
           <thead>
             <tr className={styles.tableHeadRow}>
-              <th scope="col" className={styles.th}>Вид документа</th>
               <th scope="col" className={styles.th}>Версия</th>
-              <th scope="col" className={styles.th}>Состояние</th>
               <th scope="col" className={styles.th}>Опубликована</th>
               <th scope="col" className={styles.th}>Начало действия</th>
               <th scope="col" className={styles.th}>Доступность</th>
+              <th scope="col" className={styles.th}>Документов</th>
               <th scope="col" className={styles.th}>Загрузил</th>
               <th scope="col" className={styles.thAction} />
             </tr>
@@ -173,35 +205,45 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={8} className={styles.emptyCell}>
+                <td colSpan={7} className={styles.emptyCell}>
                   Загрузка XML-схем...
                 </td>
               </tr>
             ) : error ? (
               <tr>
-                <td colSpan={8} className={styles.emptyCell}>
+                <td colSpan={7} className={styles.emptyCell}>
                   {error}
                 </td>
               </tr>
             ) : schemas.length === 0 ? (
               <tr>
-                <td colSpan={8} className={styles.emptyCell}>
+                <td colSpan={7} className={styles.emptyCell}>
                   Загруженных XML-схем пока нет.
                 </td>
               </tr>
             ) : (
               schemas.map((schema) => (
                 <tr key={`${schema.kind}-${schema.code}`} className={styles.tableRow}>
-                  <td className={styles.td}>{schema.kindTitle} <small>({schema.kind})</small></td>
                   <td className={styles.td}>
-                    <span className={styles.boldText}>{schema.code}</span>
-                    {schema.isDefault && (
-                      <span className={styles.schemaMetaNote}> (по умолчанию)</span>
-                    )}
-                  </td>
-                  <td className={styles.td}>
-                    {schema.isDefault ? 'По умолчанию' : schema.isActive ? 'Активна' : 'Неактивна'}
-                    {!schema.isRunnable && <div role="status">Не собрана: {schema.compileMessage || 'ошибка комплекта'}</div>}
+                    <div className={styles.schemaCodeCell}>
+                      <div>
+                        <span className={styles.boldText}>{schema.code}</span>
+                        {schema.isDefault && (
+                          <span className={styles.schemaMetaNote}> (по умолчанию)</span>
+                        )}
+                        {!schema.isActive && (
+                          <span className={styles.schemaMetaNote}> (неактивна)</span>
+                        )}
+                      </div>
+                      {(hasMultipleKinds || schema.kind !== 'explanatory-note') && (
+                        <span className={styles.schemaKindCaption}>{schema.kindTitle}</span>
+                      )}
+                      {!schema.isRunnable && (
+                        <span className={styles.schemaErrorCaption} role="status">
+                          Не собрана: {schema.compileMessage || 'ошибка комплекта'}
+                        </span>
+                      )}
+                    </div>
                   </td>
                   <td className={styles.td}>
                     {formatDateRu(schema.publishedAt ?? schema.effectiveFrom)}
@@ -210,6 +252,7 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
                   <td className={styles.td}>
                     {schema.isPublic ? 'Для пользователей' : 'Приватно'}
                   </td>
+                  <td className={styles.td}>{schema.documentsCount}</td>
                   <td className={styles.td}>{schema.uploadedByName || 'Система'}</td>
                   <td className={styles.tdAction}>
                     <button
@@ -219,16 +262,6 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
                     >
                       Изменить
                     </button>
-                    {schema.isActive && !schema.isDefault && (
-                      <button
-                        type="button"
-                        className={styles.secondaryPillSmall}
-                        disabled={saving}
-                        onClick={() => void handleSetDefault(schema)}
-                      >
-                        Назначить по умолчанию
-                      </button>
-                    )}
                   </td>
                 </tr>
               ))
@@ -241,18 +274,33 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
         ref={editDialogRef}
         className={styles.editDialog}
         aria-labelledby="edit-schema-title"
-        onClose={() => {
-          setEditingSchema(null);
-          setDialogError(null);
-        }}
+        onClose={handleCloseEdit}
       >
         <h2 id="edit-schema-title" className={styles.dialogTitle}>
-          Схема {editingSchema?.kindTitle} ({editingSchema?.kind}) — {editingSchema?.code}
+          Схема {editingSchema?.code}
         </h2>
+
+        {editingSchema && (
+          <p className={styles.dialogMeta}>
+            {editingSchema.kindTitle} ·{' '}
+            {editingSchema.isDefault
+              ? 'По умолчанию'
+              : editingSchema.isActive
+                ? 'Активна'
+                : 'Неактивна'}{' '}
+            · Документов: {editingSchema.documentsCount}
+          </p>
+        )}
 
         {dialogError && (
           <div role="alert" className={styles.dialogError}>
             {dialogError}
+          </div>
+        )}
+
+        {dialogSuccess && (
+          <div role="status" className={styles.dialogSuccess}>
+            {dialogSuccess}
           </div>
         )}
 
@@ -304,6 +352,62 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
             />
           </label>
 
+          {editingSchema?.isActive && !editingSchema.isDefault && (
+            <div className={styles.dialogDefaultRow}>
+              <span className={styles.dialogHintInline}>
+                Сделать эту версию основной для новых документов этого вида
+              </span>
+              <button
+                type="button"
+                className={styles.secondaryPillSmall}
+                disabled={saving}
+                onClick={() => void handleSetDefault()}
+              >
+                Назначить по умолчанию
+              </button>
+            </div>
+          )}
+
+          {editingSchema?.isDefault && (
+            <p className={styles.dialogNote} role="note">
+              Нельзя удалить: версия выбрана по умолчанию. Сначала назначьте по умолчанию другую
+              активную версию того же вида.
+            </p>
+          )}
+
+          {(editingSchema?.documentsCount ?? 0) > 0 && (
+            <p className={styles.dialogNote} role="note">
+              Нельзя удалить: по версии создано документов ({editingSchema?.documentsCount}).
+            </p>
+          )}
+
+          {confirmingDelete && editingSchema && (
+            <div className={styles.confirmDeleteBar} role="alert">
+              <p className={styles.confirmDeleteText}>
+                Удалить схему {editingSchema.code} ({editingSchema.kindTitle})? Документы не будут
+                затронуты.
+              </p>
+              <div className={styles.confirmDeleteActions}>
+                <button
+                  type="button"
+                  className={styles.secondaryPillSmall}
+                  disabled={saving}
+                  onClick={() => setConfirmingDelete(false)}
+                >
+                  Не удалять
+                </button>
+                <button
+                  type="button"
+                  className={styles.dangerPillSmall}
+                  disabled={saving}
+                  onClick={() => void handleConfirmDelete()}
+                >
+                  {saving ? 'Удаление...' : 'Подтвердить удаление'}
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className={styles.dialogFooterSplit}>
             <div className={styles.dialogLeftBtns}>
               <button
@@ -317,36 +421,22 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
               <button
                 type="button"
                 className={styles.blockButton}
-                disabled={
-                  saving ||
-                  Boolean(editingSchema?.isDefault) ||
-                  (editingSchema?.documentsCount ?? 0) > 0
-                }
-                title={
-                  editingSchema?.isDefault
-                    ? 'Версия выбрана по умолчанию: сначала назначьте другую'
-                    : (editingSchema?.documentsCount ?? 0) > 0
-                      ? `По версии заполнено документов: ${editingSchema?.documentsCount}`
-                      : undefined
-                }
-                onClick={() => void handleDelete()}
+                disabled={saving || !canDeleteEditing}
+                onClick={() => {
+                  setDialogError(null);
+                  setDialogSuccess(null);
+                  setConfirmingDelete(true);
+                }}
               >
                 Удалить
               </button>
-              {editingSchema?.isDefault && <small role="note">Нельзя удалить: версия выбрана по умолчанию. Сначала закройте это окно и назначьте по умолчанию другую активную версию того же вида.</small>}
-              {editingSchema?.isActive && !editingSchema.isDefault && (
-                <button type="button" className={styles.secondaryPillSmall} disabled={saving} onClick={() => void handleSetDefault(editingSchema)}>
-                  Назначить эту версию по умолчанию
-                </button>
-              )}
-              {(editingSchema?.documentsCount ?? 0) > 0 && <small role="note">Нельзя удалить: по версии создано документов ({editingSchema?.documentsCount}).</small>}
             </div>
             <div className={styles.dialogRightBtns}>
               <button
                 type="button"
                 autoFocus
                 className={styles.secondaryPillSmall}
-                onClick={() => setEditingSchema(null)}
+                onClick={handleCloseEdit}
               >
                 Отмена
               </button>

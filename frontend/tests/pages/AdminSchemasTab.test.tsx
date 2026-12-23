@@ -202,14 +202,15 @@ describe('AdminSchemasTab', () => {
     expect(screen.getByText(/по версии создано документов \(2\)/i)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Отмена' }));
 
-    // Назначение по умолчанию и 409 при удалении
+    // Назначение по умолчанию и 409 при удалении (через inline-подтверждение, без window.confirm)
     await userEvent.click(screen.getAllByRole('button', { name: 'Изменить' })[2]);
-    await userEvent.click(screen.getByRole('button', { name: /по умолчанию/i }));
+    await userEvent.click(screen.getByRole('button', { name: 'Назначить по умолчанию' }));
     await waitFor(() => {
       expect(defaultRequestedUrl).toContain('/api/v1/admin/schema-versions/03/default?kind=note');
     });
 
     await userEvent.click(screen.getByRole('button', { name: 'Удалить' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Подтвердить удаление' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('По версии теперь есть документы.');
     expect(schemasLoadCount).toBeGreaterThanOrEqual(2);
   });

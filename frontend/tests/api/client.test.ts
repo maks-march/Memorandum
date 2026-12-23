@@ -123,5 +123,17 @@ describe('api/client', () => {
     if (!res.ok) {
       expect(res.error).toBe('Поле «Название раздела» не должно быть длиннее 300 символов.');
     }
+
+    const fkDbError =
+      'Microsoft.EntityFrameworkCore.DbUpdateException: An error occurred while saving the entity changes.\n ---> Npgsql.PostgresException (0x80004005): 23503: update or delete on table "schema_versions" violates foreign key constraint "fk_document_checks_schema_versions"';
+    expect(sanitizeServerError(fkDbError, 500)).toBe(
+      'Операция невозможна: на запись ссылаются связанные данные.'
+    );
+    expect(
+      sanitizeServerError(
+        'Microsoft.EntityFrameworkCore.DbUpdateException: An error occurred while saving.',
+        500
+      )
+    ).toBe('Ошибка базы данных на сервере (HTTP 500)');
   });
 });
