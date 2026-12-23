@@ -126,7 +126,34 @@ describe('editorData', () => {
     expect(grouped).toHaveLength(2);
     expect(grouped[0].fields.map((f) => f.fieldId)).toEqual(['b', 'a']);
     expect(grouped[1].groupName).toBeNull();
+  });
 
+  it('writeFieldValue перезаписывает XML-импортированное вложенное поле без отката к старому значению', () => {
+    const imported = {
+      ExplanatoryNote: {
+        ObjectInfo: {
+          ObjectName: 'Старое значение из XML',
+        },
+      },
+    };
+    expect(
+      readFieldValue(imported, 'explanatorynote', 'ExplanatoryNote.ObjectInfo.ObjectName')
+    ).toBe('Старое значение из XML');
+
+    const edited = writeFieldValue(
+      imported,
+      'explanatorynote',
+      'ExplanatoryNote.ObjectInfo.ObjectName',
+      'Новое значение'
+    );
+    expect(
+      readFieldValue(edited, 'explanatorynote', 'ExplanatoryNote.ObjectInfo.ObjectName')
+    ).toBe('Новое значение');
+    expect('ExplanatoryNote' in edited).toBe(false);
+  });
+
+  it('isAttachmentField распознаёт format="file" и файловые поля', () => {
+    expect(isAttachmentField(makeField({ fieldId: 'basis.doc', format: 'file' }))).toBe(true);
     expect(isAttachmentField(makeField({ fieldId: 'basis.fileName' }))).toBe(true);
     expect(isAttachmentField(makeField({ fieldId: 'tep.area', label: 'Площадь' }))).toBe(false);
   });

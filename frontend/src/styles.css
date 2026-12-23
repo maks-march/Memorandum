@@ -61,6 +61,10 @@ select {
   -webkit-appearance: none;
   -moz-appearance: none;
   appearance: none;
+  max-width: 100%;
+  line-height: 1.25;
+  vertical-align: middle;
+  align-content: center;
 }
 
 select::picker-icon {

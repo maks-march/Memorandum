@@ -18,6 +18,7 @@ export interface TableRowItem {
 
 interface FieldRendererProps {
   field: FormField;
+  schemaCode?: string;
   value: unknown;
   errorText?: string;
   readOnly: boolean;
@@ -55,6 +56,7 @@ function getTableColumns(field: FormField): [string, string, string] {
 
 export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
   field,
+  schemaCode,
   value,
   errorText,
   readOnly,
@@ -66,24 +68,31 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
   const inputId = useId();
   const [dictOptions, setDictOptions] = useState<DictionaryItem[]>([]);
   const [dictLoading, setDictLoading] = useState(false);
+  const [dictLoaded, setDictLoaded] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [crcMap, setCrcMap] = useState<Record<string, string>>({});
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const sigInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (field.kind !== 'Reference' || !field.dictionary) return;
+    if (field.kind !== 'Reference' || !field.dictionary) {
+      setDictOptions([]);
+      setDictLoaded(true);
+      return;
+    }
     let active = true;
     setDictLoading(true);
-    getDictionary(field.dictionary).then((res) => {
+    setDictLoaded(false);
+    getDictionary(field.dictionary, schemaCode).then((res) => {
       if (!active) return;
-      if (res.ok) setDictOptions(res.data);
+      setDictOptions(res.ok ? res.data : []);
       setDictLoading(false);
+      setDictLoaded(true);
     });
     return () => {
       active = false;
     };
-  }, [field.kind, field.dictionary]);
+  }, [field.kind, field.dictionary, schemaCode]);
 
   const fieldAttachments = attachments.filter((a) => a.fieldId === field.fieldId);
   const showAttachments = isAttachmentField(field);
@@ -297,7 +306,7 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
     <div className={styles.fieldRow} data-field-id={field.fieldId}>
       {labelEl}
       <div className={styles.fieldControlCol}>
-        {field.kind === 'Reference' ? (
+        {field.kind === 'Reference' && (dictLoading || dictOptions.length > 0) ? (
           <select
             id={inputId}
             className={`${styles.selectInput} ${errorText ? styles.inputError : ''}`}
@@ -309,18 +318,35 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
             <option value="">
               {dictLoading ? 'Загрузка справочника...' : 'Ничего не выбрано'}
             </option>
+            {stringValue &&
+              !dictLoading &&
+              !dictOptions.some((opt) => opt.code === stringValue) && (
+                <option value={stringValue}>{stringValue}</option>
+              )}
             {dictOptions.map((opt) => (
               <option key={opt.code} value={opt.code}>
                 {opt.name}
               </option>
             ))}
           </select>
+        ) : field.kind === 'Reference' && dictLoaded ? (
+          <input
+            id={inputId}
+            type="text"
+            className={`${styles.textInput} ${errorText ? styles.inputError : ''}`}
+            placeholder="Введите код значения"
+            value={stringValue}
+            disabled={readOnly}
+            aria-invalid={Boolean(errorText)}
+            onChange={(e) => onChange(e.target.value)}
+          />
         ) : field.kind === 'Text' ? (
           <textarea
             id={inputId}
             className={`${styles.textareaInput} ${errorText ? styles.inputError : ''}`}
             rows={3}
             placeholder="Введите текст"
+            maxLength={field.maxLength ?? undefined}
             value={stringValue}
             disabled={readOnly}
             aria-invalid={Boolean(errorText)}
@@ -337,18 +363,35 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
                   : 'text'
             }
             step={field.kind === 'Number' ? 'any' : undefined}
+            min={field.kind === 'Number' && field.min != null ? field.min : undefined}
+            max={field.kind === 'Number' && field.max != null ? field.max : undefined}
+            maxLength={field.kind === 'String' && field.maxLength != null ? field.maxLength : undefined}
             className={`${styles.textInput} ${errorText ? styles.inputError : ''}`}
             placeholder={
               field.format === 'inn'
                 ? 'ИНН (10 или 12 цифр)'
                 : field.format === 'snils'
                   ? '000-000-000 00'
-                  : 'Введите текст'
+                  : field.kind === 'Number'
+                    ? 'Введите число'
+                    : 'Введите текст'
             }
             value={stringValue}
             disabled={readOnly}
             aria-invalid={Boolean(errorText)}
-            onChange={(e) => onChange(e.target.value)}
+            onChange={(e) => {
+              const raw = e.target.value;
+              if (field.kind === 'Number') {
+                if (raw === '') {
+                  onChange('');
+                  return;
+                }
+                const parsed = Number(raw);
+                onChange(Number.isFinite(parsed) ? parsed : raw);
+                return;
+              }
+              onChange(raw);
+            }}
           />
         )}
 

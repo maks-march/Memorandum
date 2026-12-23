@@ -1,5 +1,5 @@
 // frontend/src/pages/DocumentsPage/DocumentsPage.tsx
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   archiveDocument,
@@ -74,6 +74,7 @@ export const DocumentsPage: React.FC = () => {
   // Открытое контекстное меню строки (`...`)
   const [openMenuDocId, setOpenMenuDocId] = useState<number | null>(null);
   const menuAnchorRef = useRef<HTMLTableCellElement | null>(null);
+  const menuPopupRef = useRef<HTMLDivElement | null>(null);
 
   const searchInputId = useId();
   const sortSelectId = useId();
@@ -109,7 +110,7 @@ export const DocumentsPage: React.FC = () => {
         q: searchQuery,
         status: statusFilter,
         schemaCode: schemaFilter,
-        sort: sortBy,
+        sort: sortBy === 'status' ? '-updatedAt' : sortBy,
       }).then(({ items, error }) => {
         if (isMounted) {
           setDocuments(items);
@@ -125,7 +126,7 @@ export const DocumentsPage: React.FC = () => {
     };
   }, [isProjectView, numericProjectId, searchQuery, statusFilter, schemaFilter, sortBy]);
 
-  // Закрытие меню строки по клику вне меню и по клавише Escape
+  // Закрытие меню строки по клику вне меню, скроллу, ресайзу и клавише Escape
   useEffect(() => {
     if (openMenuDocId === null) return;
 
@@ -144,12 +145,41 @@ export const DocumentsPage: React.FC = () => {
       }
     };
 
+    const handleViewportChange = () => {
+      setOpenMenuDocId(null);
+    };
+
     document.addEventListener('mousedown', handleOutsideClick);
     document.addEventListener('keydown', handleEscape);
+    window.addEventListener('scroll', handleViewportChange, true);
+    window.addEventListener('resize', handleViewportChange);
     return () => {
       document.removeEventListener('mousedown', handleOutsideClick);
       document.removeEventListener('keydown', handleEscape);
+      window.removeEventListener('scroll', handleViewportChange, true);
+      window.removeEventListener('resize', handleViewportChange);
     };
+  }, [openMenuDocId]);
+
+  // Позиционирование меню поверх таблицы без появления полосы прокрутки
+  useLayoutEffect(() => {
+    if (openMenuDocId === null) return;
+    const anchor = menuAnchorRef.current?.querySelector('button');
+    const menu = menuPopupRef.current;
+    if (!anchor || !menu) return;
+
+    const btnRect = anchor.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    const margin = 8;
+    const spaceBelow = window.innerHeight - btnRect.bottom - margin;
+    const top =
+      spaceBelow < menuRect.height && btnRect.top > menuRect.height + margin
+        ? btnRect.top - menuRect.height - 4
+        : btnRect.bottom + 4;
+    const right = Math.max(margin, window.innerWidth - btnRect.right);
+
+    menu.style.top = `${Math.max(margin, top)}px`;
+    menu.style.right = `${right}px`;
   }, [openMenuDocId]);
 
   // Динамические опции для селектов из реально полученных документов
@@ -557,7 +587,7 @@ export const DocumentsPage: React.FC = () => {
                       </button>
 
                       {isMenuOpen && (
-                        <div className={styles.rowMenu} role="menu">
+                        <div ref={menuPopupRef} className={styles.rowMenu} role="menu">
                           <button
                             type="button"
                             role="menuitem"
@@ -583,7 +613,7 @@ export const DocumentsPage: React.FC = () => {
                               });
                             }}
                           >
-                            В редактор
+                            {doc.status === 'archived' ? 'Просмотр (архив)' : 'В редактор'}
                           </button>
 
                           <button

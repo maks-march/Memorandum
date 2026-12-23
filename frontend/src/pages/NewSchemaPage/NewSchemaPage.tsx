@@ -10,7 +10,7 @@ export const NewSchemaPage: React.FC = () => {
   const [code, setCode] = useState('');
   const [publishedAt, setPublishedAt] = useState(todayIso);
   const [effectiveFrom, setEffectiveFrom] = useState(todayIso);
-  const [isPublic, setIsPublic] = useState(false);
+  const [isPublic, setIsPublic] = useState(true);
   const [rootSection, setRootSection] = useState('');
   const [showRootInput, setShowRootInput] = useState(false);
 

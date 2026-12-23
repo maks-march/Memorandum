@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { apiGet, apiMutate, clearCachedCsrfToken, setCachedCsrfToken } from '@/api/client';
+import {
+  apiGet,
+  apiMutate,
+  clearCachedCsrfToken,
+  sanitizeServerError,
+  setCachedCsrfToken,
+} from '@/api/client';
 
 function jsonResponse(body: unknown, status = 200, contentType = 'application/json'): Response {
   return new Response(JSON.stringify(body), {
@@ -97,5 +103,25 @@ describe('api/client', () => {
 
     const res = await apiMutate<void>('/api/v1/documents/1/archive', { method: 'POST' });
     expect(res).toEqual({ ok: true, data: undefined });
+  });
+
+  it('очищает сырой стектрейс C# и HTML-страницы ошибок', async () => {
+    const rawStack =
+      'Memorandum.Domain.Common.ValidationException: Поле «Название раздела» не должно быть длиннее 300 символов. at Memorandum.Domain.Common.Guard.Required(String value, String fieldName) in /src/Guard.cs:line 16';
+    expect(sanitizeServerError(rawStack, 500)).toBe(
+      'Поле «Название раздела» не должно быть длиннее 300 символов.'
+    );
+    expect(sanitizeServerError('<!DOCTYPE html><html><body>502</body></html>', 502)).toBe(
+      'Ошибка сервера (HTTP 502)'
+    );
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(rawStack, { status: 500, headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
+    );
+    const res = await apiGet('/api/v1/admin/schema-versions');
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).toBe('Поле «Название раздела» не должно быть длиннее 300 символов.');
+    }
   });
 });

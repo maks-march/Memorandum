@@ -50,7 +50,11 @@ export const DocumentEditorPage: React.FC = () => {
   const [details, setDetails] = useState<DocumentDetails | null>(null);
   const [manifest, setManifest] = useState<FormManifest | null>(null);
   const [attachments, setAttachments] = useState<DocumentAttachmentItem[]>([]);
-  const [readOnly, setReadOnly] = useState(false);
+
+  const isViewer = Boolean(
+    currentUser && currentUser.role === 'Viewer' && !currentUser.isServiceAdmin
+  );
+  const readOnly = isViewer || details?.document.status === 'archived';
 
   const [sectionData, setSectionData] = useState<Record<string, SectionValues>>({});
   const [objectInfo, setObjectInfo] = useState<DocumentObjectInfo | null>(null);
@@ -110,10 +114,6 @@ export const DocumentEditorPage: React.FC = () => {
       setObjectInfo(docDetails.object);
       setParticipants(docDetails.participants ?? []);
 
-      const isArchived = docDetails.document.status === 'archived';
-      const isViewer = Boolean(currentUser && currentUser.role === 'Viewer' && !currentUser.isServiceAdmin);
-      setReadOnly(isArchived || isViewer);
-
       const [manifestRes, attachmentsRes, checksRes] = await Promise.all([
         getFormManifest(docDetails.document.schemaCode, docDetails.document.kind),
         getDocumentAttachments(documentId),
@@ -137,7 +137,7 @@ export const DocumentEditorPage: React.FC = () => {
         const nextErrors: Record<string, string> = {};
         for (const err of latest.errors) {
           if (err.fieldId) {
-            nextErrors[`${err.section.toLowerCase()}::${err.fieldId}`] = err.message;
+            nextErrors[`${err.section.toLowerCase()}::${err.fieldId.toLowerCase()}`] = err.message;
           }
         }
         setFieldErrors(nextErrors);
@@ -331,7 +331,7 @@ export const DocumentEditorPage: React.FC = () => {
           }
           for (const err of checkRes.data.errors) {
             if (err.fieldId) {
-              next[`${code}::${err.fieldId}`] = err.message;
+              next[`${code}::${err.fieldId.toLowerCase()}`] = err.message;
             }
           }
           return next;
@@ -528,7 +528,9 @@ export const DocumentEditorPage: React.FC = () => {
 
       {readOnly && (
         <div className={styles.readOnlyBanner} role="status">
-          Документ открыт только для чтения.
+          {details?.document.status === 'archived'
+            ? 'Документ находится в архиве и открыт только для чтения. Чтобы вносить изменения, восстановите его в списке документов.'
+            : 'У вашей роли «Наблюдатель» доступ только для чтения.'}
         </div>
       )}
 
@@ -676,8 +678,9 @@ export const DocumentEditorPage: React.FC = () => {
                                 <FieldRenderer
                                   key={field.fieldId}
                                   field={field}
+                                  schemaCode={doc?.schemaCode}
                                   value={readFieldValue(values, section.code, field.fieldId)}
-                                  errorText={fieldErrors[`${secKey}::${field.fieldId}`]}
+                                  errorText={fieldErrors[`${secKey}::${field.fieldId.toLowerCase()}`]}
                                   readOnly={readOnly}
                                   attachments={sectionAttachments}
                                   onChange={(next) =>
@@ -694,9 +697,12 @@ export const DocumentEditorPage: React.FC = () => {
                         }
 
                         const groupKey = `${secKey}::${bucket.groupName}`;
+                        const groupHasErrors = bucket.fields.some((f) =>
+                          Boolean(fieldErrors[`${secKey}::${f.fieldId.toLowerCase()}`])
+                        );
                         const isGroupOpen =
                           normalizedQuery.length > 0 ||
-                          (expandedGroups[groupKey] ?? bucketIdx === 0);
+                          (expandedGroups[groupKey] ?? (bucketIdx === 0 || groupHasErrors));
 
                         return (
                           <div key={groupKey} className={styles.subCard}>
@@ -736,8 +742,9 @@ export const DocumentEditorPage: React.FC = () => {
                                   <FieldRenderer
                                     key={field.fieldId}
                                     field={field}
+                                    schemaCode={doc?.schemaCode}
                                     value={readFieldValue(values, section.code, field.fieldId)}
-                                    errorText={fieldErrors[`${secKey}::${field.fieldId}`]}
+                                    errorText={fieldErrors[`${secKey}::${field.fieldId.toLowerCase()}`]}
                                     readOnly={readOnly}
                                     attachments={sectionAttachments}
                                     onChange={(next) =>

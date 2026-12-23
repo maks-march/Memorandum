@@ -1,0 +1,116 @@
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setCachedCsrfToken } from '@/api/client';
+import { AdminSchemasTab } from '@/pages/AdminPage/AdminSchemasTab';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('AdminSchemasTab', () => {
+  const fetchMock = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    setCachedCsrfToken('csrf-schemas');
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockReset();
+
+    HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+      this.setAttribute('open', '');
+    });
+    HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+      this.removeAttribute('open');
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('не отправляет пустой effectiveTo при сохранении и показывает ошибку прямо внутри диалога', async () => {
+    let patchBody: FormData | null = null;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/v1/admin/schema-versions/01.08/compile')) {
+        return jsonResponse(
+          { title: 'Ошибка компиляции', detail: 'Схема не скомпилировалась', status: 422 },
+          422
+        );
+      }
+      if (url.includes('/api/v1/admin/schema-versions/01.08') && init?.method === 'PATCH') {
+        patchBody = init.body as FormData;
+        return jsonResponse({ code: '01.08', isPublic: true });
+      }
+      if (url.includes('/api/v1/admin/schema-versions')) {
+        return jsonResponse([
+          {
+            code: '01.08',
+            title: 'Редакция 01.08',
+            kind: 'explanatory-note',
+            kindTitle: 'Пояснительная записка',
+            effectiveFrom: '2026-12-20T00:00:00Z',
+            effectiveTo: null,
+            publishedAt: '2026-12-20T00:00:00Z',
+            uploadedByName: 'Админ',
+            isActive: true,
+            isDefault: false,
+            isPublic: false,
+            registryCode: null,
+            isRunnable: true,
+            compileMessage: null,
+            documentsCount: 0,
+          },
+          {
+            code: '01.07',
+            title: 'Редакция 01.07',
+            kind: 'explanatory-note',
+            kindTitle: 'Пояснительная записка',
+            effectiveFrom: '2026-01-01T00:00:00Z',
+            effectiveTo: null,
+            publishedAt: '2026-01-01T00:00:00Z',
+            uploadedByName: 'Система',
+            isActive: true,
+            isDefault: true,
+            isPublic: true,
+            registryCode: 'П9.5',
+            isRunnable: true,
+            compileMessage: null,
+            documentsCount: 0,
+          },
+        ]);
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const onActionError = vi.fn();
+    render(<AdminSchemasTab onActionError={onActionError} />);
+
+    expect(await screen.findByText('01.08')).toBeInTheDocument();
+    expect(screen.getByText('(по умолчанию)')).toBeInTheDocument();
+
+    const editButtons = screen.getAllByRole('button', { name: 'Изменить' });
+    await userEvent.click(editButtons[0]);
+
+    // Пересборка с ошибкой 422 должна показать алерт внутри диалога, а не под ним
+    await userEvent.click(screen.getByRole('button', { name: 'Пересобрать' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Схема не скомпилировалась');
+
+    // Сохранение с пустым effectiveTo не должно добавлять пустой ключ effectiveTo в FormData
+    await userEvent.click(screen.getByRole('button', { name: 'Для всех пользователей' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+
+    await waitFor(() => {
+      expect(patchBody).not.toBeNull();
+    });
+    expect(patchBody!.has('effectiveTo')).toBe(false);
+    expect(patchBody!.get('isPublic')).toBe('true');
+
+    // Для схемы по умолчанию кнопка «Удалить» заблокирована
+    await userEvent.click(screen.getAllByRole('button', { name: 'Изменить' })[1]);
+    expect(screen.getByRole('button', { name: 'Удалить' })).toBeDisabled();
+  });
+});

@@ -94,15 +94,17 @@
 
 .select {
   height: 40px;
-  line-height: 38px;
-  padding: 0 34px 0 14px;
+  max-width: 100%;
+  padding: 8px 34px 8px 14px;
   background-color: #FFFFFF;
   border: 1px solid #D2D2D7;
   border-radius: 8px;
   font-size: 14px;
+  line-height: 22px;
   color: var(--color-text-primary);
   outline: none;
   cursor: pointer;
+  white-space: nowrap;
   -webkit-appearance: none !important;
   -moz-appearance: none !important;
   appearance: none !important;

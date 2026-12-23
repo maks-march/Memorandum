@@ -21,6 +21,7 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
   const [editPublic, setEditPublic] = useState(true);
   const [editRegistryCode, setEditRegistryCode] = useState('');
   const [editEffectiveTo, setEditEffectiveTo] = useState('');
+  const [dialogError, setDialogError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const editDialogRef = useRef<HTMLDialogElement | null>(null);
@@ -54,6 +55,7 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
 
   const handleOpenEdit = (schema: AdminSchemaVersionItem) => {
     onActionError(null);
+    setDialogError(null);
     setEditingSchema(schema);
     setEditPublic(schema.isPublic);
     setEditRegistryCode(schema.registryCode ?? '');
@@ -64,18 +66,19 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
     e.preventDefault();
     if (!editingSchema) return;
     setSaving(true);
+    setDialogError(null);
     onActionError(null);
 
     const res = await updateAdminSchemaVersion(editingSchema.code, {
       kind: editingSchema.kind,
       isPublic: editPublic,
       registryCode: editRegistryCode.trim() || null,
-      effectiveTo: editEffectiveTo || null,
+      effectiveTo: editEffectiveTo.trim() || undefined,
     });
     setSaving(false);
 
     if (!res.ok) {
-      onActionError(res.error);
+      setDialogError(res.error);
       return;
     }
 
@@ -86,11 +89,12 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
   const handleRecompile = async () => {
     if (!editingSchema) return;
     setSaving(true);
+    setDialogError(null);
     onActionError(null);
     const res = await compileAdminSchemaVersion(editingSchema.code, editingSchema.kind);
     setSaving(false);
     if (!res.ok) {
-      onActionError(res.error);
+      setDialogError(res.error);
       return;
     }
     setEditingSchema(null);
@@ -100,11 +104,12 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
   const handleDelete = async () => {
     if (!editingSchema) return;
     setSaving(true);
+    setDialogError(null);
     onActionError(null);
     const res = await deleteAdminSchemaVersion(editingSchema.code, editingSchema.kind);
     setSaving(false);
     if (!res.ok) {
-      onActionError(res.error);
+      setDialogError(res.error);
       return;
     }
     setEditingSchema(null);
@@ -149,6 +154,9 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
                 <tr key={`${schema.kind}-${schema.code}`} className={styles.tableRow}>
                   <td className={styles.td}>
                     <span className={styles.boldText}>{schema.code}</span>
+                    {schema.isDefault && (
+                      <span className={styles.schemaMetaNote}> (по умолчанию)</span>
+                    )}
                   </td>
                   <td className={styles.td}>
                     {formatDateRu(schema.publishedAt ?? schema.effectiveFrom)}
@@ -178,11 +186,26 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
         ref={editDialogRef}
         className={styles.editDialog}
         aria-labelledby="edit-schema-title"
-        onClose={() => setEditingSchema(null)}
+        onClose={() => {
+          setEditingSchema(null);
+          setDialogError(null);
+        }}
       >
         <h2 id="edit-schema-title" className={styles.dialogTitle}>
           Схема {editingSchema?.code}
         </h2>
+
+        {dialogError && (
+          <div role="alert" className={styles.dialogError}>
+            {dialogError}
+          </div>
+        )}
+
+        {editingSchema?.compileMessage && (
+          <p className={styles.dialogHint}>
+            Статус компиляции: {editingSchema.compileMessage}
+          </p>
+        )}
 
         <form onSubmit={handleSave} className={styles.dialogForm}>
           <div className={styles.dialogField}>
@@ -239,7 +262,18 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
               <button
                 type="button"
                 className={styles.blockButton}
-                disabled={saving || (editingSchema?.documentsCount ?? 0) > 0}
+                disabled={
+                  saving ||
+                  (editingSchema?.documentsCount ?? 0) > 0 ||
+                  Boolean(editingSchema?.isDefault)
+                }
+                title={
+                  editingSchema?.isDefault
+                    ? 'Версия выбрана по умолчанию: сначала назначьте другую'
+                    : (editingSchema?.documentsCount ?? 0) > 0
+                      ? `По версии заполнено документов: ${editingSchema?.documentsCount}`
+                      : undefined
+                }
                 onClick={() => void handleDelete()}
               >
                 Удалить

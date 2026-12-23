@@ -88,8 +88,12 @@ describe('api/auth', () => {
     expect(u1?.role).toBe('OrgAdmin');
     expect(u2?.isServiceAdmin).toBe(true);
 
+    sessionStorage.setItem('memorandum_org_invite_code', '{"code":"TEST1234"}');
+    sessionStorage.setItem('memorandum_draft_backup_1', '{"object":{"name":"draft"}}');
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
     await logoutUser();
+    expect(sessionStorage.getItem('memorandum_org_invite_code')).toBeNull();
+    expect(sessionStorage.getItem('memorandum_draft_backup_1')).toBeNull();
 
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
     const afterLogout = await getCurrentUser();

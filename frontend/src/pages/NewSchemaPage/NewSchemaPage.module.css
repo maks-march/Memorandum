@@ -83,6 +83,8 @@
   border-radius: 10px;
   background-color: var(--color-bg-secondary);
   gap: 2px;
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .segButton {
@@ -128,6 +130,7 @@
   font-size: 16px;
   font-weight: 600;
   color: var(--color-text-primary);
+  overflow-wrap: anywhere;
 }
 
 .hiddenInput {

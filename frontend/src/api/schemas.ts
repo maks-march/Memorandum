@@ -36,6 +36,10 @@ export interface FormField {
   group: string | null;
   xmlPath: string;
   sortOrder: number;
+  rules?: string | null;
+  min?: number | null;
+  max?: number | null;
+  maxLength?: number | null;
 }
 
 export interface FormSection {
@@ -62,6 +66,11 @@ export interface DictionaryItem {
 
 const manifestCache = new Map<string, FormManifest>();
 const dictionaryCache = new Map<string, DictionaryItem[]>();
+
+export function clearSchemaCaches(): void {
+  manifestCache.clear();
+  dictionaryCache.clear();
+}
 
 export async function getSchemaVersions(
   kind?: string
@@ -101,16 +110,22 @@ export async function getFormManifest(
   return result;
 }
 
-export async function getDictionary(code: string): Promise<ApiResult<DictionaryItem[]>> {
-  const cached = dictionaryCache.get(code);
+export async function getDictionary(
+  code: string,
+  schemaCode?: string
+): Promise<ApiResult<DictionaryItem[]>> {
+  const normalizedSchema = schemaCode?.trim() || '';
+  const cacheKey = `${normalizedSchema}::${code}`;
+  const cached = dictionaryCache.get(cacheKey);
   if (cached) return { ok: true, data: cached };
 
+  const qs = normalizedSchema ? `?schemaCode=${encodeURIComponent(normalizedSchema)}` : '';
   const result = await apiGet<DictionaryItem[] | PagedResponse<DictionaryItem>>(
-    `/api/v1/dictionaries/${encodeURIComponent(code)}`
+    `/api/v1/dictionaries/${encodeURIComponent(code)}${qs}`
   );
   if (!result.ok) return result;
 
   const items = unwrapPaged(result.data).items;
-  dictionaryCache.set(code, items);
+  dictionaryCache.set(cacheKey, items);
   return { ok: true, data: items };
 }

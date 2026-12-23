@@ -157,6 +157,7 @@
   flex-direction: column;
   gap: 16px;
   min-width: 0;
+  container-type: inline-size;
 }
 
 .searchBar {
@@ -221,12 +222,14 @@
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 
 .sectionTitle {
   font-size: 15px;
   font-weight: 600;
   color: var(--color-text-primary);
+  overflow-wrap: anywhere;
 }
 
 .checkIcon {
@@ -289,6 +292,8 @@
   font-size: 14px;
   font-weight: 600;
   color: var(--color-text-primary);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .subCardBody {
@@ -309,7 +314,7 @@
 /* Строка поля: подпись слева, контрол справа (как в Figma Page 13) */
 .fieldRow {
   display: grid;
-  grid-template-columns: minmax(180px, 260px) minmax(0, 1fr);
+  grid-template-columns: minmax(170px, 230px) minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
@@ -320,6 +325,8 @@
   font-weight: 500;
   line-height: 1.35;
   color: var(--color-text-primary);
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 
 .requiredMark {
@@ -348,8 +355,12 @@
 }
 
 .selectInput {
-  line-height: 36px;
+  appearance: none;
+  padding-top: 7px;
+  padding-bottom: 7px;
   padding-right: 34px;
+  line-height: 22px;
+  white-space: nowrap;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.5 4.25L6 7.75L9.5 4.25' stroke='%236E6E73' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 12px center;
@@ -416,6 +427,9 @@
   font-size: 14px;
   color: var(--color-text-primary);
   cursor: pointer;
+  min-width: 0;
+  overflow-wrap: break-word;
+  box-sizing: border-box;
 }
 
 .radioCardActive {
@@ -714,7 +728,29 @@
 }
 
 /* Адаптивность */
-@media (max-width: 1024px) {
+@container (max-width: 560px) {
+  .fieldRow {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .fieldLabel {
+    padding-top: 0;
+  }
+
+  .inlineTableHead {
+    display: none;
+  }
+
+  .inlineTableRow {
+    grid-template-columns: 1fr;
+    padding: 10px;
+    border: 1px solid var(--color-border-row);
+    border-radius: 8px;
+  }
+}
+
+@media (max-width: 1200px) {
   .editorGrid {
     grid-template-columns: 1fr;
   }

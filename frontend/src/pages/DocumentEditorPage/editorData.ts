@@ -63,8 +63,8 @@ export function readFieldValue(
   fieldId: string
 ): unknown {
   const candidates = new Set<string>([
-    fieldId,
     storageFieldKey(sectionCode, fieldId),
+    fieldId,
   ]);
 
   const dotIdx = fieldId.lastIndexOf('.');
@@ -123,9 +123,15 @@ export function writeFieldValue(
   const key = storageFieldKey(sectionCode, fieldId);
   let next: SectionValues = { ...values };
 
-  // Удаляем устаревшие плоские дубликаты, чтобы не засорять JSON
-  if (fieldId !== key && fieldId in next) {
-    delete next[fieldId];
+  // Удаляем устаревшие плоские и вложенные дубликаты (в т.ч. после XML-импорта),
+  // чтобы отредактированное значение не перекрывалось старым ключом.
+  if (fieldId !== key) {
+    if (fieldId in next) {
+      delete next[fieldId];
+    }
+    if (fieldId.includes('.')) {
+      next = setNestedValue(next, fieldId.split('.'), undefined);
+    }
   }
   if (key.includes('.') && key in next) {
     delete next[key];
@@ -192,6 +198,7 @@ export function groupSectionFields(fields: FormField[]): FieldGroupBucket[] {
 }
 
 export function isAttachmentField(field: FormField): boolean {
+  if (field.format?.toLowerCase() === 'file') return true;
   const haystack = `${field.fieldId} ${field.xmlPath} ${field.label}`.toLowerCase();
   return (
     haystack.includes('filename') ||
