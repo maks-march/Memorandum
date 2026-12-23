@@ -705,9 +705,12 @@ public sealed class DocumentsController(
     {
         var result = await previewService.GetHtmlAsync(id, cancellationToken);
 
-        return result.IsSuccess
-            ? Content(result.Value, "text/html; charset=utf-8")
-            : result.Error.ToProblem(this);
+        if (result.IsFailure)
+            return result.Error.ToProblem(this);
+
+        Response.Headers["Content-Security-Policy"] =
+            "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:";
+        return Content(result.Value, "text/html; charset=utf-8");
     }
 
     /// <summary>История XML-импортов документа.</summary>

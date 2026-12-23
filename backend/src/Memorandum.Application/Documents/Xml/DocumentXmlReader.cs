@@ -155,10 +155,15 @@ public static class DocumentXmlReader
             if (sameNamespace.Length > 0) byRoot = sameNamespace;
         }
 
-        // 2) Empty targetNamespace is a real namespace choice, not a missing match.
-        var byNamespace = candidates.Where(schema => string.Equals(
-            schema.TargetNamespace ?? string.Empty, root.Name.NamespaceName, StringComparison.Ordinal)).ToArray();
-        if (byNamespace.Length > 0) return byNamespace;
+        // 2) A non-empty targetNamespace is a useful discriminator. An empty
+        // namespace is not evidence of a version: many legacy XSDs omit it, so
+        // matching it blindly makes an unsupported XML look ambiguous.
+        if (!string.IsNullOrEmpty(root.Name.NamespaceName))
+        {
+            var byNamespace = candidates.Where(schema => string.Equals(
+                schema.TargetNamespace, root.Name.NamespaceName, StringComparison.Ordinal)).ToArray();
+            if (byNamespace.Length > 0) return byNamespace;
+        }
 
         // 3) Fallback for renamed roots: require at least half the catalog paths.
         var paths = ElementPaths(root).ToHashSet(StringComparer.OrdinalIgnoreCase);

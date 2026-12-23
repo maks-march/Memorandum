@@ -37,7 +37,7 @@ public sealed class DictionaryCatalogApiTests : IClassFixture<ApiFixture>
     [Fact]
     public async Task Catalog_lists_service_domain_and_schema_dictionaries()
     {
-        await SeedReferencesAsync();
+        await CreateTestReferencesAsync();
 
         var session = await Session.StartAsync(Client);
         await RegisterAndLoginAsync(session);
@@ -63,7 +63,7 @@ public sealed class DictionaryCatalogApiTests : IClassFixture<ApiFixture>
     [Fact]
     public async Task Schema_dictionary_values_come_with_etag()
     {
-        await SeedReferencesAsync();
+        await CreateTestReferencesAsync();
 
         var session = await Session.StartAsync(Client);
         await RegisterAndLoginAsync(session);
@@ -178,7 +178,7 @@ public sealed class DictionaryCatalogApiTests : IClassFixture<ApiFixture>
     /// Значения справочника схемы: в рабочем сервисе их пишет компиляция комплекта,
     /// тест заводит их напрямую — проверяется контракт выдачи, а не разбор XSD.
     /// </summary>
-    private async Task SeedReferencesAsync()
+    private async Task CreateTestReferencesAsync()
     {
         await using var context = _fixture.NewContext();
 

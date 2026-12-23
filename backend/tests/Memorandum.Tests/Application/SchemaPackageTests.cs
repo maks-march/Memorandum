@@ -265,6 +265,9 @@ public sealed class SchemaPackageTests
         Assert.False(archive.IsValid);
         Assert.Equal(Memorandum.Domain.Common.ErrorCodes.SchemaCompileFailed, archive.ErrorCode);
         Assert.False(string.IsNullOrWhiteSpace(archive.CompileError));
+        Assert.Contains("Некорректная XML-схема", archive.CompileError);
+        Assert.DoesNotContain("not declared", archive.CompileError, StringComparison.OrdinalIgnoreCase);
+        Assert.False(string.IsNullOrWhiteSpace(archive.CompileDiagnostic));
     }
 
     [Fact]

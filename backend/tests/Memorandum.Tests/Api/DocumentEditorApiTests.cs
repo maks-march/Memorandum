@@ -841,6 +841,8 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("text/html", response.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+            response.Headers.GetValues("Content-Security-Policy"));
 
         var html = await response.Content.ReadAsStringAsync();
 

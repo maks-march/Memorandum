@@ -20,7 +20,6 @@ using StackExchange.Redis;
 using Memorandum.Infrastructure.Persistence.DataProtection;
 using Memorandum.Infrastructure.Persistence.Repositories;
 using Memorandum.Infrastructure.Security;
-using Memorandum.Infrastructure.Seeding;
 
 namespace Memorandum.Infrastructure;
 
@@ -68,29 +67,10 @@ public static class DependencyInjection
         services.AddScoped<ICurrentUser, HttpContextCurrentUser>();
 
         services.AddPasswordReset(configuration);
-        services.AddSeeding(configuration, environment);
         services.AddInvitations(configuration);
         services.AddEmail(configuration, environment);
 
         return services;
-    }
-
-    /// <summary>Регистрирует валидатор и сервис ручной загрузки сидов.</summary>
-    private static void AddSeeding(
-        this IServiceCollection services,
-        IConfiguration configuration,
-        IHostEnvironment environment)
-    {
-        var section = configuration.GetSection(SeedOptions.SectionName);
-        services.Configure<SeedOptions>(section);
-
-        var options = section.Get<SeedOptions>() ?? new SeedOptions();
-
-        if (!options.IsEnabled(environment.EnvironmentName))
-            return;
-
-        services.AddScoped<ISeedValidator, SeedValidator>();
-        services.AddScoped<ISeedService, SeedService>();
     }
 
     /// <summary>

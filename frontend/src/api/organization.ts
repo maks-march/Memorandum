@@ -27,6 +27,12 @@ export async function getCurrentOrganization(): Promise<ApiResult<OrganizationIn
   return apiGet<OrganizationInfo>('/api/v1/organizations/current');
 }
 
+export async function updateCurrentOrganization(patch: Partial<Pick<OrganizationInfo, 'name' | 'inn' | 'kpp' | 'ogrn' | 'address' | 'isForeign' | 'nrsNopriz' | 'selfRegulatoryOrganization'>>): Promise<ApiResult<OrganizationInfo>> {
+  return apiMutate<OrganizationInfo>('/api/v1/organizations/current', {
+    method: 'PATCH', jsonBody: patch,
+  });
+}
+
 export async function getOrganizationMembers(): Promise<ApiResult<OrganizationMember[]>> {
   const res = await apiGet<OrganizationMember[]>('/api/v1/organizations/current/members');
   if (!res.ok) return res;

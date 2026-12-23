@@ -1,4 +1,5 @@
 using FluentValidation;
+using Microsoft.Extensions.Logging;
 using Memorandum.Application.Abstractions;
 using Memorandum.Application.Common;
 using Memorandum.Application.Schemas.Validators;
@@ -27,7 +28,8 @@ public sealed class SchemaPackageService(
     ICurrentUser currentUser,
     TimeProvider timeProvider,
     Dictionaries.IDictionaryCatalogService dictionaries,
-    IValidator<UploadSchemaVersionRequest> validator) : ISchemaPackageService
+    IValidator<UploadSchemaVersionRequest> validator,
+    ILogger<SchemaPackageService> logger) : ISchemaPackageService
 {
     public async Task<Result<SchemaPackageDto>> UploadAsync(
         UploadSchemaVersionRequest request,
@@ -66,8 +68,16 @@ public sealed class SchemaPackageService(
         var archive = SchemaPackage.Read(package.Content, package.FileName, request.RootSection);
 
         if (!archive.IsValid)
+        {
+            if (!string.IsNullOrWhiteSpace(archive.CompileDiagnostic))
+                logger.LogWarning(
+                    "XSD compile failed for schema {SchemaCode}: {Diagnostic}",
+                    code,
+                    archive.CompileDiagnostic);
+
             return Result<SchemaPackageDto>.Failure(
                 Error.Business(archive.ErrorCode, archive.CompileError!));
+        }
 
         // Тот же файл повторно: схема не меняется, значит и ответ — «без изменений».
         if (existing is not null && string.Equals(existing.Sha256, archive.PackageHash, StringComparison.Ordinal))

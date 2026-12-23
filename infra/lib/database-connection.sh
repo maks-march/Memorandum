@@ -1,4 +1,4 @@
-# Shared configuration resolver for infra/migrations.sh and infra/seed.sh.
+# Shared connection-string resolver for migrations and database dump operations.
 # Sets RESOLVED_CONNECTION without printing it or evaluating infra/.env as shell.
 
 read_env_value() {

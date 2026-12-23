@@ -62,6 +62,26 @@ public sealed class DocumentXmlReaderTests
     }
 
     [Fact]
+    public void Unknown_empty_namespace_root_does_not_match_every_legacy_schema_by_namespace()
+    {
+        var fields = new[]
+        {
+            SchemaField.Define("Note.Name", "note", "Имя", FieldKind.String, false, 1, xmlPath: "/Note/Name"),
+        };
+        var schemas = new[]
+        {
+            new SchemaReading("01.07", null, fields, "explanatory-note"),
+            new SchemaReading("01.06", null, fields, "explanatory-note"),
+        };
+
+        var result = DocumentXmlReader.Read(Encoding.UTF8.GetBytes("<Unsupported><Value>x</Value></Unsupported>"), schemas);
+
+        Assert.False(result.IsValid);
+        Assert.True(result.UnknownVersion);
+        Assert.False(result.KindAmbiguous);
+    }
+
+    [Fact]
     public void Imports_attributes_and_uses_root_name_before_namespace_fallback()
     {
         var field = SchemaField.Define("Package.Meta", "package", "Код", FieldKind.String, false, 1, xmlPath: "/Package/@code");

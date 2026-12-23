@@ -324,6 +324,6 @@ public sealed class DocumentAttachmentsApiTests
     }
 
     /// <summary>Файл с сигнатурой PDF: содержимое не важно, важны тип и хеш.</summary>
-    private static byte[] Pdf(int seed = 0) =>
-        [.. "%PDF-1.7\n"u8.ToArray(), .. Encoding.UTF8.GetBytes($"акт {seed}")];
+    private static byte[] Pdf(int marker = 0) =>
+        [.. "%PDF-1.7\n"u8.ToArray(), .. Encoding.UTF8.GetBytes($"акт {marker}")];
 }

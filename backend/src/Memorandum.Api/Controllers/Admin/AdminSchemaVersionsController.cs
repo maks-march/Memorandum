@@ -126,6 +126,24 @@ public sealed class AdminSchemaVersionsController(
             : result.Error.ToProblem(this);
     }
 
+    /// <summary>Явно назначить активную версию схемы версией по умолчанию для её вида.</summary>
+    [HttpPost("{code}/default")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<SchemaVersionDetailsHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> SetDefault(
+        string code, [FromQuery] string kind, CancellationToken cancellationToken)
+    {
+        var result = await versionService.SetDefaultAsync(code, kind, cancellationToken);
+        return result.IsSuccess
+            ? Ok(SchemaVersionDetailsHttpResponse.From(result.Value))
+            : result.Error.ToProblem(this);
+    }
+
     /// <summary>Пересборка комплекта: набор схем и каталог полей собираются заново.</summary>
     /// <remarks>
     /// Нужна, когда комплект уже в базе, а набор не собрался или сервис обновлён.

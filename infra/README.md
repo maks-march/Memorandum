@@ -1,70 +1,55 @@
-# infra — два окружения
+# Инфраструктура
 
-| Файл | Что поднимает | Куда смотреть |
+| Файл | Что запускает | Примечание |
 |---|---|---|
-| `docker-compose.dev.yml` | api (`dotnet watch`) + db (Postgres) + web (Vite dev-server) + redis | фронт `:5173`, API `:5000`, Scalar `:5000/scalar/v1`, База `:5432` |
-| `docker-compose.prod.yml` | nginx (SPA + прокси) + api (Postgres) + db + redis + опц. certbot | `:80` (и `:443` с профилем `tls`) |
+| `docker-compose.dev.yml` | API, PostgreSQL, Redis и Vite | Только запускает сервисы; без миграций и изменения данных |
+| `docker-compose.dev.auto.yml` | Шаги миграции и загрузки custom dump | Подключается только вместе с обычным dev compose |
+| `docker-compose.prod.yml` | Nginx, API, PostgreSQL и Redis | Production-окружение |
 
-## DEV
-
-API не применяет миграции и не загружает сиды при старте. Ручной порядок:
-
-```bash
-# 1. Запустить PostgreSQL, Redis и остальные сервисы
-#    Для подготовки БД достаточно PostgreSQL; полный dev-стек поднимает API и web тоже.
-docker compose -f infra/docker-compose.dev.yml up -d db redis
-
-# 2. Применить миграции с хоста
-./infra/migrations.sh apply
-
-# 3. При необходимости вручную загрузить демо-данные
-./infra/seed.sh
-
-# 4. Запустить dev-стек/API после подготовки БД
-docker compose -f infra/docker-compose.dev.yml up
-```
-
-Для локального запуска без Docker сначала запустите PostgreSQL и Redis, затем выполните те же
-команды миграций и сидов, после чего запустите API из `backend`:
+## DEV: обычный запуск
 
 ```bash
-cd backend && dotnet run --project src/Memorandum.Api
+cp infra/.env.example infra/.env
+# только запуск сервисов
+docker compose --env-file infra/.env -f infra/docker-compose.dev.yml up --build
 ```
 
-Скрипты можно запускать из любого каталога репозитория. `./infra/migrations.sh` принимает команды
-`add ИМЯ`, `list`, `script [ОТ..ДО] [--idempotent]`, `apply`, `remove`; `list` и `apply` требуют
-доступную БД. `./infra/seed.sh [путь-к-файлу]` загружает сиды. Варианты передачи подключения одинаковы:
-явная переменная `CONNECTION` имеет приоритет; также поддерживаются
-`ConnectionStrings__Postgres`, `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD`, значения PostgreSQL
-из `infra/.env` и строка из `appsettings.Development.json`. Пример явной строки:
+Обычный compose не применяет миграции и не загружает содержимое БД. Для подготовки вручную:
 
 ```bash
-CONNECTION='Host=localhost;Port=5432;Database=memorandum;Username=memorandum;Password=memorandum' ./infra/migrations.sh apply
-CONNECTION='Host=localhost;Port=5432;Database=memorandum;Username=memorandum;Password=memorandum' ./infra/seed.sh
+docker compose --env-file infra/.env -f infra/docker-compose.dev.yml up -d db redis
+dotnet ef database update --project backend/src/Memorandum.Infrastructure --startup-project backend/src/Memorandum.Infrastructure
+./infra/database.sh restore   # только в пустую БД с уже применёнными миграциями
+docker compose --env-file infra/.env -f infra/docker-compose.dev.yml up --build
 ```
 
-У Compose PostgreSQL при подключении с хоста обычно указывают `Host=localhost`; имя `db` разрешается
-только внутри Docker-сети. Скрипты не публикуют порт БД. Для dev Compose порт 5432 уже доступен
-хостовым инструментам и тестам; в других конфигурациях подключение должно быть доступно без
-изменения публикации портов.
-
-`infra/seed-data.json` содержит демо-пользователей, организацию, версии схем, проекты и документы.
-Повторный запуск идемпотентен. `./infra/seed.sh [путь-к-файлу]` загружает его только после того,
-как схема готова; при неприменённых миграциях утилита завершится с подсказкой выполнить
-`./infra/migrations.sh apply`. Для другого файла можно задать `SEED_DATA_FILE` или передать путь
-аргументом. `SEED_ENABLED=false` запрещает запуск скрипта; API эта настройка сиды не загружает.
-
-## PROD — с нуля одной командой
+## DEV: автоматическая подготовка
 
 ```bash
-./infra/prod-up.sh                                   # собрать, поднять, дождаться healthy
-APP_HOST=memorandum.example.ru ./infra/prod-up.sh --tls     # + Let's Encrypt (нужен домен)
-./infra/prod-up.sh --reset                           # снести данные и поднять заново
-./infra/prod-up.sh --rebuild                         # пересобрать образы без кэша
+cp infra/.env.example infra/.env
+# DEV_DATABASE_DUMP указывает на custom data-only dump, относительный к infra/
+docker compose --env-file infra/.env \
+  -f infra/docker-compose.dev.yml \
+  -f infra/docker-compose.dev.auto.yml up --build
 ```
 
-Скрипт создаёт `infra/.env` с сгенерированным паролем БД (chmod 600), проверяет docker/compose
-(не устанавливает), тянет образы и ждёт ответа `/api/health`.
+Сервис `migrate` выполняет `dotnet ef database update` до последней миграции, затем
+`restore-dev-dump` загружает все данные из `infra/dumps/dev.dump` в пустую БД. Повторный запуск
+пропускает уже загруженный dump; сервис отказывается применять его к БД с прикладными данными.
+Включённый dump содержит только схему `01.07` с каталогом и XSD. Не используйте автоматический dev dump для production.
+
+## PROD — первичный запуск
+
+Текущий `prod-up.sh` требует явно указать хост и по умолчанию запускает HTTP на порту 80:
+
+```bash
+sudo ./infra/prod-up.sh --app-host memorandum.example.ru --skip-up
+```
+
+**Не публикуйте этот HTTP-стек напрямую в production:** TLS/HSTS override и автоматизация
+сертификатов в текущем checkout отсутствуют (см. блокер ниже). Настройте внешний HTTPS
+reverse proxy/load balancer либо сначала подготовьте и проверьте TLS-конфигурацию.
+
 
 Вручную:
 
@@ -93,31 +78,16 @@ docker compose -f infra/docker-compose.prod.yml --env-file infra/.env exec redis
 Без персистентности: тикеты живут 15 минут, при перезапуске Redis пользователь просто
 запрашивает код заново — это дешевле, чем гонять AOF/RDB ради временных ключей.
 
-TLS — `infra/docker-compose.tls.yml` поверх прод-стека. Нужен домен в `APP_HOST`
-(или публичный IP) и A-запись на сервер.
+### TLS/HSTS — блокер текущего checkout
 
-```bash
-# одной командой: приложение → certbot → ожидание сертификата → web на 443 → smoke по https
-./infra/prod-up.sh --app-host example.ru --tls
-
-# вручную
-docker compose -f infra/docker-compose.prod.yml -f infra/docker-compose.tls.yml \
-  --env-file infra/.env up -d db api web
-docker compose -f infra/docker-compose.prod.yml -f infra/docker-compose.tls.yml \
-  --env-file infra/.env up -d certbot
-docker compose -f infra/docker-compose.prod.yml -f infra/docker-compose.tls.yml \
-  --env-file infra/.env logs certbot
-```
-
-Состояние режима — `TLS_ENABLED` в `infra/.env`: его ставит скрипт после успешного
-smoke по https, читают и скрипт, и `deploy.yml` (иначе деплой по кнопке пересоздал бы
-web без оверрайда и 443 бы пропал). Откат на HTTP — `TLS_ENABLED=0` и
-`./infra/prod-up.sh` без `--tls`.
-
-Override добавляет 443, тома `certs`/`certbot_www`, сервис `certbot` и подменяет
-шаблон nginx на `infra/nginx/tls/default.conf.template` — в нём сразу и ACME на 80,
-и `301` на 443, и HTTPS-блок с HSTS (`snippets/hsts.conf` в каждом location).
-`/healthz` — техническая ручка для healthcheck контейнера, не публичный монитор.
+В этой ветке отсутствуют `infra/docker-compose.tls.yml`, `infra/nginx/tls/` и
+поддержка флага `--tls` в `infra/prod-up.sh`, хотя старые инструкции ниже/в истории
+могут на них ссылаться. Не выполняйте команды с этими путями и не считайте
+`TLS_ENABLED=1` достаточным: текущий `docker-compose.prod.yml` сам TLS/HSTS не включает.
+До появления проверенной TLS-конфигурации production должен получать HTTPS на
+внешнем reverse proxy/load balancer, где принудительно включены TLS и HSTS.
+Не включайте HSTS в HTTP/dev-конфигурации. Перед прямой публикацией nginx/API
+необходимо добавить и проверить TLS override, сертификаты и HTTPS smoke-test.
 
 Certbot: домен — `-d $APP_HOST`, renew раз в 12 ч; IP — `--ip-address $APP_HOST
 --preferred-profile shortlived` (сертификаты на IP живут ~6 дней), renew раз в сутки.
@@ -179,15 +149,12 @@ infra/
 ├─ api.Dockerfile             publish API, non-root (собирается в CI или вручную)
 ├─ web.Dockerfile             build Vite → nginx + статика (собирается в CI или вручную)
 ├─ nginx/default.conf.template  SPA, /api → api:8080, /mock → 404
-├─ docker-compose.tls.yml     TLS поверх прода: 443, сертификаты, certbot
-├─ nginx/tls/default.conf.template  подменяет HTTP-шаблон в TLS-режиме (80 → 443, HSTS, /healthz)
-├─ reload-certs.sh            nginx -s reload после продления сертификата (по флагу)
+├─ prod-up.sh                 подготовка сервера и первый запуск прода
 ├─ nginx/snippets/proxy.conf  заголовки прокси
-├─ nginx/snippets/hsts.conf   HSTS для HTTPS-блоков
-├─ prod-up.sh                 подготовка сервера и первый запуск прода (пакеты, клон, .env, smoke)
-├─ seed-data.json             демо-данные для сидов (администратор, организация, схемы, проекты)
-├─ migrations.sh              ручные миграции EF Core без Docker
-├─ seed.sh                    ручная загрузка сидов без Docker
-├─ lib/database-connection.sh общий резолвер строки подключения скриптов
-└─ .env.example               переменные окружения для dev и prod (в т.ч. образы GHCR и сиды)
+├─ nginx/snippets/security-headers.conf заголовки безопасности текущего HTTP nginx
+├─ database.sh                экспорт и восстановление PostgreSQL data-only dump
+├─ docker-compose.dev.auto.yml автоматические миграции и загрузка dev dump
+├─ dumps/dev.dump             custom dump для dev (добавляется отдельно)
+├─ lib/database-connection.sh общий резолвер строки подключения
+└─ .env.example               переменные для dev dump и production
 ```

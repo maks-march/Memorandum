@@ -40,7 +40,7 @@ public sealed class DocumentsApiTests : IClassFixture<ApiFixture>
     {
         var session = await Session.StartAsync(Client);
         var userId = await RegisterAndLoginAsync(session);
-        var projectId = await SeedProjectAsync(userId, "Жилой комплекс № 1", documentTitles: ["Записка - ред. 1"]);
+        var projectId = await CreateTestProjectAsync(userId, "Жилой комплекс № 1", documentTitles: ["Записка - ред. 1"]);
 
         using var response = await session.GetAsync("/api/v1/documents");
 
@@ -63,8 +63,8 @@ public sealed class DocumentsApiTests : IClassFixture<ApiFixture>
         var session = await Session.StartAsync(Client);
         var userId = await RegisterAndLoginAsync(session);
 
-        var first = await SeedProjectAsync(userId, "Первый", documentTitles: ["Записка A"]);
-        await SeedProjectAsync(userId, "Второй", documentTitles: ["Записка B"]);
+        var first = await CreateTestProjectAsync(userId, "Первый", documentTitles: ["Записка A"]);
+        await CreateTestProjectAsync(userId, "Второй", documentTitles: ["Записка B"]);
 
         using var byQuery = await session.GetAsync($"/api/v1/documents?projectId={first}");
         using var byPath = await session.GetAsync($"/api/v1/projects/{first}/documents");
@@ -81,7 +81,7 @@ public sealed class DocumentsApiTests : IClassFixture<ApiFixture>
     {
         var session = await Session.StartAsync(Client);
         var userId = await RegisterAndLoginAsync(session);
-        await SeedProjectAsync(userId, "Проект", documentTitles: ["Пояснительная записка", "Смета"]);
+        await CreateTestProjectAsync(userId, "Проект", documentTitles: ["Пояснительная записка", "Смета"]);
 
         using var search = await session.GetAsync("/api/v1/documents?q=смета");
 
@@ -102,7 +102,7 @@ public sealed class DocumentsApiTests : IClassFixture<ApiFixture>
         // Экран подставляет в фильтр код из ответа: has_errors должен приниматься.
         var session = await Session.StartAsync(Client);
         var userId = await RegisterAndLoginAsync(session);
-        var projectId = await SeedProjectAsync(userId, "Статусы в фильтре", ["Черновик", "С ошибками"]);
+        var projectId = await CreateTestProjectAsync(userId, "Статусы в фильтре", ["Черновик", "С ошибками"]);
 
         await using (var context = _fixture.NewContext())
         {
@@ -143,7 +143,7 @@ public sealed class DocumentsApiTests : IClassFixture<ApiFixture>
     {
         var session = await Session.StartAsync(Client);
         var userId = await RegisterAndLoginAsync(session);
-        var projectId = await SeedProjectAsync(userId, "Проект", documentTitles: []);
+        var projectId = await CreateTestProjectAsync(userId, "Проект", documentTitles: []);
 
         using var response = await session.PostAsync(
             $"/api/v1/projects/{projectId}/documents",
@@ -166,7 +166,7 @@ public sealed class DocumentsApiTests : IClassFixture<ApiFixture>
     {
         var session = await Session.StartAsync(Client);
         var userId = await RegisterAndLoginAsync(session);
-        var projectId = await SeedProjectAsync(userId, "Проект", documentTitles: ["Записка"]);
+        var projectId = await CreateTestProjectAsync(userId, "Проект", documentTitles: ["Записка"]);
 
         using var response = await session.PostAsync(
             $"/api/v1/projects/{projectId}/documents",
@@ -183,7 +183,7 @@ public sealed class DocumentsApiTests : IClassFixture<ApiFixture>
     {
         var session = await Session.StartAsync(Client);
         var userId = await RegisterAndLoginAsync(session);
-        var projectId = await SeedProjectAsync(userId, "Проект", documentTitles: []);
+        var projectId = await CreateTestProjectAsync(userId, "Проект", documentTitles: []);
 
         using var response = await session.PostAsync(
             $"/api/v1/projects/{projectId}/documents",
@@ -200,7 +200,7 @@ public sealed class DocumentsApiTests : IClassFixture<ApiFixture>
     {
         var owner = await Session.StartAsync(Client);
         var ownerId = await RegisterAndLoginAsync(owner);
-        var projectId = await SeedProjectAsync(ownerId, "Чужой", documentTitles: []);
+        var projectId = await CreateTestProjectAsync(ownerId, "Чужой", documentTitles: []);
 
         var stranger = await Session.StartAsync(Client);
         await RegisterAndLoginAsync(stranger);
@@ -217,7 +217,7 @@ public sealed class DocumentsApiTests : IClassFixture<ApiFixture>
     {
         var session = await Session.StartAsync(Client);
         var userId = await RegisterAndLoginAsync(session);
-        var projectId = await SeedProjectAsync(userId, "Проект", documentTitles: ["Записка"]);
+        var projectId = await CreateTestProjectAsync(userId, "Проект", documentTitles: ["Записка"]);
 
         var documentId = await DocumentIdAsync(projectId);
 
@@ -246,7 +246,7 @@ public sealed class DocumentsApiTests : IClassFixture<ApiFixture>
         // Статус «с ошибками» пишется через подчёркивание: так его ждёт фронт.
         var session = await Session.StartAsync(Client);
         var userId = await RegisterAndLoginAsync(session);
-        var projectId = await SeedProjectAsync(userId, "Проверка схемы", ["Записка с замечаниями"]);
+        var projectId = await CreateTestProjectAsync(userId, "Проверка схемы", ["Записка с замечаниями"]);
 
         await using (var context = _fixture.NewContext())
         {
@@ -269,7 +269,7 @@ public sealed class DocumentsApiTests : IClassFixture<ApiFixture>
     {
         var session = await Session.StartAsync(Client);
         var userId = await RegisterAndLoginAsync(session);
-        var projectId = await SeedProjectAsync(userId, "Проект", documentTitles: ["Записка"]);
+        var projectId = await CreateTestProjectAsync(userId, "Проект", documentTitles: ["Записка"]);
         var documentId = await DocumentIdAsync(projectId);
 
         // Клиент без заголовка: cookie сессии есть, токена нет.
@@ -300,7 +300,7 @@ public sealed class DocumentsApiTests : IClassFixture<ApiFixture>
     }
 
     /// <summary>Проект организации пользователя и документы в нём.</summary>
-    private async Task<long> SeedProjectAsync(long userId, string name, IReadOnlyCollection<string> documentTitles)
+    private async Task<long> CreateTestProjectAsync(long userId, string name, IReadOnlyCollection<string> documentTitles)
     {
         await using var context = _fixture.NewContext();
 

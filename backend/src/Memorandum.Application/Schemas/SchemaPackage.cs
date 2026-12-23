@@ -45,6 +45,9 @@ public sealed record SchemaPackageArchive(
     /// <summary>Код отказа: <c>FILE_TOO_LARGE</c> или <c>SCHEMA_COMPILE_FAILED</c>.</summary>
     public string ErrorCode { get; init; } = ErrorCodes.SchemaCompileFailed;
 
+    /// <summary>Техническая причина для серверного журнала; не возвращать клиенту.</summary>
+    public string? CompileDiagnostic { get; init; }
+
     /// <summary>Хеш комплекта: по нему видно, что повторная загрузка ничего не меняет.</summary>
     public string PackageHash => SchemaPackage.PackageHash(Entries);
 
@@ -103,10 +106,13 @@ public static class SchemaPackage
             new SchemaPackageEntry(SchemaFileKind.Xsd, path, "application/xml", xsd),
         ];
 
-        var compileError = Compile(xsd, out var schema, out var targetNamespace);
+        var compileError = Compile(xsd, out var schema, out var targetNamespace, out var diagnostic);
 
         if (schema is null)
-            return new SchemaPackageArchive(entries, [], path, null, compileError);
+            return new SchemaPackageArchive(entries, [], path, null, compileError)
+            {
+                CompileDiagnostic = diagnostic,
+            };
 
         // Каталог собирается и у нерабочей схемы: администратору нужно видеть,
         // что именно не разобралось, иначе ошибку компиляции не с чем сопоставить.
@@ -135,7 +141,10 @@ public static class SchemaPackage
             compileError,
             catalog.Warnings,
             catalog.Dictionaries,
-            catalog.Sections);
+            catalog.Sections)
+        {
+            CompileDiagnostic = diagnostic,
+        };
     }
 
     /// <summary>
@@ -172,10 +181,15 @@ public static class SchemaPackage
     /// Компилирует схему. Пространство имён необязательно: выгрузка Минстроя его
     /// не объявляет, и это рабочий комплект — тогда XML собирается без него.
     /// </summary>
-    private static string? Compile(byte[] xsd, out XmlSchema? schema, out string? targetNamespace)
+    private static string? Compile(
+        byte[] xsd,
+        out XmlSchema? schema,
+        out string? targetNamespace,
+        out string? diagnostic)
     {
         var errors = new List<string>();
 
+        diagnostic = null;
         schema = null;
         targetNamespace = null;
 
@@ -201,11 +215,19 @@ public static class SchemaPackage
         }
         catch (Exception exception) when (exception is XmlSchemaException or XmlException)
         {
-            return Truncate(exception.Message);
+            diagnostic = exception.ToString();
+            var line = exception is XmlSchemaException schemaException ? schemaException.LineNumber
+                : exception is XmlException xmlException ? xmlException.LineNumber : 0;
+            return line > 0
+                ? $"Некорректная XML-схема (строка {line}). Проверьте объявления элементов и типов."
+                : "Некорректная XML-схема. Проверьте структуру и объявления элементов и типов.";
         }
 
         if (errors.Count > 0)
-            return Truncate(string.Join("; ", errors.Distinct(StringComparer.Ordinal)));
+        {
+            diagnostic = string.Join(Environment.NewLine, errors.Distinct(StringComparer.Ordinal));
+            return "Некорректная XML-схема: проверьте ссылки на типы, элементы и пространства имён.";
+        }
 
         return schema is null ? "В файле нет объявления xs:schema: это не схема документа." : null;
     }

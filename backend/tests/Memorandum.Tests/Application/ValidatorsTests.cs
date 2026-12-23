@@ -1,4 +1,6 @@
 using Memorandum.Application.Auth;
+using Memorandum.Application.Schemas;
+using Memorandum.Application.Schemas.Validators;
 using Memorandum.Domain.Users;
 
 namespace Memorandum.Tests.Application;
@@ -6,6 +8,21 @@ namespace Memorandum.Tests.Application;
 public sealed class ValidatorsTests
 {
     private readonly RegisterRequestValidator _register = new();
+
+    [Theory]
+    [InlineData("2020-01-01T00:00:00Z")]
+    [InlineData("2099-12-31T23:59:59Z")]
+    [InlineData("2026-01-01T00:00:00")]
+    public void Schema_effective_from_accepts_past_future_and_date_only_values(string value)
+    {
+        var date = DateTime.Parse(value, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.RoundtripKind);
+        var request = new UploadSchemaVersionRequest("01.99", "Тест", date, true, false);
+
+        var result = new UploadSchemaVersionRequestValidator().Validate(request);
+
+        Assert.True(result.IsValid, string.Join("; ", result.Errors.Select(error => error.ErrorMessage)));
+    }
 
     [Fact]
     public void Register_accepts_valid_request()

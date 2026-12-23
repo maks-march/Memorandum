@@ -29,7 +29,6 @@ import {
 import { FieldRenderer } from './FieldRenderer';
 import { ObjectFieldsBlock } from './ObjectFieldsBlock';
 import { ParticipantsBlock } from './ParticipantsBlock';
-import { getStandardSectionFields } from './standardSections';
 import styles from './DocumentEditorPage.module.css';
 
 type SaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
@@ -209,14 +208,7 @@ export const DocumentEditorPage: React.FC = () => {
             }))
           : [];
 
-    // Если серверный каталог полей версии схемы пуст (до загрузки XSD),
-    // подставляем стандартные поля раздела по макету Figma Page 13 и версии схемы (01.06 / 01.07).
-    const activeSchemaCode = details?.document.schemaCode;
-    return baseSections.map((sec) => {
-      if (sec.fields.length > 0) return sec;
-      const fallbackFields = getStandardSectionFields(sec.code, activeSchemaCode);
-      return fallbackFields ? { ...sec, fields: fallbackFields } : sec;
-    });
+    return baseSections;
   }, [manifest, details]);
 
   const totalFieldsCount = manifest?.fields.length ?? 0;

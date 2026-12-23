@@ -38,6 +38,7 @@ export interface AdminSchemaVersionItem {
   publishedAt: string | null;
   uploadedByName: string | null;
   isActive: boolean;
+  isDefault: boolean;
   isPublic: boolean;
   registryCode: string | null;
   isRunnable: boolean;
@@ -234,6 +235,16 @@ export async function compileAdminSchemaVersion(
   return apiMutate<{ ok: boolean; compileMessage: string | null }>(
     `/api/v1/admin/schema-versions/${encodeURIComponent(code)}/compile${qs}`,
     { method: 'POST', jsonBody: {}, timeoutMs: 30000 }
+  );
+}
+
+export async function setAdminSchemaVersionDefault(
+  code: string,
+  kind: string
+): Promise<ApiResult<unknown>> {
+  return apiMutate<unknown>(
+    `/api/v1/admin/schema-versions/${encodeURIComponent(code)}/default?kind=${encodeURIComponent(kind)}`,
+    { method: 'POST', jsonBody: {} }
   );
 }
 

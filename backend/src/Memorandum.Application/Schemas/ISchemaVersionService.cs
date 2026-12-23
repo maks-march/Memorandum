@@ -177,6 +177,9 @@ public interface ISchemaVersionService
         UpdateSchemaVersionRequest request,
         string? kind = null,
         CancellationToken cancellationToken = default);
+
+    Task<Result<SchemaVersionDetailsDto>> SetDefaultAsync(
+        string code, string kind, CancellationToken cancellationToken = default);
 }
 
 /// <summary>Сведения версии, которые правятся без перезагрузки комплекта.</summary>

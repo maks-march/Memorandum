@@ -49,7 +49,7 @@ public class MemorandumApiFactory : WebApplicationFactory<Program>
         ["PasswordReset:CodePepper"] = "test-pepper",
         ["Invitations:CodePepper"] = "test-pepper",
         ["Redis:Configuration"] = "localhost:6379,abortConnect=false,connectTimeout=1000",
-        // API не загружает сиды при запуске, даже если Seed:Enabled включён.
+        // API не изменяет содержимое базы при запуске.
         // Тесты не должны упираться в лимит: конкретные значения задаются в RateLimitTests.
         ["RateLimit:AuthPermitLimit"] = "1000",
         ["RateLimit:GlobalPermitLimit"] = "1000",

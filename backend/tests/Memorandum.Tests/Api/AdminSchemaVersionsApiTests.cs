@@ -97,6 +97,16 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
     }
 
     [Fact]
+    public async Task Setting_default_requires_antiforgery_token()
+    {
+        var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
+        session.ClearCsrfToken();
+        using var response = await session.PostAsync(
+            "/api/v1/admin/schema-versions/01.09/default?kind=explanatory-note", new { });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Upload_requires_antiforgery_token()
     {
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
@@ -313,7 +323,7 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
 
         // Версия заведена заранее без файла: так выглядит редакция, к которой
         // схему подгружают позже. Пока она не скомпилирована, её можно наполнить.
-        await SeedEmptyVersionAsync("01.10", "Редакция 01.10");
+        await CreateEmptyTestVersionAsync("01.10", "Редакция 01.10");
 
         using var response = await UploadAsync(session, NoteXsd, "01.10", "Редакция 01.10 (схема)");
 
@@ -416,7 +426,7 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
     }
 
     /// <summary>Версия без файла схемы: состояние «редакция заведена, схема ещё не загружена».</summary>
-    private async Task SeedEmptyVersionAsync(string code, string title)
+    private async Task CreateEmptyTestVersionAsync(string code, string title)
     {
         await using var context = _fixture.NewContext();
 
