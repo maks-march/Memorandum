@@ -1,7 +1,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 #  DEV: горячая перезагрузка бэка и фронта, Postgres, Redis, всё локально.
 #  Запуск:  docker compose -f infra/docker-compose.dev.yml up
-#  Compose только запускает сервисы; миграции и демо-dump загружаются отдельно.
+#  Демо-данные (admin/admin) применяет сам api при старте: см. Seed в appsettings.Development.json
 #  Фронт:   http://localhost:5173      API: http://localhost:5000/scalar/v1
 # ─────────────────────────────────────────────────────────────────────────────
 name: memorandum-dev
@@ -20,6 +20,10 @@ services:
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       DOTNET_USE_POLLING_FILE_WATCHER: "1"      # надёжнее на Docker Desktop (Win/Mac)
       Database__Provider: Postgres
+      # Dev только запускает сервисы. Схему и дамп подготавливает dev.auto Compose overlay.
+      Database__ApplyMigrationsOnStartup: "false"
+      Seed__Enabled: "false"
+      Seed__ApplyOnStartup: "false"
       ConnectionStrings__Postgres: "Host=db;Port=5432;Database=${POSTGRES_DB:-memorandum};Username=${POSTGRES_USER:-memorandum};Password=${POSTGRES_PASSWORD:-memorandum}"
       Mock__Enabled: "true"
       # коды смены пароля: Redis ниже, в этой же compose-сети
@@ -34,10 +38,11 @@ services:
       Smtp__From: "${SMTP_FROM:-}"
     volumes:
       - ../backend:/src
+      - ../infra:/src/infra                  # файл демо-данных: infra/seed-data.json
       - nuget:/root/.nuget/packages          # быстрый restore между перезапусками
     depends_on:
       db:
-        condition: service_healthy             # PostgreSQL должен быть доступен приложению
+        condition: service_healthy             # миграции на старте ждут готовую БД
       redis:
         condition: service_healthy
     ports:

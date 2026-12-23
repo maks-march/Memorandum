@@ -65,8 +65,9 @@ docker compose --env-file infra/.env \
   -f infra/docker-compose.dev.auto.yml up --build
 ```
 
-Compose ждёт PostgreSQL, применяет миграции, затем восстанавливает `$DEV_DATABASE_DUMP`. Текущая
-конфигурация проверяет, что таблица организаций пуста, а marker исключает повторную загрузку при
+Запускайте оба compose-файла одним вызовом: `docker-compose.dev.auto.yml` — overlay и отдельно
+не содержит `db`/`redis`. Compose ждёт PostgreSQL, применяет миграции, затем восстанавливает
+`$DEV_DATABASE_DUMP`. Текущая конфигурация проверяет, что таблица организаций пуста, а marker исключает повторную загрузку при
 последующих стартах. Автоматический режим не сбрасывает volume и не должен использоваться против
 production базы.
 
