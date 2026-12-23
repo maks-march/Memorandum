@@ -35,8 +35,17 @@ dotnet ef database update 20261214100000_DynamicAttachmentSectionCodes --project
 
 ## Создать и загрузить data-only dump
 
-Dump создаётся настоящей утилитой `pg_dump` из уже мигрированной и подготовленной базы. Требуются
-`pg_dump`, `pg_restore`, `psql` совместимой версии PostgreSQL (для локального Compose — 17).
+Dump создаётся настоящей утилитой `pg_dump` из уже мигрированной и подготовленной базы. 
+docker run --rm `
+  -e PGPASSWORD=change-me-strong `
+  -v D:\progs:/backup `
+  postgres:17-alpine `
+  pg_dump -h host.docker.internal `
+          -p 5432 `
+          -U memorandum `
+          -d memorandum `
+          -Fc `
+          -f /backup/backup.dump
 
 ```bash
 # Сначала запустите PostgreSQL и примените миграции.
@@ -60,9 +69,7 @@ dotnet ef database update --project backend/src/Memorandum.Infrastructure --star
 ## Автоматический dev запуск
 
 ```bash
-docker compose --env-file infra/.env \
-  -f infra/docker-compose.dev.yml \
-  -f infra/docker-compose.dev.auto.yml up --build
+docker compose --env-file infra/.env -f infra/docker-compose.dev.yml -f infra/docker-compose.dev.auto.yml up --build
 ```
 
 Запускайте оба compose-файла одним вызовом: `docker-compose.dev.auto.yml` — overlay и отдельно

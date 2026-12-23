@@ -14,8 +14,7 @@ pg_dump --format=custom --data-only --no-owner --no-acl \
 Then start the dev stack and run the one-shot Compose service:
 
 ```bash
-docker compose -f infra/docker-compose.dev.yml \
-  -f infra/docker-compose.dev.auto.yml run --rm restore-dev-dump
+docker compose -f infra/docker-compose.dev.yml -f infra/docker-compose.dev.auto.yml run --rm restore-dev-dump
 ```
 
 The service applies the EF migrations first, then restores the dump only if the database is empty. It records a marker so repeat runs do not import the same dump again. It never resets a database and is not for production.
