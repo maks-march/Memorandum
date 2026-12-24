@@ -49,6 +49,19 @@ export interface FormSection {
   fields: FormField[];
 }
 
+export interface FormChoiceBranchSpec {
+  id: string;
+  label: string;
+  elements: string[];
+}
+
+export interface FormChoiceGroupSpec {
+  parentPath: string;
+  repeatable: boolean;
+  required: boolean;
+  branches: FormChoiceBranchSpec[];
+}
+
 export interface FormManifest {
   schemaCode: string;
   schemaTitle: string;
@@ -59,6 +72,8 @@ export interface FormManifest {
   repeatablePaths?: string[] | null;
   defaultValues?: Record<string, string> | null;
   choiceGroups?: Record<string, string[]> | null;
+  choiceSpecs?: FormChoiceGroupSpec[] | null;
+  patterns?: Record<string, string> | null;
 }
 
 export interface DictionaryItem {
@@ -104,8 +119,8 @@ export async function getFormManifest(
 
   const params = new URLSearchParams();
   if (kind) params.set('kind', kind);
-  // Сбрасываем старый HTTP-кеш (304 Not Modified) манифестов без repeatablePaths/defaultValues/choiceGroups.
-  params.set('v', '2');
+  // Сбрасываем старый HTTP-кеш (304 Not Modified) манифестов без choiceSpecs/patterns/mixed-полей.
+  params.set('v', '3');
   const result = await apiGet<FormManifest>(
     `/api/v1/schema-versions/${encodeURIComponent(schemaCode)}/form-manifest?${params.toString()}`,
     { timeoutMs: 20000 }

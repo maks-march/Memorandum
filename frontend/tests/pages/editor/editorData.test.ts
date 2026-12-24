@@ -1,19 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import type { FormField, FormSection } from '@/api';
+import type { FormChoiceGroupSpec, FormField, FormManifest, FormSection } from '@/api';
 import {
   buildSectionGroupTree,
+  clearChoiceBranchElements,
   computeClientFieldErrors,
   countGroupNodeFilled,
+  findChoiceSpecForNode,
   findFieldGroupAncestorKeys,
   groupNodeHasErrors,
   groupSectionFields,
   isAttachmentField,
   isGroupNodeComplete,
+  isObjectKindChoiceSpec,
   isSectionComplete,
   isValueFilled,
   parseSectionJson,
   readContainerItems,
   readFieldValue,
+  resolveActiveChoiceBranchId,
   storageFieldKey,
   writeContainerItems,
   writeFieldValue,
@@ -421,5 +425,113 @@ describe('editorData', () => {
     expect(errors['construction::construction.objectdescription.nonindustrialobject.constructiondates.operationdate']).toContain('раньше');
     expect(errors['construction::construction.objectdescription.nonindustrialobject.address.coordinates.latitude']).toContain('-90');
     expect(errors['construction::construction.objectdescription.nonindustrialobject.address.pricezone.subregionname']).toContain('Заполните');
+
+    // По спецификации XSD (tConstructionDates) все 3 даты опциональны (minOccurs="0"):
+    // заполнение только BeginDate НЕ должно требовать EndDate/OperationDate.
+    const partialDatesData = {
+      construction: {
+        ObjectDescription: {
+          NonIndustrialObject: {
+            ConstructionDates: {
+              BeginDate: '2026-07-01',
+            },
+          },
+        },
+      },
+    };
+    const partialErrors = computeClientFieldErrors([section], partialDatesData, 'NonIndustrialObject');
+    expect(Object.keys(partialErrors)).toHaveLength(0);
+  });
+
+  it('обобщённые choiceSpecs, глубокие пути > 100 символов, email и XSD pattern работают без хардкода', () => {
+    const choiceSpecs: FormChoiceGroupSpec[] = [
+      {
+        parentPath: '/Construction/ObjectDescription',
+        repeatable: false,
+        required: true,
+        branches: [
+          { id: 'NonIndustrialObject', label: 'Непроизводственный', elements: ['NonIndustrialObject'] },
+          { id: 'IndustrialObject', label: 'Производственный', elements: ['IndustrialObject'] },
+          { id: 'LinearObject', label: 'Линейный', elements: ['LinearObject'] },
+        ],
+      },
+      {
+        parentPath: '/Construction/Owner',
+        repeatable: false,
+        required: true,
+        branches: [
+          { id: 'Organization', label: 'Российская организация', elements: ['Organization'] },
+          { id: 'ForeignOrganization', label: 'Иностранная организация', elements: ['ForeignOrganization'] },
+        ],
+      },
+    ];
+
+    expect(isObjectKindChoiceSpec(choiceSpecs[0])).toBe(true);
+    expect(isObjectKindChoiceSpec(choiceSpecs[1])).toBe(false);
+    expect(findChoiceSpecForNode('construction', 'Owner', choiceSpecs)?.parentPath).toBe('/Construction/Owner');
+
+    const ownerData = { Owner: { ForeignOrganization: { OrgFullName: 'Acme Corp' } } };
+    expect(resolveActiveChoiceBranchId(choiceSpecs[1], ownerData, 'Owner', '')).toBe('ForeignOrganization');
+    const cleared = clearChoiceBranchElements(ownerData, 'Owner', '', ['ForeignOrganization']);
+    expect(cleared).toEqual({});
+
+    // Глубокий путь > 100 символов восстанавливается из xmlPath даже при усечённом field.group
+    const deepField = makeField({
+      fieldId: 'Construction.ObjectDescription.NonIndustrialObject.ObjectParts.ObjectPart.TechnicalEconomicIndi~115',
+      section: 'construction',
+      group: 'Construction.ObjectDescription.NonIndustrialObject.ObjectParts.ObjectPart.TechnicalEconomicIndicator',
+      xmlPath: '/Construction/ObjectDescription/NonIndustrialObject/ObjectParts/ObjectPart/TechnicalEconomicIndicators/MainTEI/Name',
+      label: 'Наименование показателя',
+      sortOrder: 1,
+    });
+    const deepTree = buildSectionGroupTree('construction', [deepField], {
+      activeObjectBranch: 'NonIndustrialObject',
+      choiceSpecs,
+    });
+    const teiNode =
+      deepTree.groups[0].children[0].children[0].children[0].children[0];
+    expect(teiNode.rawName).toBe('TechnicalEconomicIndicators');
+    expect(teiNode.children[0].rawName).toBe('MainTEI');
+
+    // Проверка pattern и email по manifest.patterns
+    const section: FormSection = {
+      code: 'construction',
+      title: 'ПЗ',
+      order: 1,
+      fields: [
+        makeField({
+          fieldId: 'Construction.Address.Region',
+          section: 'construction',
+          label: 'Код региона',
+          xmlPath: '/Construction/Address/Region',
+          hint: 'Код субъекта РФ — 2 цифры',
+        }),
+        makeField({
+          fieldId: 'Construction.Owner.Organization.Email',
+          section: 'construction',
+          label: 'Email',
+          format: 'email',
+          xmlPath: '/Construction/Owner/Organization/Email',
+        }),
+      ],
+    };
+    const manifest: FormManifest = {
+      schemaCode: '01.07',
+      schemaTitle: '01.07',
+      version: 'v',
+      manifestSha256: 'h',
+      sections: [section],
+      fields: section.fields,
+      choiceSpecs,
+      patterns: { '/Construction/Address/Region': '[0-9]{2}' },
+    };
+    const patternErrors = computeClientFieldErrors(
+      [section],
+      { construction: { Address: { Region: 'ABC' }, Owner: { Organization: { Email: 'bad' } } } },
+      'NonIndustrialObject',
+      manifest
+    );
+    expect(patternErrors['construction::construction.address.region']).toContain('2 цифры');
+    expect(patternErrors['construction::construction.owner.organization.email']).toContain('электронной почты');
   });
 });

@@ -53,7 +53,19 @@ public sealed record SchemaFieldDto(
 /// <param name="ManifestSha256">Хеш манифеста: значение <c>ETag</c> для кеша формы.</param>
 /// <param name="Sections">Разделы в порядке вывода документа.</param>
 /// <param name="Fields">Плоский каталог полей: удобен для поиска по <c>fieldId</c>.</param>
-// [fix(form-validation)] Добавлены метаданные из скомпилированной XSD (повторяемые пути, значения по умолчанию, xs:choice).
+// [fix(form-validation)] Универсальное описание ветки и группы xs:choice из XSD для динамической формы без хардкода.
+public sealed record FormChoiceBranchDto(
+    string Id,
+    string Label,
+    IReadOnlyList<string> Elements);
+
+public sealed record FormChoiceGroupDto(
+    string ParentPath,
+    bool Repeatable,
+    bool Required,
+    IReadOnlyList<FormChoiceBranchDto> Branches);
+
+// [fix(form-validation)] Добавлены метаданные из скомпилированной XSD (повторяемые пути, значения по умолчанию, xs:choice, шаблоны pattern).
 public sealed record FormManifestDto(
     string SchemaCode,
     string SchemaTitle,
@@ -63,7 +75,9 @@ public sealed record FormManifestDto(
     IReadOnlyList<SchemaFieldDto> Fields,
     IReadOnlyList<string>? RepeatablePaths = null,
     IReadOnlyDictionary<string, string>? DefaultValues = null,
-    IReadOnlyDictionary<string, IReadOnlyList<string>>? ChoiceGroups = null);
+    IReadOnlyDictionary<string, IReadOnlyList<string>>? ChoiceGroups = null,
+    IReadOnlyList<FormChoiceGroupDto>? ChoiceSpecs = null,
+    IReadOnlyDictionary<string, string>? Patterns = null);
 
 /// <summary>Раздел формы: заголовок и его поля.</summary>
 /// <param name="Code">Код раздела документа.</param>

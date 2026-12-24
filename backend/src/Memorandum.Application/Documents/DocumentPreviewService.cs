@@ -137,13 +137,13 @@ public sealed class DocumentPreviewService(
     {
         sections.TryGetValue(code, out var data);
 
-        // [fix(form-validation)] Скрываем поля неактивных веток ObjectDescription в предпросмотре.
+        // [fix(form-validation)] Скрываем поля неактивных веток xs:choice и читаем значения с учётом полного XmlPath (для усечённых ~N FieldId).
         var fields = SchemaFields.Of(schema, code)
             .Where(field => !ObjectDescriptionScope.IsInactiveBranch(field, objectKind, data))
             .Select(field => new DocumentPreviewFieldDto(
                 field.FieldId,
                 field.Label,
-                DocumentFields.Text(data, code, field.FieldId),
+                DocumentFields.TryGetText(data, code, field, out var text) ? text : string.Empty,
                 field.Group,
                 field.XmlPath))
             .ToArray();

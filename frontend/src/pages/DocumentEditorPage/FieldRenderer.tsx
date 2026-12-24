@@ -477,7 +477,9 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
                   ? 'date'
                   : effectiveKind === 'Number'
                     ? 'number'
-                    : 'text'
+                    : field.format === 'email'
+                      ? 'email'
+                      : 'text'
               }
               step={effectiveKind === 'Number' ? 'any' : undefined}
               min={effectiveKind === 'Number' && effectiveMin != null ? effectiveMin : undefined}
@@ -489,13 +491,15 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
                   ? 'Например, 4.01'
                   : isGuid
                     ? 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'
-                    : field.format === 'inn'
-                      ? 'ИНН (10 или 12 цифр)'
-                      : field.format === 'snils'
-                        ? '000-000-000 00'
-                        : effectiveKind === 'Number'
-                          ? 'Введите число'
-                          : 'Введите текст'
+                    : field.format === 'email'
+                      ? 'info@company.ru'
+                      : field.format === 'inn'
+                        ? 'ИНН (10 или 12 цифр)'
+                        : field.format === 'snils'
+                          ? '000-000-000 00'
+                          : effectiveKind === 'Number'
+                            ? 'Введите число'
+                            : 'Введите текст'
               }
               value={stringValue}
               disabled={readOnly}

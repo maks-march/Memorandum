@@ -8,6 +8,25 @@ using Memorandum.Domain.Schemas;
 namespace Memorandum.Application.Documents.Xml;
 
 /// <summary>
+/// [fix(form-validation)] Одна альтернативная ветка группы <c>xs:choice</c>:
+/// идентификатор, человекочитаемая подпись из <c>xs:documentation</c> и список имён дочерних элементов.
+/// </summary>
+public sealed record SchemaChoiceBranch(
+    string Id,
+    string Label,
+    IReadOnlyList<string> Elements);
+
+/// <summary>
+/// [fix(form-validation)] Обобщённое описание группы <c>xs:choice</c> из XSD:
+/// родительский путь, признак повторяемости (<c>maxOccurs &gt; 1</c>), обязательности и список веток.
+/// </summary>
+public sealed record SchemaChoiceGroup(
+    string ParentPath,
+    bool Repeatable,
+    bool Required,
+    IReadOnlyList<SchemaChoiceBranch> Branches);
+
+/// <summary>
 /// Скомпилированный комплект схемы: набор XSD, порядок элементов по
 /// <c>xs:sequence</c> и перечисления для проверки значений.
 /// </summary>
@@ -27,6 +46,7 @@ public sealed class CompiledSchema
         IReadOnlySet<string> optionalPaths,
         IReadOnlyDictionary<string, string[]> requiredChildren,
         IReadOnlyDictionary<string, string[]> choiceGroups,
+        IReadOnlyList<SchemaChoiceGroup> choiceSpecs,
         IReadOnlyDictionary<string, string> defaultValues,
         IReadOnlyDictionary<string, string> patterns)
     {
@@ -39,6 +59,7 @@ public sealed class CompiledSchema
         OptionalPaths = optionalPaths;
         RequiredChildren = requiredChildren;
         ChoiceGroups = choiceGroups;
+        ChoiceSpecs = choiceSpecs;
         DefaultValues = defaultValues;
         Patterns = patterns;
     }
@@ -65,6 +86,9 @@ public sealed class CompiledSchema
     public IReadOnlyDictionary<string, string[]> RequiredChildren { get; }
 
     public IReadOnlyDictionary<string, string[]> ChoiceGroups { get; }
+
+    // [fix(form-validation)] Полные спецификации всех xs:choice схемы (одиночных и повторяющихся) для универсальной работы без хардкода.
+    public IReadOnlyList<SchemaChoiceGroup> ChoiceSpecs { get; }
 
     public IReadOnlyDictionary<string, string> DefaultValues { get; }
 
@@ -117,6 +141,7 @@ public sealed class CompiledSchema
         var optionalPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var requiredChildren = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
         var choiceGroups = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        var choiceSpecs = new List<SchemaChoiceGroup>();
         var defaultValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var patterns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -126,12 +151,14 @@ public sealed class CompiledSchema
             Collect(
                 global,
                 string.Empty,
+                parentRepeatable: false,
                 order,
                 enumerations,
                 repeatablePaths,
                 optionalPaths,
                 requiredChildren,
                 choiceGroups,
+                choiceSpecs,
                 defaultValues,
                 patterns,
                 []);
@@ -146,6 +173,7 @@ public sealed class CompiledSchema
             optionalPaths,
             requiredChildren,
             choiceGroups,
+            choiceSpecs,
             defaultValues,
             patterns);
     }
@@ -161,16 +189,19 @@ public sealed class CompiledSchema
         Enumerations.TryGetValue(path, out var values) ? values : null;
 
     // [fix(form-validation)] Обход с защитой от циклов по стеку типов (activeTypes), а не по глобальному HashSet<XmlSchemaElement>,
-    // чтобы повторно используемые сложные типы (tObjectAddress, tMainTEI, TLegal и др.) индексировались по всем путям.
+    // чтобы повторно используемые сложные типы (tObjectAddress, tMainTEI, TLegal и др.) индексировались по всем путям,
+    // а повторяемость наследуется и от родительских xs:choice/xs:sequence с maxOccurs > 1 (FinanceSource, DesignerNote).
     private static void Collect(
         XmlSchemaElement element,
         string parentPath,
+        bool parentRepeatable,
         Dictionary<string, string[]> order,
         Dictionary<string, HashSet<string>> enumerations,
         HashSet<string> repeatablePaths,
         HashSet<string> optionalPaths,
         Dictionary<string, string[]> requiredChildren,
         Dictionary<string, string[]> choiceGroups,
+        List<SchemaChoiceGroup> choiceSpecs,
         Dictionary<string, string> defaultValues,
         Dictionary<string, string> patterns,
         HashSet<XmlSchemaType> activeTypes)
@@ -182,7 +213,7 @@ public sealed class CompiledSchema
 
         var path = $"{parentPath}/{name}";
 
-        if (element.MaxOccurs > 1 || string.Equals(element.MaxOccursString, "unbounded", StringComparison.OrdinalIgnoreCase))
+        if (parentRepeatable || IsRepeatableParticle(element))
             repeatablePaths.Add(path);
 
         if (element.MinOccurs == 0)
@@ -222,16 +253,16 @@ public sealed class CompiledSchema
                     patterns[attrPath] = attrPattern;
             }
 
-            var children = ChildrenOf(content);
+            var children = ChildrenWithRepeatability(content);
 
             if (children.Count == 0)
                 return;
 
-            order[path] = children.Select(child => ChildName(child)).Where(n => n.Length > 0).ToArray();
+            order[path] = children.Select(item => ChildName(item.Element)).Where(n => n.Length > 0).ToArray();
 
             var reqNames = new List<string>();
             var choiceNames = new List<string>();
-            CollectStructure(content.ContentTypeParticle, inChoice: false, reqNames, choiceNames);
+            CollectStructure(content.ContentTypeParticle, path, inChoice: false, parentRepeatable: false, reqNames, choiceNames, choiceSpecs);
 
             if (reqNames.Count > 0)
                 requiredChildren[path] = reqNames.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -239,16 +270,18 @@ public sealed class CompiledSchema
             if (choiceNames.Count > 1)
                 choiceGroups[path] = choiceNames.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
-            foreach (var child in children)
+            foreach (var (child, childRepeatable) in children)
                 Collect(
                     child,
                     path,
+                    childRepeatable,
                     order,
                     enumerations,
                     repeatablePaths,
                     optionalPaths,
                     requiredChildren,
                     choiceGroups,
+                    choiceSpecs,
                     defaultValues,
                     patterns,
                     activeTypes);
@@ -259,14 +292,21 @@ public sealed class CompiledSchema
         }
     }
 
+    private static bool IsRepeatableParticle(XmlSchemaParticle particle) =>
+        particle.MaxOccurs > 1
+        || string.Equals(particle.MaxOccursString, "unbounded", StringComparison.OrdinalIgnoreCase);
+
     private static string ChildName(XmlSchemaElement element) =>
         element.RefName.Name.Length > 0 ? element.RefName.Name : element.Name ?? string.Empty;
 
     private static void CollectStructure(
         XmlSchemaParticle? particle,
+        string parentPath,
         bool inChoice,
+        bool parentRepeatable,
         List<string> requiredChildren,
-        List<string> choiceOptions)
+        List<string> choiceOptions,
+        List<SchemaChoiceGroup> choiceSpecs)
     {
         switch (particle)
         {
@@ -285,22 +325,137 @@ public sealed class CompiledSchema
 
             case XmlSchemaChoice choice:
             {
+                var isRepeatable = parentRepeatable || IsRepeatableParticle(choice);
+                var branches = new List<SchemaChoiceBranch>();
                 var localOptions = new List<string>();
-                foreach (var item in choice.Items.OfType<XmlSchemaParticle>())
-                    CollectStructure(item, inChoice: true, requiredChildren, localOptions);
 
-                if (localOptions.Count > 1)
-                    choiceOptions.AddRange(localOptions);
+                foreach (var item in choice.Items.OfType<XmlSchemaParticle>())
+                {
+                    var branchElements = new List<XmlSchemaElement>();
+                    Flatten(item, branchElements);
+                    var names = branchElements
+                        .Select(ChildName)
+                        .Where(n => n.Length > 0)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+
+                    if (names.Length == 0)
+                        continue;
+
+                    localOptions.AddRange(names);
+                    var id = string.Join("+", names);
+                    var label = BuildBranchLabel(item, branchElements, names);
+                    branches.Add(new SchemaChoiceBranch(id, label, names));
+                }
+
+                if (branches.Count > 1)
+                {
+                    choiceSpecs.Add(new SchemaChoiceGroup(
+                        parentPath,
+                        Repeatable: isRepeatable,
+                        Required: choice.MinOccurs > 0,
+                        Branches: branches));
+
+                    if (!isRepeatable)
+                        choiceOptions.AddRange(localOptions);
+                }
                 break;
             }
 
             case XmlSchemaGroupBase group:
+            {
+                var nextRep = parentRepeatable || IsRepeatableParticle(group);
                 foreach (var item in group.Items.OfType<XmlSchemaParticle>())
-                    CollectStructure(item, inChoice, requiredChildren, choiceOptions);
+                    CollectStructure(item, parentPath, inChoice, nextRep, requiredChildren, choiceOptions, choiceSpecs);
                 break;
+            }
 
             case XmlSchemaGroupRef { Particle: { } inner }:
-                CollectStructure(inner, inChoice, requiredChildren, choiceOptions);
+                CollectStructure(inner, parentPath, inChoice, parentRepeatable, requiredChildren, choiceOptions, choiceSpecs);
+                break;
+        }
+    }
+
+    private static string BuildBranchLabel(
+        XmlSchemaParticle item,
+        IReadOnlyList<XmlSchemaElement> elements,
+        IReadOnlyList<string> names)
+    {
+        if (item is XmlSchemaElement single)
+            return ConciseDocumentation(single, maxLength: 56) ?? names[0];
+
+        var seqDoc = ConciseDocumentation(item, maxLength: 56);
+        if (!string.IsNullOrWhiteSpace(seqDoc))
+            return seqDoc;
+
+        var first = elements.Count > 0 ? ConciseDocumentation(elements[0], maxLength: 42) : null;
+        if (!string.IsNullOrWhiteSpace(first))
+            return elements.Count > 1 ? $"{first} (+{elements.Count - 1})" : first;
+
+        return string.Join(" / ", names);
+    }
+
+    private static string? ConciseDocumentation(XmlSchemaAnnotated? annotated, int maxLength = 56)
+    {
+        if (annotated?.Annotation is not { } annotation)
+            return null;
+
+        foreach (var doc in annotation.Items.OfType<XmlSchemaDocumentation>())
+        {
+            var raw = string.Concat((doc.Markup ?? []).Select(node => node?.InnerText ?? string.Empty));
+            var normalized = string.Join(' ', raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            if (normalized.Length == 0)
+                continue;
+
+            var dot = normalized.IndexOf('.');
+            var first = dot > 6 && dot <= maxLength ? normalized[..dot].Trim() : normalized;
+            var comma = first.IndexOf(',');
+            if (first.Length > maxLength && comma > 10 && comma <= maxLength)
+                first = first[..comma].Trim();
+            if (first.Length > maxLength)
+                first = first[..(maxLength - 1)].TrimEnd() + "…";
+            return first;
+        }
+
+        return null;
+    }
+
+    private static List<(XmlSchemaElement Element, bool Repeatable)> ChildrenWithRepeatability(XmlSchemaComplexType? type)
+    {
+        var result = new List<(XmlSchemaElement, bool)>();
+
+        if (type?.ContentTypeParticle is null)
+            return result;
+
+        FlattenWithRepeatability(type.ContentTypeParticle, parentRepeatable: false, result);
+        return result;
+    }
+
+    private static void FlattenWithRepeatability(
+        XmlSchemaParticle particle,
+        bool parentRepeatable,
+        List<(XmlSchemaElement Element, bool Repeatable)> result)
+    {
+        switch (particle)
+        {
+            case XmlSchemaElement element:
+            {
+                var name = ChildName(element);
+                if (!string.IsNullOrEmpty(name))
+                    result.Add((element, parentRepeatable || IsRepeatableParticle(element)));
+                break;
+            }
+
+            case XmlSchemaGroupBase group:
+            {
+                var nextRep = parentRepeatable || IsRepeatableParticle(group);
+                foreach (var item in group.Items.OfType<XmlSchemaParticle>())
+                    FlattenWithRepeatability(item, nextRep, result);
+                break;
+            }
+
+            case XmlSchemaGroupRef { Particle: { } inner }:
+                FlattenWithRepeatability(inner, parentRepeatable, result);
                 break;
         }
     }

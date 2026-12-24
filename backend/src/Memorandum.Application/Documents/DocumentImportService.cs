@@ -166,21 +166,22 @@ public sealed class DocumentImportService(
             || objDesc.ValueKind != JsonValueKind.Object)
             return;
 
-        string? branchName = null;
+        // [fix(form-validation)] Определяем тип объекта по дочернему узлу ObjectDescription через ObjectDescriptionScope.ParseBranchKind без хардкода списка веток.
+        ObjectKind? detectedKind = null;
         JsonElement branchNode = default;
 
-        foreach (var candidate in new[] { "NonIndustrialObject", "IndustrialObject", "LinearObject" })
+        foreach (var prop in objDesc.EnumerateObject())
         {
-            if (DocumentFields.TryGetPropertyIgnoreCase(objDesc, candidate, out var node)
-                && DocumentFields.HasAnyScalarValue(node))
+            if (ObjectDescriptionScope.ParseBranchKind(prop.Name) is { } parsedKind
+                && DocumentFields.HasAnyScalarValue(prop.Value))
             {
-                branchName = candidate;
-                branchNode = node;
+                detectedKind = parsedKind;
+                branchNode = prop.Value;
                 break;
             }
         }
 
-        if (branchName is null || ObjectDescriptionScope.ParseBranchKind(branchName) is not { } kind)
+        if (detectedKind is not { } kind)
             return;
 
         var objName = DocumentFields.TryGetPropertyIgnoreCase(branchNode, "Name", out var nameNode) && nameNode.ValueKind == JsonValueKind.String

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Memorandum.Application.Documents.Xml;
 using Memorandum.Domain.Projects;
 using Memorandum.Domain.Schemas;
 
@@ -317,18 +318,16 @@ internal static class DocumentFields
 }
 
 /// <summary>
-/// [fix(form-validation)] Единое определение активной ветки xs:choice в ObjectDescription
-/// (NonIndustrialObject / IndustrialObject / LinearObject) по типу объекта документа.
+/// [fix(form-validation)] Универсальное разрешение активных веток <c>xs:choice</c> по метаданным
+/// <see cref="CompiledSchema.ChoiceSpecs"/> без хардкода имён элементов конкретной схемы.
+/// Для choice-группы, чьи ветки совпадают с доменным <see cref="ObjectKind"/>
+/// (<c>NonIndustrialObject</c> / <c>IndustrialObject</c> / <c>LinearObject</c>), активная ветка
+/// синхронизируется с типом объекта документа; для остальных одиночных <c>xs:choice</c>
+/// (например, <c>Owner</c> → <c>Organization</c> / <c>ForeignOrganization</c> или произвольный choice новой XSD)
+/// активная ветка определяется по заполненным данным JSON.
 /// </summary>
 internal static class ObjectDescriptionScope
 {
-    private static readonly string[] Branches =
-    [
-        "NonIndustrialObject",
-        "IndustrialObject",
-        "LinearObject",
-    ];
-
     public static string BranchName(ObjectKind kind) => kind switch
     {
         ObjectKind.Industrial => "IndustrialObject",
@@ -344,6 +343,14 @@ internal static class ObjectDescriptionScope
         _ => null,
     };
 
+    /// <summary>Определяет, что группа xs:choice соответствует выбору доменного типа объекта (ObjectKind).</summary>
+    public static bool IsObjectKindChoice(SchemaChoiceGroup group) =>
+        !group.Repeatable
+        && group.Branches.Count >= 2
+        && group.Branches.All(branch =>
+            branch.Elements.Count == 1
+            && ParseBranchKind(branch.Elements[0]) is not null);
+
     public static string? BranchOfField(SchemaField field) =>
         BranchOfPath(field.XmlPath) ?? BranchOfPath(field.FieldId);
 
@@ -352,15 +359,14 @@ internal static class ObjectDescriptionScope
         if (string.IsNullOrWhiteSpace(path))
             return null;
 
-        foreach (var branch in Branches)
+        var segments = path.Contains('/')
+            ? path.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            : path.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        foreach (var seg in segments)
         {
-            if (path.Contains($"/ObjectDescription/{branch}/", StringComparison.OrdinalIgnoreCase)
-                || path.EndsWith($"/ObjectDescription/{branch}", StringComparison.OrdinalIgnoreCase)
-                || path.Contains($".ObjectDescription.{branch}.", StringComparison.OrdinalIgnoreCase)
-                || path.EndsWith($".ObjectDescription.{branch}", StringComparison.OrdinalIgnoreCase))
-            {
-                return branch;
-            }
+            if (ParseBranchKind(seg) is not null)
+                return seg;
         }
 
         return null;
@@ -373,33 +379,115 @@ internal static class ObjectDescriptionScope
 
         if (sectionData is { ValueKind: JsonValueKind.Object } data)
         {
-            var effective = DocumentFields.TryGetPropertyIgnoreCase(data, "Construction", out var wrapped)
-                            && wrapped.ValueKind == JsonValueKind.Object
-                ? wrapped
-                : data;
+            var effective = DocumentFields.UnwrapSectionRoot(data, "Construction");
 
             if (DocumentFields.TryGet(effective, "ObjectDescription", out var objDesc)
                 && objDesc.ValueKind == JsonValueKind.Object)
             {
-                foreach (var branch in Branches)
+                foreach (var prop in objDesc.EnumerateObject())
                 {
-                    if (DocumentFields.TryGetPropertyIgnoreCase(objDesc, branch, out var branchNode)
-                        && DocumentFields.HasAnyScalarValue(branchNode))
-                        return branch;
+                    if (ParseBranchKind(prop.Name) is not null && DocumentFields.HasAnyScalarValue(prop.Value))
+                        return prop.Name;
                 }
             }
         }
 
-        return "NonIndustrialObject";
+        return BranchName(ObjectKind.NonIndustrial);
     }
 
-    public static bool IsInactiveBranch(SchemaField field, ObjectKind? objectKind, JsonElement? sectionData = null)
+    public static bool IsInactiveBranch(
+        SchemaField field,
+        ObjectKind? objectKind,
+        JsonElement? sectionData = null,
+        CompiledSchema? compiled = null,
+        string? sectionCode = null)
     {
+        var xmlPath = field.XmlPath;
+        if (compiled is { ChoiceSpecs.Count: > 0 } && !string.IsNullOrWhiteSpace(xmlPath))
+            return IsInactivePath(xmlPath, compiled, objectKind, sectionData, sectionCode ?? field.Section);
+
         var branch = BranchOfField(field);
         if (branch is null)
             return false;
 
         var active = ResolveActiveBranch(objectKind, sectionData);
         return !string.Equals(branch, active, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Проверяет, лежит ли путь <paramref name="xmlPath"/> в неактивной ветке любого одиночного <c>xs:choice</c>.
+    /// </summary>
+    public static bool IsInactivePath(
+        string xmlPath,
+        CompiledSchema compiled,
+        ObjectKind? objectKind,
+        JsonElement? sectionData,
+        string? sectionCode)
+    {
+        var normalized = "/" + xmlPath.Trim().Trim('/');
+
+        foreach (var group in compiled.ChoiceSpecs)
+        {
+            if (group.Repeatable)
+                continue;
+
+            var parentPrefix = "/" + group.ParentPath.Trim().Trim('/') + "/";
+            if (!normalized.StartsWith(parentPrefix, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var remainder = normalized[parentPrefix.Length..];
+            var slash = remainder.IndexOf('/');
+            var directChild = slash >= 0 ? remainder[..slash] : remainder;
+            if (directChild.Length == 0 || directChild.StartsWith('@') || directChild == "#text")
+                continue;
+
+            var ownerBranch = group.Branches.FirstOrDefault(b =>
+                b.Elements.Any(el => string.Equals(el, directChild, StringComparison.OrdinalIgnoreCase)));
+            if (ownerBranch is null)
+                continue;
+
+            if (IsObjectKindChoice(group))
+            {
+                var activeName = ResolveActiveBranch(objectKind, sectionData);
+                if (!ownerBranch.Elements.Any(el => string.Equals(el, activeName, StringComparison.OrdinalIgnoreCase)))
+                    return true;
+                continue;
+            }
+
+            // Для остальных одиночных xs:choice (Owner и произвольные choice других XSD):
+            // ветка неактивна, если она пуста во всех экземплярах родителя, а другая ветка того же choice заполнена.
+            if (sectionData is { ValueKind: JsonValueKind.Object } data)
+            {
+                var containerDotPath = group.ParentPath.Trim('/').Replace('/', '.');
+                var instances = DocumentFields.GetContainerInstances(data, sectionCode ?? string.Empty, containerDotPath);
+                if (instances.Count == 0)
+                    continue;
+
+                var ownerFilled = false;
+                var otherFilled = false;
+
+                foreach (var inst in instances)
+                {
+                    foreach (var branch in group.Branches)
+                    {
+                        var branchHasData = branch.Elements.Any(el =>
+                            DocumentFields.TryGetPropertyIgnoreCase(inst, el, out var childVal)
+                            && DocumentFields.HasAnyScalarValue(childVal));
+                        if (!branchHasData)
+                            continue;
+
+                        if (ReferenceEquals(branch, ownerBranch))
+                            ownerFilled = true;
+                        else
+                            otherFilled = true;
+                    }
+                }
+
+                if (!ownerFilled && otherFilled)
+                    return true;
+            }
+        }
+
+        return false;
     }
 }

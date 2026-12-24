@@ -1,4 +1,10 @@
-import type { FormField, FormManifest, FormSection } from '@/api';
+import type {
+  FormChoiceBranchSpec,
+  FormChoiceGroupSpec,
+  FormField,
+  FormManifest,
+  FormSection,
+} from '@/api';
 
 export type SectionValues = Record<string, unknown>;
 
@@ -38,6 +44,7 @@ export interface SectionFieldTree {
 export interface GroupTreeOptions {
   repeatablePaths?: readonly string[] | null;
   activeObjectBranch?: string | null;
+  choiceSpecs?: readonly FormChoiceGroupSpec[] | null;
 }
 
 export type ObjectBranchName = 'NonIndustrialObject' | 'IndustrialObject' | 'LinearObject';
@@ -62,6 +69,106 @@ export function branchToObjectKind(branch: ObjectBranchName): 'NonIndustrial' | 
     default:
       return 'NonIndustrial';
   }
+}
+
+export function parseObjectKindBranch(elementName: string | null | undefined): 'NonIndustrial' | 'Industrial' | 'Linear' | null {
+  switch ((elementName ?? '').trim().toLowerCase()) {
+    case 'industrialobject':
+      return 'Industrial';
+    case 'linearobject':
+      return 'Linear';
+    case 'nonindustrialobject':
+      return 'NonIndustrial';
+    default:
+      return null;
+  }
+}
+
+/** Определяет, что xs:choice соответствует выбору доменного типа объекта (ObjectKind). */
+export function isObjectKindChoiceSpec(spec: FormChoiceGroupSpec): boolean {
+  return (
+    !spec.repeatable &&
+    spec.branches.length >= 2 &&
+    spec.branches.every(
+      (branch) => branch.elements.length === 1 && parseObjectKindBranch(branch.elements[0]) !== null
+    )
+  );
+}
+
+/** Ищет спецификацию одиночного xs:choice для узла дерева по его storagePath. */
+export function findChoiceSpecForNode(
+  sectionCode: string,
+  storagePath: string,
+  choiceSpecs?: readonly FormChoiceGroupSpec[] | null
+): FormChoiceGroupSpec | null {
+  if (!choiceSpecs || choiceSpecs.length === 0 || !storagePath) return null;
+  const lowerSec = sectionCode.trim().toLowerCase();
+  const target = storagePath.trim().toLowerCase();
+
+  for (const spec of choiceSpecs) {
+    if (spec.repeatable) continue;
+    const segs = spec.parentPath.split('/').filter(Boolean);
+    if (segs.length === 0) continue;
+    const stripped = lowerSec && segs[0].toLowerCase() === lowerSec ? segs.slice(1) : segs;
+    const dotPath = stripped.join('.').toLowerCase();
+    const fullDotPath = segs.join('.').toLowerCase();
+    if (dotPath === target || fullDotPath === target) {
+      return spec;
+    }
+  }
+  return null;
+}
+
+/** Возвращает короткую подпись ветки xs:choice: из XSD-документации или словаря сегментов. */
+export function formatChoiceBranchLabel(branch: FormChoiceBranchSpec): string {
+  if (branch.elements.length === 1) {
+    const known = KNOWN_XML_GROUP_TITLES[branch.elements[0].toLowerCase()];
+    if (known) return known;
+  }
+  const raw = branch.label?.trim();
+  if (raw) return raw;
+  return branch.elements.map((el) => humanizeGroupSegment(el)).join(' / ');
+}
+
+/** Вычисляет активную ветку одиночного xs:choice по заполненным данным JSON-контейнера. */
+export function resolveActiveChoiceBranchId(
+  spec: FormChoiceGroupSpec,
+  containerValues: SectionValues,
+  nodeStoragePath: string,
+  baseStoragePath: string
+): string {
+  const relParent = relativeStoragePath(nodeStoragePath, baseStoragePath);
+  const parentObjRaw = relParent ? tryNestedPath(containerValues, relParent).value : containerValues;
+  const parentObj =
+    parentObjRaw && typeof parentObjRaw === 'object' && !Array.isArray(parentObjRaw)
+      ? (parentObjRaw as SectionValues)
+      : {};
+
+  for (const branch of spec.branches) {
+    const hasData = branch.elements.some((el) => {
+      const hit = getPropertyIgnoreCase(parentObj, el);
+      return hit.found && isValueFilled(hit.value);
+    });
+    if (hasData) return branch.id;
+  }
+
+  return spec.branches[0]?.id ?? '';
+}
+
+/** Очищает все JSON-ключи указанных дочерних элементов внутри узла choice. */
+export function clearChoiceBranchElements(
+  containerValues: SectionValues,
+  nodeStoragePath: string,
+  baseStoragePath: string,
+  elements: readonly string[]
+): SectionValues {
+  const relParent = relativeStoragePath(nodeStoragePath, baseStoragePath);
+  let next = containerValues;
+  for (const el of elements) {
+    const relKey = relParent ? `${relParent}.${el}` : el;
+    next = writeRelativeValue(next, relKey, undefined);
+  }
+  return next;
 }
 
 export function parseSectionJson(
@@ -359,9 +466,10 @@ export function isValueFilled(value: unknown): boolean {
 export function isSectionComplete(
   section: FormSection,
   values: SectionValues,
-  activeObjectBranch?: string | null
+  activeObjectBranch?: string | null,
+  choiceSpecs?: readonly FormChoiceGroupSpec[] | null
 ): boolean {
-  const visibleFields = filterFieldsByObjectBranch(section.fields, activeObjectBranch);
+  const visibleFields = filterFieldsByObjectBranch(section.fields, activeObjectBranch, choiceSpecs);
   if (visibleFields.length === 0) return false;
   const requiredFields = visibleFields.filter((f) => f.required);
   if (requiredFields.length > 0) {
@@ -470,24 +578,47 @@ const KNOWN_XML_GROUP_TITLES: Record<string, string> = {
   author: 'Разработчик',
 };
 
-const OBJECT_BRANCHES = ['NonIndustrialObject', 'IndustrialObject', 'LinearObject'] as const;
-
-/** Отфильтровывает поля неактивных веток xs:choice внутри ObjectDescription. */
+/**
+ * Универсально отфильтровывает поля неактивных веток xs:choice, синхронизированных с доменным типом объекта (ObjectKind).
+ * При наличии choiceSpecs опирается на спецификацию XSD, без хардкода имён веток.
+ */
 export function filterFieldsByObjectBranch(
   fields: FormField[],
-  activeObjectBranch?: string | null
+  activeObjectBranch?: string | null,
+  choiceSpecs?: readonly FormChoiceGroupSpec[] | null
 ): FormField[] {
   if (!activeObjectBranch) return fields;
   const activeLower = activeObjectBranch.toLowerCase();
+
+  const objectKindSpecs = (choiceSpecs ?? []).filter(isObjectKindChoiceSpec);
+  if (objectKindSpecs.length > 0) {
+    return fields.filter((field) => {
+      const xp = (field.xmlPath ?? '').trim();
+      if (!xp) return true;
+      const normXp = `/${xp.replace(/^\/+|\/+$/g, '')}`.toLowerCase();
+      for (const spec of objectKindSpecs) {
+        const parentPrefix = `/${spec.parentPath.replace(/^\/+|\/+$/g, '')}/`.toLowerCase();
+        if (!normXp.startsWith(parentPrefix)) continue;
+        const remainder = normXp.slice(parentPrefix.length);
+        const childSeg = remainder.split('/')[0];
+        const belongsToChoice = spec.branches.some((b) =>
+          b.elements.some((el) => el.toLowerCase() === childSeg)
+        );
+        if (belongsToChoice) {
+          return childSeg === activeLower;
+        }
+      }
+      return true;
+    });
+  }
+
   return fields.filter((field) => {
-    const haystack = `${field.xmlPath ?? ''} ${field.fieldId}`.toLowerCase();
-    for (const branch of OBJECT_BRANCHES) {
-      const bLower = branch.toLowerCase();
-      if (
-        haystack.includes(`/objectdescription/${bLower}/`) ||
-        haystack.includes(`.objectdescription.${bLower}.`)
-      ) {
-        return bLower === activeLower;
+    const segs = field.xmlPath
+      ? field.xmlPath.split('/').filter(Boolean)
+      : field.fieldId.split('.').filter(Boolean);
+    for (const seg of segs) {
+      if (parseObjectKindBranch(seg) !== null) {
+        return seg.toLowerCase() === activeLower;
       }
     }
     return true;
@@ -508,11 +639,30 @@ export function humanizeGroupSegment(segment: string): string {
     .trim();
 }
 
-function resolveGroupSegments(sectionCode: string, rawGroup: string | null | undefined): string[] {
-  const trimmed = rawGroup?.trim();
+function resolveGroupSegments(
+  sectionCode: string,
+  field: Pick<FormField, 'fieldId' | 'group' | 'xmlPath'>
+): string[] {
+  const lowerSection = sectionCode.trim().toLowerCase();
+  const trimmed = field.group?.trim() ?? '';
+
+  // Для глубоких XSD-путей (>100 символов, где group/fieldId усекаются на сервере)
+  // восстанавливаем полную иерархию из xmlPath (до 500 символов).
+  const xmlSegs = (field.xmlPath ?? '').split('/').filter(Boolean);
+  if (xmlSegs.length >= 2) {
+    const xmlParentSegs = xmlSegs.slice(0, -1);
+    const xmlMatchesSection =
+      lowerSection.length > 0 && xmlParentSegs[0]?.toLowerCase() === lowerSection;
+    const isTruncatedGroup = trimmed.length >= 96 || field.fieldId.includes('~');
+    const isHierarchicalGroup = trimmed.length > 0 && HIERARCHICAL_GROUP_RE.test(trimmed);
+
+    if (xmlMatchesSection && (isTruncatedGroup || (isHierarchicalGroup && xmlParentSegs.length > trimmed.split('.').length))) {
+      return xmlParentSegs.slice(1);
+    }
+  }
+
   if (!trimmed) return [];
 
-  const lowerSection = sectionCode.trim().toLowerCase();
   if (lowerSection && trimmed.toLowerCase() === lowerSection) {
     return [];
   }
@@ -615,11 +765,15 @@ export function buildSectionGroupTree(
   const childMaps = new WeakMap<FieldGroupNode, Map<string, FieldGroupNode>>();
   const repeatableSet = buildRepeatableLookup(sectionCode, options?.repeatablePaths);
 
-  const filtered = filterFieldsByObjectBranch(fields, options?.activeObjectBranch);
+  const filtered = filterFieldsByObjectBranch(
+    fields,
+    options?.activeObjectBranch,
+    options?.choiceSpecs
+  );
   const sorted = [...filtered].sort((a, b) => a.sortOrder - b.sortOrder);
 
   for (const field of sorted) {
-    const segments = resolveGroupSegments(sectionCode, field.group);
+    const segments = resolveGroupSegments(sectionCode, field);
     if (segments.length === 0) {
       rootFields.push(field);
       continue;
@@ -847,49 +1001,134 @@ function toNumericBounds(field: FormField): { min: number | null; max: number | 
   let min = field.min ?? null;
   let max = field.max ?? null;
   const leaf = canonicalFieldPath(field).split('.').pop()?.toLowerCase() ?? '';
-  if (leaf === 'latitude') {
-    min = min ?? -90;
-    max = max ?? 90;
-  } else if (leaf === 'longitude') {
-    min = min ?? -180;
-    max = max ?? 180;
+  switch (leaf) {
+    case 'latitude':
+      min = min ?? -90;
+      max = max ?? 90;
+      break;
+    case 'longitude':
+      min = min ?? -180;
+      max = max ?? 180;
+      break;
+    case 'sourceratio':
+      min = min ?? 0;
+      max = max ?? 100;
+      break;
+    case 'month':
+      min = min ?? 1;
+      max = max ?? 12;
+      break;
+    case 'day':
+      min = min ?? 1;
+      max = max ?? 31;
+      break;
+    case 'year':
+      min = min ?? 1900;
+      max = max ?? 2100;
+      break;
   }
   return { min, max };
 }
 
+function isValidEmailValue(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed.length < 5 || /\s/.test(trimmed)) return false;
+  const at = trimmed.indexOf('@');
+  if (at <= 0 || at !== trimmed.lastIndexOf('@') || at === trimmed.length - 1) return false;
+  const domain = trimmed.slice(at + 1);
+  const dot = domain.lastIndexOf('.');
+  return dot > 0 && dot < domain.length - 1;
+}
+
+function findPatternForField(
+  field: FormField,
+  patterns?: Record<string, string> | null
+): string | null {
+  if (!patterns || !field.xmlPath) return null;
+  if (field.xmlPath in patterns) return patterns[field.xmlPath];
+  const lower = field.xmlPath.toLowerCase();
+  for (const [k, v] of Object.entries(patterns)) {
+    if (k.toLowerCase() === lower) return v;
+  }
+  return null;
+}
+
+function matchesXsdPatternClient(value: string, pattern: string): boolean {
+  if (pattern === '(\\s*[^\\s]\\s*)+') return true;
+  try {
+    return new RegExp(`^(?:${pattern})$`).test(value);
+  } catch {
+    return true;
+  }
+}
+
 /**
- * Мгновенная клиентская проверка сроков строительства, числовых границ (координаты, годы, месяцы)
- * и частично заполненных парных блоков (Coordinates, PriceZone) до ответа сервера.
+ * Мгновенная клиентская проверка сроков строительства, числовых границ, XSD-шаблонов pattern,
+ * формата email, частично заполненных парных блоков (Coordinates, PriceZone) и взаимоисключений xs:choice.
  */
 export function computeClientFieldErrors(
   sections: FormSection[],
   sectionData: Record<string, SectionValues>,
   activeObjectBranch?: string | null,
-  _manifest?: FormManifest | null
+  manifest?: FormManifest | null
 ): Record<string, string> {
   const errors: Record<string, string> = {};
+  const choiceSpecs = manifest?.choiceSpecs ?? null;
+  const patterns = manifest?.patterns ?? null;
 
   for (const section of sections) {
     const secKey = section.code.toLowerCase();
     const values = sectionData[secKey] ?? {};
-    const visibleFields = filterFieldsByObjectBranch(section.fields, activeObjectBranch);
+    const visibleFields = filterFieldsByObjectBranch(section.fields, activeObjectBranch, choiceSpecs);
 
-    // 1. Числовые диапазоны (широта -90..90, долгота -180..180, год/месяц/квартал/день и др.)
+    // 1. Числовые диапазоны, email и регулярные ограничения xs:pattern из XSD
     for (const field of visibleFields) {
-      if (field.kind !== 'Number' || isSchemaVersionField(field)) continue;
-      const { min, max } = toNumericBounds(field);
-      if (min === null && max === null) continue;
       const raw = readFieldValue(values, section.code, canonicalFieldPath(field));
       if (!isValueFilled(raw)) continue;
-      const num = typeof raw === 'number' ? raw : Number(String(raw).replace(/\s+/g, '').replace(',', '.'));
-      if (!Number.isFinite(num)) continue;
-      if ((min !== null && num < min) || (max !== null && num > max)) {
-        errors[`${secKey}::${field.fieldId.toLowerCase()}`] =
-          `Значение должно быть в диапазоне от ${min ?? '—'} до ${max ?? '—'}.`;
+
+      const rawItems = Array.isArray(raw) ? raw : [raw];
+      const errKey = `${secKey}::${field.fieldId.toLowerCase()}`;
+
+      if (field.kind === 'Number' && !isSchemaVersionField(field)) {
+        const { min, max } = toNumericBounds(field);
+        if (min !== null || max !== null) {
+          for (const item of rawItems) {
+            const num = typeof item === 'number' ? item : Number(String(item).replace(/\s+/g, '').replace(',', '.'));
+            if (!Number.isFinite(num)) continue;
+            if ((min !== null && num < min) || (max !== null && num > max)) {
+              errors[errKey] = `Значение должно быть в диапазоне от ${min ?? '—'} до ${max ?? '—'}.`;
+              break;
+            }
+          }
+        }
+      }
+
+      if (!errors[errKey] && field.format?.toLowerCase() === 'email') {
+        for (const item of rawItems) {
+          if (!isValidEmailValue(String(item))) {
+            errors[errKey] = 'Введите корректный адрес электронной почты (например, info@company.ru).';
+            break;
+          }
+        }
+      }
+
+      if (!errors[errKey] && patterns) {
+        const pattern = findPatternForField(field, patterns);
+        if (pattern) {
+          for (const item of rawItems) {
+            const str = String(item).trim();
+            if (str && !matchesXsdPatternClient(str, pattern)) {
+              errors[errKey] = field.hint
+                ? `Неверный формат: ${field.hint}`
+                : 'Значение не соответствует шаблону схемы XSD.';
+              break;
+            }
+          }
+        }
       }
     }
 
-    // 2. Хронология сроков строительства (BeginDate <= EndDate <= OperationDate)
+    // 2. Хронология сроков строительства (BeginDate <= EndDate <= OperationDate; все три даты в XSD опциональны: minOccurs=0)
     const dateGroups = new Map<string, FormField[]>();
     for (const field of visibleFields) {
       if (field.group?.toLowerCase().endsWith('constructiondates')) {
@@ -919,17 +1158,6 @@ export function computeClientFieldErrors(
         errors[`${secKey}::${opField.fieldId.toLowerCase()}`] =
           'Дата ввода в эксплуатацию не может быть раньше даты начала работ.';
       }
-      // В XSD tConstructionDates: при заполнении сроков EndDate и OperationDate обязательны.
-      if (beginVal || endVal || opVal) {
-        if (endField && !endVal) {
-          errors[`${secKey}::${endField.fieldId.toLowerCase()}`] =
-            'При указании сроков строительства заполните дату окончания работ.';
-        }
-        if (opField && !opVal) {
-          errors[`${secKey}::${opField.fieldId.toLowerCase()}`] =
-            'При указании сроков строительства заполните дату ввода в эксплуатацию.';
-        }
-      }
     }
 
     // 3. Частично заполненные опциональные парные блоки (Coordinates, PriceZone)
@@ -958,28 +1186,39 @@ export function computeClientFieldErrors(
       }
     }
 
-    // 4. Взаимоисключение xs:choice в схеме 01.07: общие характеристики объекта vs «Части объекта».
-    const hasSingleCharacteristics = visibleFields.some((f) => {
-      const lower = f.fieldId.toLowerCase();
-      if (!lower.includes('.objectdescription.') || lower.includes('.objectparts.')) return false;
-      if (
-        !lower.endsWith('.firedangercategory') &&
-        !lower.includes('.peoplepermanentstay.') &&
-        !lower.endsWith('.responsibilitylevel')
-      ) {
-        return false;
-      }
-      return isValueFilled(readFieldValue(values, section.code, canonicalFieldPath(f)));
-    });
-    if (hasSingleCharacteristics) {
-      const filledPartField = visibleFields.find((f) => {
-        const lower = f.fieldId.toLowerCase();
-        if (!lower.includes('.objectparts.')) return false;
-        return isValueFilled(readFieldValue(values, section.code, canonicalFieldPath(f)));
-      });
-      if (filledPartField) {
-        errors[`${secKey}::${filledPartField.fieldId.toLowerCase()}`] =
-          'Нельзя одновременно заполнять характеристики единого объекта и «Части объекта»: очистите один из вариантов.';
+    // 4. Универсальная проверка взаимоисключающих одиночных xs:choice из manifest.choiceSpecs
+    if (choiceSpecs && choiceSpecs.length > 0) {
+      for (const spec of choiceSpecs) {
+        if (spec.repeatable || isObjectKindChoiceSpec(spec)) continue;
+        const segs = spec.parentPath.split('/').filter(Boolean);
+        const stripped = segs[0]?.toLowerCase() === secKey ? segs.slice(1) : segs;
+        if (stripped.length === 0) continue;
+        const relParent = stripped.join('.');
+        const instances = readContainerItems(values, relParent);
+
+        for (const inst of instances) {
+          const filledBranches = spec.branches.filter((b) =>
+            b.elements.some((el) => {
+              const hit = getPropertyIgnoreCase(inst, el);
+              return hit.found && isValueFilled(hit.value);
+            })
+          );
+          if (filledBranches.length <= 1) continue;
+
+          const parentPrefix = `/${spec.parentPath.replace(/^\/+|\/+$/g, '')}/`.toLowerCase();
+          const conflictBranch = filledBranches[1];
+          const conflictField = visibleFields.find((f) => {
+            const xp = (f.xmlPath ?? '').toLowerCase();
+            return conflictBranch.elements.some(
+              (el) => xp.startsWith(`${parentPrefix}${el.toLowerCase()}/`) || xp === `${parentPrefix}${el.toLowerCase()}`
+            );
+          });
+          if (conflictField) {
+            const names = filledBranches.map(formatChoiceBranchLabel).join('» и «');
+            errors[`${secKey}::${conflictField.fieldId.toLowerCase()}`] =
+              `Нельзя одновременно заполнять «${names}»: оставьте один вариант.`;
+          }
+        }
       }
     }
   }

@@ -212,9 +212,13 @@ internal static partial class DocumentRuleSet
         foreach (var issue in ConstructionDatesRules(context))
             yield return issue;
 
-        // [fix(form-validation)] Взаимоисключение в схеме 01.07 (tNonIndustrialObject / tIndustrialObject / tLinearObject):
-        // нельзя одновременно заполнять общие характеристики объекта и «Части объекта» (xs:choice).
-        foreach (var issue in ObjectPartsExclusiveRules(context))
+        // [fix(form-validation)] Универсальная проверка взаимоисключения всех одиночных xs:choice схемы
+        // (заменяет захардкоженную проверку ObjectPartsExclusiveRules и работает для любой XSD, включая Owner и ObjectParts).
+        foreach (var issue in ChoiceMutualExclusionRules(context, compiled))
+            yield return issue;
+
+        // [fix(form-validation)] Уникальность имён файлов в составе проектной документации (раздел 7.13 PDF).
+        foreach (var issue in UniqueProjectDocumentFileNamesRules(context))
             yield return issue;
 
         // [fix(form-validation)] Проверка полей-справочников строго против своего словаря (и XSD-перечисления).
@@ -272,36 +276,104 @@ internal static partial class DocumentRuleSet
     }
 
     /// <summary>
-    /// [fix(form-validation)] В схеме 01.07 общие характеристики объекта
-    /// (FireDangerCategory / PeoplePermanentStay / ResponsibilityLevel) и блок ObjectParts
-    /// находятся в одном xs:choice и не могут быть заполнены одновременно.
+    /// [fix(form-validation)] Универсальная проверка всех одиночных <c>xs:choice</c> из <see cref="CompiledSchema.ChoiceSpecs"/>:
+    /// в одном экземпляре родительского элемента не может быть заполнено более одной ветки выбора.
     /// </summary>
-    private static IEnumerable<DocumentCheckIssue> ObjectPartsExclusiveRules(DocumentContext context)
+    private static IEnumerable<DocumentCheckIssue> ChoiceMutualExclusionRules(
+        DocumentContext context,
+        CompiledSchema? compiled)
     {
+        if (compiled is not { ChoiceSpecs.Count: > 0 })
+            yield break;
+
         var activeFields = context.ActiveFields().ToArray();
-        var singleObjFields = activeFields
-            .Where(f => f.FieldId.Contains(".ObjectDescription.", StringComparison.OrdinalIgnoreCase)
-                        && !f.FieldId.Contains(".ObjectParts.", StringComparison.OrdinalIgnoreCase)
-                        && (f.FieldId.EndsWith(".FireDangerCategory", StringComparison.OrdinalIgnoreCase)
-                            || f.FieldId.Contains(".PeoplePermanentStay.", StringComparison.OrdinalIgnoreCase)
-                            || f.FieldId.EndsWith(".ResponsibilityLevel", StringComparison.OrdinalIgnoreCase)))
+
+        foreach (var group in compiled.ChoiceSpecs)
+        {
+            if (group.Repeatable || ObjectDescriptionScope.IsObjectKindChoice(group))
+                continue;
+
+            var parentPrefix = "/" + group.ParentPath.Trim().Trim('/') + "/";
+            var groupFields = activeFields
+                .Where(f => f.XmlPath is { Length: > 0 } xp
+                            && xp.StartsWith(parentPrefix, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+
+            if (groupFields.Length == 0)
+                continue;
+
+            var sectionCode = groupFields[0].Section;
+            var containerDotPath = group.ParentPath.Trim('/').Replace('/', '.');
+            var instances = context.GetContainerInstances(sectionCode, containerDotPath);
+
+            for (var idx = 0; idx < instances.Count; idx++)
+            {
+                var inst = instances[idx];
+                var filledBranches = new List<SchemaChoiceBranch>();
+
+                foreach (var branch in group.Branches)
+                {
+                    var hasData = branch.Elements.Any(el =>
+                        DocumentFields.TryGetPropertyIgnoreCase(inst, el, out var childVal)
+                        && DocumentFields.HasAnyScalarValue(childVal));
+                    if (hasData)
+                        filledBranches.Add(branch);
+                }
+
+                if (filledBranches.Count <= 1)
+                    continue;
+
+                var secondBranch = filledBranches[1];
+                var targetField = groupFields.FirstOrDefault(f =>
+                    secondBranch.Elements.Any(el =>
+                        f.XmlPath!.StartsWith($"{parentPrefix}{el}/", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(f.XmlPath, $"{parentPrefix}{el}", StringComparison.OrdinalIgnoreCase)))
+                    ?? groupFields[0];
+
+                var branchNames = string.Join("» и «", filledBranches.Select(b => b.Label));
+                var suffix = instances.Count > 1 ? $" (элемент #{idx + 1})" : string.Empty;
+
+                yield return Issue(
+                    DocumentIssueCodes.MutuallyExclusive,
+                    $"По схеме XSD нельзя одновременно заполнять взаимоисключающие варианты «{branchNames}»{suffix}: оставьте один вариант.",
+                    definition: targetField);
+            }
+        }
+    }
+
+    /// <summary>
+    /// [fix(form-validation)] По спецификации Минстроя (раздел 7.13 PDF) имена файлов в составе ПД должны быть уникальны в рамках документа.
+    /// </summary>
+    private static IEnumerable<DocumentCheckIssue> UniqueProjectDocumentFileNamesRules(DocumentContext context)
+    {
+        var fileNameFields = context.ActiveFields()
+            .Where(f => f.XmlPath is { Length: > 0 } xp
+                        && xp.EndsWith("/File/FileName", StringComparison.OrdinalIgnoreCase))
             .ToArray();
 
-        var filledSingle = singleObjFields.FirstOrDefault(f => context.HasValue(f));
-        if (filledSingle is null)
-            yield break;
+        foreach (var field in fileNameFields)
+        {
+            var values = context.Values(field);
+            if (values.Count <= 1)
+                continue;
 
-        var filledParts = activeFields.FirstOrDefault(f =>
-            f.FieldId.Contains(".ObjectParts.", StringComparison.OrdinalIgnoreCase)
-            && context.HasValue(f));
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var duplicates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in values)
+            {
+                var name = raw.Trim();
+                if (name.Length > 0 && !seen.Add(name))
+                    duplicates.Add(name);
+            }
 
-        if (filledParts is null)
-            yield break;
-
-        yield return Issue(
-            DocumentIssueCodes.MutuallyExclusive,
-            "По схеме XSD нельзя одновременно заполнять общие характеристики объекта (пожарная опасность, пребывание людей, уровень ответственности) и «Части объекта»: оставьте один вариант.",
-            definition: filledParts);
+            foreach (var dup in duplicates)
+            {
+                yield return Issue(
+                    DocumentIssueCodes.CrossField,
+                    $"Имя файла «{dup}» повторяется: имена файлов должны быть уникальными в рамках одного документа.",
+                    definition: field);
+            }
+        }
     }
 
     private static bool TryParseDate(string? text, out DateOnly date)
