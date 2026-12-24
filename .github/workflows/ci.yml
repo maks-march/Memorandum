@@ -166,7 +166,7 @@ jobs:
       - name: shellcheck
         run: |
           docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable \
-            -x infra/prod-up.sh infra/database.sh
+            -x infra/prod-up.sh
 
       - name: Подготовить .env
         run: cp infra/.env.example infra/.env
@@ -174,7 +174,6 @@ jobs:
       - name: compose config (все профили)
         run: |
           docker compose --env-file infra/.env -f infra/docker-compose.dev.yml config -q
-          docker compose --env-file infra/.env -f infra/docker-compose.dev.yml -f infra/docker-compose.dev.auto.yml config -q
           docker compose -f infra/docker-compose.prod.yml --env-file infra/.env config -q
 
       - name: Сборка образов (без push)

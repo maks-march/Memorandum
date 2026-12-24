@@ -1,8 +1,8 @@
 # ─────────────────────────────────────────────────────────────────────────────
-#  DEV: быстрый локальный запуск (db, redis, migrate, api, web).
+#  DEV: локальный запуск стека (db, redis, migrate, api, web).
 #  Обычный запуск: docker compose -f infra/docker-compose.dev.yml up
-#  При старте применяются только миграции EF Core; данные загружаются отдельно
-#  одноразовым контейнером-работягой db-restore (см. command.md).
+#  При старте применяются только миграции EF Core; загрузка и создание дампа
+#  выполняются отдельными одноразовыми контейнерами через docker run (см. command.md).
 #  Фронт: http://localhost:5173    API: http://localhost:5000/scalar/v1
 # ─────────────────────────────────────────────────────────────────────────────
 name: memorandum-dev
@@ -41,7 +41,7 @@ services:
 
   migrate:
     image: mcr.microsoft.com/dotnet/sdk:10.0
-    working_dir: /workspace
+    working_dir: /src
     command:
       - bash
       - -lc
@@ -50,16 +50,16 @@ services:
         if [ ! -x /root/.nuget/packages/.ef-tools/dotnet-ef ]; then
           dotnet tool install dotnet-ef --tool-path /root/.nuget/packages/.ef-tools --version 10.0.15 --verbosity quiet
         fi
-        dotnet restore backend/src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj --verbosity quiet
+        dotnet restore src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj --verbosity quiet
         /root/.nuget/packages/.ef-tools/dotnet-ef database update \
-          --project backend/src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj \
-          --startup-project backend/src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj \
+          --project src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj \
+          --startup-project src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj \
           --connection "$${ConnectionStrings__Postgres}"
     environment:
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       ConnectionStrings__Postgres: "Host=db;Port=5432;Database=${POSTGRES_DB:-memorandum};Username=${POSTGRES_USER:-memorandum};Password=${POSTGRES_PASSWORD:-memorandum}"
     volumes:
-      - ..:/workspace
+      - ../backend:/src
       - nuget:/root/.nuget/packages
     depends_on:
       db:
@@ -80,9 +80,6 @@ services:
       # на Docker Desktop грузит CPU и падает с ArgumentException/ENOMEM (exit 134).
       DOTNET_USE_POLLING_FILE_WATCHER: "0"
       Database__Provider: Postgres
-      Database__ApplyMigrationsOnStartup: "false"
-      Seed__Enabled: "false"
-      Seed__ApplyOnStartup: "false"
       ConnectionStrings__Postgres: "Host=db;Port=5432;Database=${POSTGRES_DB:-memorandum};Username=${POSTGRES_USER:-memorandum};Password=${POSTGRES_PASSWORD:-memorandum}"
       Mock__Enabled: "true"
       Redis__Configuration: "redis:6379"
@@ -133,108 +130,6 @@ services:
     restart: unless-stopped
     ports:
       - "5173:5173"
-
-  # ─── Одноразовые контейнеры-работяги (не запускаются при обычном `up`) ───
-  # Снятие data-only дампа:  docker compose -f infra/docker-compose.dev.yml run --rm db-dump
-  db-dump:
-    profiles: ["tools"]
-    image: postgres:17-alpine
-    entrypoint: ["/bin/sh", "-ec"]
-    command:
-      - |
-        export PGPASSWORD="$${POSTGRES_PASSWORD}"
-        target="/dumps/$${DUMP_FILE}"
-        mkdir -p "$$(dirname "$$target")"
-        tmp="$${target}.tmp"
-        trap 'rm -f "$$tmp"' EXIT
-        pg_dump --host=db --username="$${POSTGRES_USER}" --dbname="$${POSTGRES_DB}" \
-          --format=custom --data-only --no-owner --no-acl \
-          --exclude-table-data='public."__EFMigrationsHistory"' \
-          --exclude-table-data='public._infra_dev_dump_state' \
-          --file="$$tmp"
-        mv "$$tmp" "$$target"
-        trap - EXIT
-        echo "Dump saved to infra/dumps/$${DUMP_FILE} ($$(wc -c < "$$target") bytes)"
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB:-memorandum}
-      POSTGRES_USER: ${POSTGRES_USER:-memorandum}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-memorandum}
-      DUMP_FILE: ${DUMP_FILE:-dev.dump}
-    volumes:
-      - ./dumps:/dumps
-    depends_on:
-      db:
-        condition: service_healthy
-    restart: "no"
-
-  # Загрузка data-only дампа: docker compose -f infra/docker-compose.dev.yml run --rm db-restore
-  # Перезаливка с очисткой:   FORCE_RESTORE=1 docker compose -f infra/docker-compose.dev.yml run --rm db-restore
-  db-restore:
-    profiles: ["tools"]
-    image: postgres:17-alpine
-    entrypoint: ["/bin/sh", "-ec"]
-    command:
-      - |
-        target="/dumps/$${DUMP_FILE}"
-        if [ ! -s "$$target" ]; then
-          echo "Database dump missing or empty: infra/dumps/$${DUMP_FILE}" >&2
-          exit 2
-        fi
-        if ! pg_restore --list "$$target" >/dev/null 2>&1; then
-          echo "Expected a PostgreSQL custom-format dump readable by pg_restore: infra/dumps/$${DUMP_FILE}" >&2
-          exit 2
-        fi
-        export PGPASSWORD="$${POSTGRES_PASSWORD}"
-        if [ "$$(psql -h db -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -tAqc "SELECT to_regclass('public.\"__EFMigrationsHistory\"') IS NOT NULL")" != "t" ]; then
-          echo "Database schema is not migrated yet. Run first: docker compose -f infra/docker-compose.dev.yml up -d" >&2
-          exit 4
-        fi
-        if [ "$${FORCE_RESTORE:-0}" = "1" ]; then
-          echo "FORCE_RESTORE=1: truncating application tables before restore..."
-          psql -h db -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -v ON_ERROR_STOP=1 -c "
-            DO \$\$
-            DECLARE tbls text;
-            BEGIN
-              SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')
-              INTO tbls
-              FROM pg_tables
-              WHERE schemaname = 'public' AND tablename NOT IN ('__EFMigrationsHistory', '_infra_dev_dump_state');
-              IF tbls IS NOT NULL THEN
-                EXECUTE 'TRUNCATE TABLE ' || tbls || ' RESTART IDENTITY CASCADE';
-              END IF;
-            END \$\$;
-            DROP TABLE IF EXISTS public._infra_dev_dump_state;
-          "
-        else
-          if [ "$$(psql -h db -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -tAqc "SELECT to_regclass('public._infra_dev_dump_state') IS NOT NULL")" = "t" ]; then
-            echo "Development dump already loaded; skipping (use FORCE_RESTORE=1 to reload)."
-            exit 0
-          fi
-          if [ "$$(psql -h db -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -tAqc "SELECT EXISTS (SELECT 1 FROM organizations LIMIT 1) OR EXISTS (SELECT 1 FROM users LIMIT 1) OR EXISTS (SELECT 1 FROM dictionaries LIMIT 1) OR EXISTS (SELECT 1 FROM schema_versions LIMIT 1) OR EXISTS (SELECT 1 FROM projects LIMIT 1) OR EXISTS (SELECT 1 FROM documents LIMIT 1)")" = "t" ]; then
-            echo "Refusing to load dump into a non-empty database (use FORCE_RESTORE=1 to replace data)." >&2
-            exit 3
-          fi
-        fi
-        pg_restore --list "$$target" > /tmp/dev.dump.list
-        awk '
-          /^;/ { print; next }
-          /(TABLE DATA|SEQUENCE SET)/ && !/(^|[[:space:]])"?(__EFMigrationsHistory|_infra_dev_dump_state)"?([[:space:]]|$)/ { print }
-        ' /tmp/dev.dump.list > /tmp/dev.dump.filtered.list
-        pg_restore --use-list=/tmp/dev.dump.filtered.list --host=db --username="$${POSTGRES_USER}" --dbname="$${POSTGRES_DB}" --data-only --disable-triggers --no-owner --no-privileges --single-transaction --exit-on-error "$$target"
-        psql -h db -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}" -v ON_ERROR_STOP=1 -c "CREATE TABLE IF NOT EXISTS public._infra_dev_dump_state (loaded_at timestamptz NOT NULL DEFAULT now()); INSERT INTO public._infra_dev_dump_state DEFAULT VALUES;"
-        echo "Development dump loaded from infra/dumps/$${DUMP_FILE}."
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB:-memorandum}
-      POSTGRES_USER: ${POSTGRES_USER:-memorandum}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-memorandum}
-      DUMP_FILE: ${DUMP_FILE:-dev.dump}
-      FORCE_RESTORE: ${FORCE_RESTORE:-0}
-    volumes:
-      - ./dumps:/dumps:ro
-    depends_on:
-      db:
-        condition: service_healthy
-    restart: "no"
 
 volumes:
   nuget:

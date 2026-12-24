@@ -2,17 +2,17 @@
 
 Все команды выполняются из корня репозитория.
 
-При обычном dev-запуске (`docker-compose.dev.yml`) поднимаются `db`, `redis`, `web` (параллельно), автоматически применяются EF Core миграции (`migrate`), затем стартует `api`. Начальные данные загружаются отдельно одноразовыми контейнерами-работягами (`db-restore` / `db-dump`), которые автоматически удаляются после завершения (`--rm`).
+При запуске `infra/docker-compose.dev.yml` поднимаются только сервисы и миграции: `db`, `redis`, `web` (параллельно), одноразовый `migrate` (применяет миграции EF Core) и `api`. Загрузка и создание дампа выполняются отдельными одноразовыми контейнерами-работягами через `docker run --rm` (удаляются сразу после выполнения).
 
 - Фронтенд: `http://localhost:5173`
 - API и Scalar: `http://localhost:5000/scalar/v1`
-- Содержимое `infra/dumps/dev.dump`: администратор сервиса (`admin@example.ru` / `admin`), организация «ООО «Проект»», скомпилированная схема `01.07` (`ExplanatoryNoteEstimate-4_01.xsd`, 307 полей), 2 проекта и 3 документа на основе `01.07`.
+- Содержимое `infra/dumps/dev.dump`: администратор сервиса (`admin@example.ru` / `admin`), организация «ООО «Проект»», справочники, скомпилированная схема `01.07` (`ExplanatoryNoteEstimate-4_01.xsd`, 307 полей), 2 проекта и 3 документа на основе `01.07`.
 
 ---
 
 ## 1. Подготовка `infra/.env` (опционально для dev, обязательно для prod)
 
-Dev-стек работает и без `infra/.env` (используются значения по умолчанию: БД `memorandum`, пользователь `memorandum`, пароль `memorandum`).
+Dev-стек работает и без `infra/.env` (по умолчанию: БД `memorandum`, пользователь `memorandum`, пароль `memorandum`).
 
 **PowerShell:**
 ```powershell
@@ -63,123 +63,159 @@ docker compose -f infra/docker-compose.dev.yml down
 
 ---
 
-## 3. Контейнеры-работяги для загрузки и создания дампа (`--rm`)
+## 3. Загрузка и создание дампа через контейнеры-работяги (`docker run`)
 
-Контейнеры `db-restore` и `db-dump` описаны в профиле `tools`, не запускаются при обычном `up` и удаляются автоматически после выполнения.
+Контейнеры-работяги запускаются напрямую на базе `postgres:17-alpine` в сети `memorandum-dev_default` (при работающем `db`) и автоматически удаляются после завершения (`--rm`).
 
-### Загрузить дамп `infra/dumps/dev.dump` в пустую БД
+> В Git Bash на Windows перед `docker run` с путями `/dumps` выполните `export MSYS_NO_PATHCONV=1`, чтобы MSYS не переписывал Linux-пути контейнера.
 
-`db-restore` проверяет наличие применённых миграций (`__EFMigrationsHistory`), затем загружает данные одной транзакцией (`--data-only --disable-triggers`) прямо в `db` (не перезапуская `migrate` и не мешая работающему `api`). Если БД не пуста — завершается с защитной ошибкой.
+### Загрузить `infra/dumps/dev.dump` в пустую мигрированную БД
+
+Загружает данные одной транзакцией (`--data-only --disable-triggers`). Если в БД уже есть конфликтующие записи, транзакция откатывается без повреждения данных.
 
 **PowerShell:**
 ```powershell
-docker compose -f infra/docker-compose.dev.yml run --rm db-restore
+docker run --rm --network memorandum-dev_default `
+  -e PGPASSWORD=memorandum `
+  -v "${PWD}/infra/dumps:/dumps:ro" `
+  postgres:17-alpine `
+  pg_restore -h db -U memorandum -d memorandum --data-only --disable-triggers --no-owner --no-privileges --single-transaction --exit-on-error /dumps/dev.dump
 ```
 
 **Bash:**
 ```bash
-docker compose -f infra/docker-compose.dev.yml run --rm db-restore
+docker run --rm --network memorandum-dev_default \
+  -e PGPASSWORD=memorandum \
+  -v "$PWD/infra/dumps:/dumps:ro" \
+  postgres:17-alpine \
+  pg_restore -h db -U memorandum -d memorandum --data-only --disable-triggers --no-owner --no-privileges --single-transaction --exit-on-error /dumps/dev.dump
 ```
 
-### Перезалить дамп с очисткой текущих данных (`FORCE_RESTORE=1`)
+### Перезалить дамп с очисткой текущих данных (без удаления миграций)
 
-Очищает прикладные таблицы (`TRUNCATE ... RESTART IDENTITY CASCADE`, не трогая `__EFMigrationsHistory`) и загружает дамп заново.
+Очищает все прикладные таблицы (`TRUNCATE ... RESTART IDENTITY CASCADE`, не трогая `__EFMigrationsHistory`), затем загружает `infra/dumps/dev.dump`.
 
 **PowerShell:**
 ```powershell
-docker compose -f infra/docker-compose.dev.yml run --rm -e FORCE_RESTORE=1 db-restore
+@'
+DO $$
+DECLARE t text;
+BEGIN
+  SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')
+  INTO t
+  FROM pg_tables
+  WHERE schemaname = 'public' AND tablename <> '__EFMigrationsHistory';
+  IF t IS NOT NULL THEN
+    EXECUTE 'TRUNCATE TABLE ' || t || ' RESTART IDENTITY CASCADE';
+  END IF;
+END $$;
+'@ | docker run --rm -i --network memorandum-dev_default `
+  -e PGPASSWORD=memorandum `
+  postgres:17-alpine `
+  psql -h db -U memorandum -d memorandum -v ON_ERROR_STOP=1
+
+docker run --rm --network memorandum-dev_default `
+  -e PGPASSWORD=memorandum `
+  -v "${PWD}/infra/dumps:/dumps:ro" `
+  postgres:17-alpine `
+  pg_restore -h db -U memorandum -d memorandum --data-only --disable-triggers --no-owner --no-privileges --single-transaction --exit-on-error /dumps/dev.dump
 ```
 
 **Bash:**
 ```bash
-docker compose -f infra/docker-compose.dev.yml run --rm -e FORCE_RESTORE=1 db-restore
+docker run --rm -i --network memorandum-dev_default \
+  -e PGPASSWORD=memorandum \
+  postgres:17-alpine \
+  psql -h db -U memorandum -d memorandum -v ON_ERROR_STOP=1 <<'SQL'
+DO $$
+DECLARE t text;
+BEGIN
+  SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')
+  INTO t
+  FROM pg_tables
+  WHERE schemaname = 'public' AND tablename <> '__EFMigrationsHistory';
+  IF t IS NOT NULL THEN
+    EXECUTE 'TRUNCATE TABLE ' || t || ' RESTART IDENTITY CASCADE';
+  END IF;
+END $$;
+SQL
+
+docker run --rm --network memorandum-dev_default \
+  -e PGPASSWORD=memorandum \
+  -v "$PWD/infra/dumps:/dumps:ro" \
+  postgres:17-alpine \
+  pg_restore -h db -U memorandum -d memorandum --data-only --disable-triggers --no-owner --no-privileges --single-transaction --exit-on-error /dumps/dev.dump
 ```
 
-### Загрузить конкретный файл дампа из `infra/dumps/`
+### Создать (обновить) дамп `infra/dumps/dev.dump` из текущей dev-БД
+
+Снимает custom data-only дамп (`pg_dump -Fc --data-only`), исключая `__EFMigrationsHistory`. Чтобы сохранить в другой файл, замените `/dumps/dev.dump` на `/dumps/backup.dump`.
 
 **PowerShell:**
 ```powershell
-docker compose -f infra/docker-compose.dev.yml run --rm -e DUMP_FILE=review.dump db-restore
+docker run --rm --network memorandum-dev_default `
+  -e PGPASSWORD=memorandum `
+  -v "${PWD}/infra/dumps:/dumps" `
+  postgres:17-alpine `
+  pg_dump -h db -U memorandum -d memorandum -Fc --data-only --no-owner --no-acl '--exclude-table-data=public.__*' -f /dumps/dev.dump
 ```
 
 **Bash:**
 ```bash
-docker compose -f infra/docker-compose.dev.yml run --rm -e DUMP_FILE=review.dump db-restore
+docker run --rm --network memorandum-dev_default \
+  -e PGPASSWORD=memorandum \
+  -v "$PWD/infra/dumps:/dumps" \
+  postgres:17-alpine \
+  pg_dump -h db -U memorandum -d memorandum -Fc --data-only --no-owner --no-acl '--exclude-table-data=public.__*' -f /dumps/dev.dump
 ```
 
-### Создать (обновить) дамп из текущей dev-БД
+### Полный сброс dev-БД и чистый старт с дампом
 
-Снимает custom data-only дамп (`pg_dump -Fc --data-only`) без `__EFMigrationsHistory` и служебного маркера, сохраняет атомарно в `infra/dumps/dev.dump`.
+Удаляет только том БД (`memorandum-dev_pgdata`), сохраняя кэши `nuget` и `node_modules`.
 
 **PowerShell:**
 ```powershell
-# Сохранить в infra/dumps/dev.dump
-docker compose -f infra/docker-compose.dev.yml run --rm db-dump
-
-# Сохранить в отдельный файл infra/dumps/backup.dump
-docker compose -f infra/docker-compose.dev.yml run --rm -e DUMP_FILE=backup.dump db-dump
+docker compose -f infra/docker-compose.dev.yml down
+docker volume rm memorandum-dev_pgdata
+docker compose -f infra/docker-compose.dev.yml up -d
+docker run --rm --network memorandum-dev_default `
+  -e PGPASSWORD=memorandum `
+  -v "${PWD}/infra/dumps:/dumps:ro" `
+  postgres:17-alpine `
+  pg_restore -h db -U memorandum -d memorandum --data-only --disable-triggers --no-owner --no-privileges --single-transaction --exit-on-error /dumps/dev.dump
 ```
 
 **Bash:**
 ```bash
-# Сохранить в infra/dumps/dev.dump
-docker compose -f infra/docker-compose.dev.yml run --rm db-dump
-
-# Сохранить в отдельный файл infra/dumps/backup.dump
-docker compose -f infra/docker-compose.dev.yml run --rm -e DUMP_FILE=backup.dump db-dump
+docker compose -f infra/docker-compose.dev.yml down
+docker volume rm memorandum-dev_pgdata
+docker compose -f infra/docker-compose.dev.yml up -d
+docker run --rm --network memorandum-dev_default \
+  -e PGPASSWORD=memorandum \
+  -v "$PWD/infra/dumps:/dumps:ro" \
+  postgres:17-alpine \
+  pg_restore -h db -U memorandum -d memorandum --data-only --disable-triggers --no-owner --no-privileges --single-transaction --exit-on-error /dumps/dev.dump
 ```
 
 ---
 
-## 4. Полный автозапуск dev-стека одной командой (миграции + дамп в пустую БД)
+## 4. Миграции EF Core
+
+При запуске dev-стека миграции применяются автоматически сервисом `migrate`.
+
+### Применить миграции повторно без перезапуска всего стека
 
 **PowerShell:**
 ```powershell
-docker compose -f infra/docker-compose.dev.yml -f infra/docker-compose.dev.auto.yml up -d
+docker compose -f infra/docker-compose.dev.yml up migrate
 ```
 
 **Bash:**
 ```bash
-docker compose -f infra/docker-compose.dev.yml -f infra/docker-compose.dev.auto.yml up -d
+docker compose -f infra/docker-compose.dev.yml up migrate
 ```
 
-### Полный сброс dev-БД и повторный чистый старт с дампом
-
-Удаляет только том БД (`memorandum-dev_pgdata`), сохраняя кэши `nuget` и `node_modules` для быстрого повторного старта.
-
-**PowerShell:**
-```powershell
-docker compose -f infra/docker-compose.dev.yml down --remove-orphans
-docker volume rm memorandum-dev_pgdata
-docker compose -f infra/docker-compose.dev.yml up -d
-docker compose -f infra/docker-compose.dev.yml run --rm db-restore
-```
-
-**Bash:**
-```bash
-docker compose -f infra/docker-compose.dev.yml down --remove-orphans
-docker volume rm memorandum-dev_pgdata
-docker compose -f infra/docker-compose.dev.yml up -d
-docker compose -f infra/docker-compose.dev.yml run --rm db-restore
-```
-
----
-
-## 5. Миграции EF Core
-
-### Применить миграции одноразовым контейнером
-
-**PowerShell:**
-```powershell
-docker compose -f infra/docker-compose.dev.yml run --rm migrate
-```
-
-**Bash:**
-```bash
-docker compose -f infra/docker-compose.dev.yml run --rm migrate
-```
-
-### Создать / посмотреть / удалить миграцию локально (требуется .NET 10 SDK)
+### Создать / посмотреть / применить миграцию локально (требуется .NET 10 SDK)
 
 **PowerShell:**
 ```powershell
@@ -201,7 +237,7 @@ dotnet ef database update --project backend/src/Memorandum.Infrastructure --star
 
 ---
 
-## 6. Тесты и проверки
+## 5. Тесты и проверки
 
 ### Фронтенд
 
@@ -219,7 +255,7 @@ npm --prefix frontend test
 npm --prefix frontend run build
 ```
 
-### Бэкенд (в контейнере, против запущенных `db` и `redis` dev-стека)
+### Бэкенд (в одноразовом контейнере, против запущенных `db` и `redis` dev-стека)
 
 **PowerShell:**
 ```powershell
@@ -250,20 +286,18 @@ docker run --rm --network memorandum-dev_default \
 **PowerShell:**
 ```powershell
 docker compose -f infra/docker-compose.dev.yml config -q
-docker compose --env-file infra/.env.example -f infra/docker-compose.dev.yml -f infra/docker-compose.dev.auto.yml config -q
 docker compose --env-file infra/.env.example -f infra/docker-compose.prod.yml config -q
 ```
 
 **Bash:**
 ```bash
 docker compose -f infra/docker-compose.dev.yml config -q
-docker compose --env-file infra/.env.example -f infra/docker-compose.dev.yml -f infra/docker-compose.dev.auto.yml config -q
 docker compose --env-file infra/.env.example -f infra/docker-compose.prod.yml config -q
 ```
 
 ---
 
-## 7. Production сборка и запуск
+## 6. Production сборка и запуск
 
 **PowerShell (локальная сборка и проверка прод-стека):**
 ```powershell
@@ -283,9 +317,7 @@ API_IMAGE=memorandum-api WEB_IMAGE=memorandum-web IMAGE_TAG=local \
   docker compose -f infra/docker-compose.prod.yml --env-file infra/.env up -d
 ```
 
-**Bash (серверный деплой через готовый скрипт):**
+**Bash (серверный деплой через скрипт):**
 ```bash
-./infra/prod-up.sh
-# с выпуском TLS-сертификата:
-./infra/prod-up.sh --tls
+sudo ./infra/prod-up.sh --app-host <IP или домен>
 ```
