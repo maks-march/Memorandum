@@ -150,7 +150,13 @@ public sealed class SchemaVersionsController(
             return result.Error.ToProblem(this);
 
         var manifest = FormManifestHttpResponse.From(result.Value);
-        var etag = manifest.ManifestSha256 ?? manifest.Version;
+        var rawEtag = manifest.ManifestSha256 ?? manifest.Version;
+        // [fix(form-validation)] Добавляем суффикс «-v2» к ETag при наличии XSD-метаданных
+        // (repeatablePaths / defaultValues / choiceGroups), чтобы старые кеши клиентов без этих полей
+        // получили 200 вместо 304 Not Modified.
+        var etag = rawEtag is { Length: > 0 } && manifest.RepeatablePaths is { Count: > 0 }
+            ? $"{rawEtag}-v2"
+            : rawEtag;
 
         // ETag — хеш манифеста: он меняется только вместе с каталогом полей,
         // поэтому форма живёт в кеше клиента всё время жизни версии схемы.
@@ -160,7 +166,7 @@ public sealed class SchemaVersionsController(
             Response.Headers.CacheControl = "private, max-age=0, must-revalidate";
 
             if (Request.Headers.IfNoneMatch.Any(value =>
-                    value is not null && value.Contains(etag, StringComparison.Ordinal)))
+                    value is not null && value.Contains($"\"{etag}\"", StringComparison.Ordinal)))
                 return StatusCode(StatusCodes.Status304NotModified);
         }
 

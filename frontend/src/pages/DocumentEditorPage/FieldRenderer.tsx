@@ -7,7 +7,7 @@ import {
 } from '@/api';
 import { formatFileSizeRu } from '@/utils/format';
 import { computeFileCrc32 } from './crc32';
-import { isAttachmentField } from './editorData';
+import { isAttachmentField, isGuidField, isSchemaVersionField } from './editorData';
 import styles from './DocumentEditorPage.module.css';
 
 export interface TableRowItem {
@@ -22,10 +22,32 @@ interface FieldRendererProps {
   value: unknown;
   errorText?: string;
   readOnly: boolean;
+  repeatableLeaf?: boolean;
   attachments: DocumentAttachmentItem[];
   onChange: (nextValue: unknown) => void;
   onUploadAttachment: (fieldId: string, file: File) => Promise<void>;
   onDeleteAttachment: (attachmentId: number) => Promise<void>;
+}
+
+function generateUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function toDateTimeLocalValue(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  // "2026-12-24T12:30:00" or "2026-12-24T12:30:00Z" -> "2026-12-24T12:30"
+  const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
+  if (match) return `${match[1]}T${match[2]}`;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return `${trimmed}T00:00`;
+  return trimmed;
 }
 
 function normalizeTableRows(raw: unknown): TableRowItem[] {
@@ -60,6 +82,7 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
   value,
   errorText,
   readOnly,
+  repeatableLeaf = false,
   attachments,
   onChange,
   onUploadAttachment,
@@ -299,6 +322,86 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
     );
   }
 
+  const isVersionText = isSchemaVersionField(field);
+  const isDateTimeField =
+    field.kind === 'Date' &&
+    (field.format?.toLowerCase() === 'datetime' ||
+      (field.xmlPath ?? '').toLowerCase().endsWith('/exportdatetime'));
+  const isGuid = isGuidField(field);
+  const effectiveKind = isVersionText ? 'String' : field.kind;
+  const leafLower = field.fieldId.split('.').pop()?.toLowerCase() ?? '';
+  const effectiveMin =
+    field.min ?? (leafLower === 'latitude' ? -90 : leafLower === 'longitude' ? -180 : undefined);
+  const effectiveMax =
+    field.max ?? (leafLower === 'latitude' ? 90 : leafLower === 'longitude' ? 180 : undefined);
+
+  // Повторяемое листовое поле (например FunctionsFeatures.Text, Dependencies.DependsOnGUID)
+  if (repeatableLeaf && effectiveKind !== 'Reference') {
+    const listValues: string[] = Array.isArray(value)
+      ? value.map((v) => (v === null || v === undefined ? '' : String(v)))
+      : value !== undefined && value !== null && String(value).trim() !== ''
+        ? [String(value)]
+        : [];
+
+    const updateItem = (idx: number, nextStr: string) => {
+      const next = listValues.map((item, i) => (i === idx ? nextStr : item));
+      onChange(next);
+    };
+
+    const addItem = () => {
+      onChange([...listValues, isGuid ? generateUuid() : '']);
+    };
+
+    const removeItem = (idx: number) => {
+      onChange(listValues.filter((_, i) => i !== idx));
+    };
+
+    return (
+      <div className={styles.fieldRow} data-field-id={field.fieldId}>
+        {labelEl}
+        <div className={styles.fieldControlCol}>
+          <div className={styles.repeatableLeafList}>
+            {listValues.length === 0 ? (
+              <div className={styles.inlineTableEmpty}>Значения не добавлены</div>
+            ) : (
+              listValues.map((itemVal, idx) => (
+                <div key={idx} className={styles.repeatableLeafRow}>
+                  <input
+                    id={idx === 0 ? inputId : undefined}
+                    type="text"
+                    className={`${styles.textInput} ${errorText ? styles.inputError : ''}`}
+                    placeholder={isGuid ? 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx' : 'Введите значение'}
+                    value={itemVal}
+                    disabled={readOnly}
+                    aria-invalid={Boolean(errorText)}
+                    onChange={(e) => updateItem(idx, e.target.value)}
+                  />
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      className={styles.trashButton}
+                      aria-label={`Удалить значение #${idx + 1}`}
+                      onClick={() => removeItem(idx)}
+                    >
+                      −
+                    </button>
+                  )}
+                </div>
+              ))
+            )}
+            {!readOnly && (
+              <button type="button" className={styles.addSmallPill} onClick={addItem}>
+                + Добавить
+              </button>
+            )}
+          </div>
+          {field.hint && <p className={styles.fieldHint}>{field.hint}</p>}
+          {errorText && <p className={styles.fieldError}>{errorText}</p>}
+        </div>
+      </div>
+    );
+  }
+
   const stringValue =
     value === null || value === undefined ? '' : typeof value === 'string' ? value : String(value);
 
@@ -306,7 +409,7 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
     <div className={styles.fieldRow} data-field-id={field.fieldId}>
       {labelEl}
       <div className={styles.fieldControlCol}>
-        {field.kind === 'Reference' && (dictLoading || dictOptions.length > 0) ? (
+        {effectiveKind === 'Reference' && (dictLoading || dictOptions.length > 0) ? (
           <select
             id={inputId}
             className={`${styles.selectInput} ${errorText ? styles.inputError : ''}`}
@@ -329,7 +432,7 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
               </option>
             ))}
           </select>
-        ) : field.kind === 'Reference' && dictLoaded ? (
+        ) : effectiveKind === 'Reference' && dictLoaded ? (
           <input
             id={inputId}
             type="text"
@@ -340,7 +443,7 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
             aria-invalid={Boolean(errorText)}
             onChange={(e) => onChange(e.target.value)}
           />
-        ) : field.kind === 'Text' ? (
+        ) : effectiveKind === 'Text' ? (
           <textarea
             id={inputId}
             className={`${styles.textareaInput} ${errorText ? styles.inputError : ''}`}
@@ -352,47 +455,75 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
             aria-invalid={Boolean(errorText)}
             onChange={(e) => onChange(e.target.value)}
           />
-        ) : (
+        ) : isDateTimeField ? (
           <input
             id={inputId}
-            type={
-              field.kind === 'Date'
-                ? 'date'
-                : field.kind === 'Number'
-                  ? 'number'
-                  : 'text'
-            }
-            step={field.kind === 'Number' ? 'any' : undefined}
-            min={field.kind === 'Number' && field.min != null ? field.min : undefined}
-            max={field.kind === 'Number' && field.max != null ? field.max : undefined}
-            maxLength={field.kind === 'String' && field.maxLength != null ? field.maxLength : undefined}
+            type="datetime-local"
             className={`${styles.textInput} ${errorText ? styles.inputError : ''}`}
-            placeholder={
-              field.format === 'inn'
-                ? 'ИНН (10 или 12 цифр)'
-                : field.format === 'snils'
-                  ? '000-000-000 00'
-                  : field.kind === 'Number'
-                    ? 'Введите число'
-                    : 'Введите текст'
-            }
-            value={stringValue}
+            value={toDateTimeLocalValue(stringValue)}
             disabled={readOnly}
             aria-invalid={Boolean(errorText)}
             onChange={(e) => {
               const raw = e.target.value;
-              if (field.kind === 'Number') {
-                if (raw === '') {
-                  onChange('');
-                  return;
-                }
-                const parsed = Number(raw);
-                onChange(Number.isFinite(parsed) ? parsed : raw);
-                return;
-              }
-              onChange(raw);
+              onChange(raw ? (raw.length === 16 ? `${raw}:00` : raw) : '');
             }}
           />
+        ) : (
+          <div className={isGuid && !readOnly ? styles.inputWithAction : undefined}>
+            <input
+              id={inputId}
+              type={
+                effectiveKind === 'Date'
+                  ? 'date'
+                  : effectiveKind === 'Number'
+                    ? 'number'
+                    : 'text'
+              }
+              step={effectiveKind === 'Number' ? 'any' : undefined}
+              min={effectiveKind === 'Number' && effectiveMin != null ? effectiveMin : undefined}
+              max={effectiveKind === 'Number' && effectiveMax != null ? effectiveMax : undefined}
+              maxLength={effectiveKind === 'String' && field.maxLength != null ? field.maxLength : undefined}
+              className={`${styles.textInput} ${errorText ? styles.inputError : ''}`}
+              placeholder={
+                isVersionText
+                  ? 'Например, 4.01'
+                  : isGuid
+                    ? 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'
+                    : field.format === 'inn'
+                      ? 'ИНН (10 или 12 цифр)'
+                      : field.format === 'snils'
+                        ? '000-000-000 00'
+                        : effectiveKind === 'Number'
+                          ? 'Введите число'
+                          : 'Введите текст'
+              }
+              value={stringValue}
+              disabled={readOnly}
+              aria-invalid={Boolean(errorText)}
+              onChange={(e) => {
+                const raw = e.target.value;
+                if (effectiveKind === 'Number') {
+                  if (raw === '') {
+                    onChange('');
+                    return;
+                  }
+                  const parsed = Number(raw);
+                  onChange(Number.isFinite(parsed) ? parsed : raw);
+                  return;
+                }
+                onChange(raw);
+              }}
+            />
+            {isGuid && !readOnly && (
+              <button
+                type="button"
+                className={styles.inlineActionButton}
+                onClick={() => onChange(generateUuid())}
+              >
+                Сгенерировать
+              </button>
+            )}
+          </div>
         )}
 
         {showAttachments && (

@@ -68,14 +68,20 @@ internal static class SchemaFieldCatalog
             return builder.Build();
         }
 
-        // Атрибуты верхнего уровня — поля без пути в XML: они относятся к документу целиком.
+        // [fix(form-validation)] Пропускаем глобальные переиспользуемые xs:attribute (например ElectronicBudgetObjectCode),
+        // если они уже используются через ref внутри сложных типов схемы — иначе создаётся дублирующее корневое поле.
+        var referencedGlobalAttributes = CollectReferencedAttributes(schema);
         foreach (var attribute in schema.Items.OfType<XmlSchemaAttribute>())
         {
+            var attrName = NameOf(attribute);
+            if (attrName.Length == 0 || referencedGlobalAttributes.Contains(attrName))
+                continue;
+
             builder.Field(
                 attribute,
-                $"@{attribute.Name}",
+                $"@{attrName}",
                 string.Empty,
-                [attribute.Name ?? string.Empty],
+                [$"@{attrName}"],
                 builder.Section,
                 required: attribute.Use == XmlSchemaUse.Required);
         }
@@ -130,6 +136,9 @@ internal static class SchemaFieldCatalog
         private readonly HashSet<string> _fieldIds = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _sectionCodes = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _dictionaryCodes = new(StringComparer.OrdinalIgnoreCase);
+        // [fix(form-validation)] Храним наборы значений зарегистрированных справочников, чтобы
+        // одноимённые анонимные xs:simpleType (например Meta/File/Type=['ПЗ'] и Legal/Main/Type=['ГСН',...]) не перезатирали друг друга.
+        private readonly Dictionary<string, string[]> _dictionaryValueSets = new(StringComparer.OrdinalIgnoreCase);
 
         private bool _limitReported;
 
@@ -204,17 +213,25 @@ internal static class SchemaFieldCatalog
 
                 foreach (var attribute in complex.AttributeUses.Values.OfType<XmlSchemaAttribute>())
                 {
+                    // [fix(form-validation)] Используем NameOf(attribute): у ref-атрибутов attribute.Name == null, имя живёт в QualifiedName.Name.
+                    var attrName = NameOf(attribute);
+                    if (attrName.Length == 0)
+                        continue;
+
                     Field(
                         attribute,
-                        $"{path}/@{attribute.Name}",
+                        $"{path}/@{attrName}",
                         fieldId,
-                        [.. children, $"@{attribute.Name}"],
+                        [.. children, $"@{attrName}"],
                         section,
                         isRequired && attribute.Use == XmlSchemaUse.Required);
                 }
 
-                foreach (var child in Children(complex))
-                    Walk(child, path, fieldId, children, section, depth + 1, isRequired);
+                // [fix(form-validation)] Ветки многовариантного xs:choice (кроме ObjectDescription, где ветку выбирает objectKind)
+                // не должны помечать все альтернативы одновременно обязательными.
+                var isObjectChoiceParent = string.Equals(name, "ObjectDescription", StringComparison.OrdinalIgnoreCase);
+                foreach (var (child, inMultiChoice) in ChildrenWithChoice(complex))
+                    Walk(child, path, fieldId, children, section, depth + 1, inMultiChoice && !isObjectChoiceParent ? false : isRequired);
 
                 return;
             }
@@ -255,29 +272,37 @@ internal static class SchemaFieldCatalog
             var type = TypeOf(annotated);
             var values = Values(type);
             var limit = Limit(type);
+            var label = Trim(Label(annotated) ?? Humanize(name));
 
             var dictionary = values.Count > 0
                 ? Dictionary(type, name.Length > 0 ? name : Trim(path), values)
                 : null;
 
             var fieldId = Unique(string.Join('.', names));
+            // [fix(form-validation)] Номер версии схемы (Meta/File/Version с default="4.01") — текстовое поле, а не числовой счётчик.
+            var kind = IsSchemaVersionField(annotated, name, label)
+                ? FieldKind.String
+                : KindOf(type, values.Count > 0, limit);
+            var min = Bound(type, inclusive: true) ?? DefaultMinFor(name);
+            var max = Bound(type, inclusive: false) ?? DefaultMaxFor(name);
+            var hint = BuildHint(type, name);
 
             try
             {
                 _fields.Add(SchemaField.Define(
                     fieldId,
                     section,
-                    Trim(Label(annotated) ?? Humanize(name)),
-                    KindOf(type, values.Count > 0, limit),
+                    label,
+                    kind,
                     required,
                     _fields.Count + 1,
                     dictionary: dictionary,
                     format: FormatOf(type, name),
-                    hint: Description(type) is { } hint ? Trim(hint, SchemaField.HintMaxLength) : null,
+                    hint: hint is { Length: > 0 } ? Trim(hint, SchemaField.HintMaxLength) : null,
                     group: parentFieldId.Length > 0 ? Trim(parentFieldId) : null,
                     xmlPath: path,
-                    min: Bound(type, inclusive: true),
-                    max: Bound(type, inclusive: false),
+                    min: min,
+                    max: max,
                     maxLength: limit));
             }
             catch (DomainException exception)
@@ -307,20 +332,36 @@ internal static class SchemaFieldCatalog
 
         /// <summary>
         /// Код справочника для перечисления: одно перечисление — один справочник,
-        /// повторное поле с тем же перечислением ссылается на него же.
+        /// повторное поле с тем же набором значений ссылается на него же; при коллизии
+        /// одноимённых анонимных типов выдаётся отдельный суффикс.
         /// </summary>
         private string Dictionary(object? type, string name, IReadOnlyList<(string Value, string Label)> values)
         {
-            var code = Slug(
+            var baseCode = Slug(
                 type is XmlSchemaSimpleType { QualifiedName.Name.Length: > 0 } simple
                     ? simple.QualifiedName.Name
                     : name);
 
-            if (code.Length == 0)
-                code = $"values-{_dictionaryCodes.Count + 1}";
+            if (baseCode.Length == 0)
+                baseCode = $"values-{_dictionaryCodes.Count + 1}";
+
+            var valueSet = values.Select(v => v.Value).ToArray();
+
+            // [fix(form-validation)] Переиспользуем код только если набор значений совпадает; иначе выделяем уникальный код.
+            var code = baseCode;
+            var suffix = 2;
+            while (_dictionaryValueSets.TryGetValue(code, out var existingSet)
+                   && !existingSet.SequenceEqual(valueSet, StringComparer.Ordinal))
+            {
+                var tag = $"-{suffix++}";
+                code = baseCode.Length + tag.Length <= SchemaField.DictionaryMaxLength
+                    ? baseCode + tag
+                    : baseCode[..(SchemaField.DictionaryMaxLength - tag.Length)] + tag;
+            }
 
             if (_dictionaryCodes.Add(code))
             {
+                _dictionaryValueSets[code] = valueSet;
                 var title = Documentation(type as XmlSchemaAnnotated) ?? Humanize(code);
 
                 for (var index = 0; index < values.Count; index++)
@@ -355,6 +396,116 @@ internal static class SchemaFieldCatalog
 
             return candidate;
         }
+    }
+
+    /// <summary>Потомки сложного типа с признаком вхождения в многовариантный xs:choice.</summary>
+    private static IEnumerable<(XmlSchemaElement Element, bool InMultiChoice)> ChildrenWithChoice(XmlSchemaComplexType type) =>
+        type.ContentTypeParticle is null
+            ? Enumerable.Empty<(XmlSchemaElement, bool)>()
+            : ElementsWithChoice(type.ContentTypeParticle, inMultiChoice: false);
+
+    private static IEnumerable<(XmlSchemaElement Element, bool InMultiChoice)> ElementsWithChoice(
+        XmlSchemaParticle particle,
+        bool inMultiChoice)
+    {
+        switch (particle)
+        {
+            case XmlSchemaElement element:
+                yield return (element, inMultiChoice);
+                break;
+
+            case XmlSchemaChoice choice:
+            {
+                var multi = choice.Items.Count > 1;
+                foreach (var item in choice.Items.OfType<XmlSchemaParticle>())
+                {
+                    foreach (var pair in ElementsWithChoice(item, inMultiChoice || multi))
+                        yield return pair;
+                }
+                break;
+            }
+
+            case XmlSchemaGroupBase group:
+                foreach (var item in group.Items.OfType<XmlSchemaParticle>())
+                {
+                    foreach (var pair in ElementsWithChoice(item, inMultiChoice))
+                        yield return pair;
+                }
+                break;
+        }
+    }
+
+    private static HashSet<string> CollectReferencedAttributes(XmlSchema schema)
+    {
+        var refs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visited = new HashSet<XmlSchemaComplexType>();
+
+        void ScanComplex(XmlSchemaComplexType? complex)
+        {
+            if (complex is null || !visited.Add(complex))
+                return;
+
+            foreach (var attr in complex.AttributeUses.Values.OfType<XmlSchemaAttribute>())
+            {
+                var attrName = NameOf(attr);
+                if (attrName.Length > 0)
+                    refs.Add(attrName);
+            }
+
+            foreach (var child in Children(complex))
+                ScanComplex(child.ElementSchemaType as XmlSchemaComplexType);
+        }
+
+        foreach (var root in schema.Items.OfType<XmlSchemaElement>())
+            ScanComplex(root.ElementSchemaType as XmlSchemaComplexType);
+
+        foreach (var ct in schema.Items.OfType<XmlSchemaComplexType>())
+            ScanComplex(ct);
+
+        return refs;
+    }
+
+    private static bool IsSchemaVersionField(XmlSchemaAnnotated annotated, string name, string label) =>
+        string.Equals(name, "Version", StringComparison.OrdinalIgnoreCase)
+        && ((annotated is XmlSchemaElement element && !string.IsNullOrWhiteSpace(element.DefaultValue))
+            || label.Contains("версии схемы", StringComparison.OrdinalIgnoreCase));
+
+    private static decimal? DefaultMinFor(string name) => name.ToLowerInvariant() switch
+    {
+        "latitude" => -90m,
+        "longitude" => -180m,
+        _ => null,
+    };
+
+    private static decimal? DefaultMaxFor(string name) => name.ToLowerInvariant() switch
+    {
+        "latitude" => 90m,
+        "longitude" => 180m,
+        _ => null,
+    };
+
+    private static string? BuildHint(XmlSchemaType? type, string name)
+    {
+        var baseHint = Description(type);
+        var typeName = type?.QualifiedName.Name ?? string.Empty;
+
+        if (string.Equals(typeName, "tRegionsRF", StringComparison.OrdinalIgnoreCase))
+            return string.IsNullOrWhiteSpace(baseHint)
+                ? "Код субъекта РФ — 2 цифры (например, 66 или 77)"
+                : $"{baseHint} (2 цифры, например 66 или 77)";
+
+        if (string.Equals(typeName, "tGUID", StringComparison.OrdinalIgnoreCase))
+            return "UUID в формате xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx";
+
+        if (string.Equals(typeName, "tFunctionsClass", StringComparison.OrdinalIgnoreCase))
+            return string.IsNullOrWhiteSpace(baseHint)
+                ? "Код классификатора (например, 01.01.001)"
+                : $"{baseHint} (формат 01.01.001)";
+
+        if (string.Equals(name, "FileChecksum", StringComparison.OrdinalIgnoreCase))
+            return "Контрольная сумма файла — 32 hex-символа (MD5)";
+
+        return baseHint;
     }
 
     /// <summary>Потомки сложного типа: элементы групп, в том числе вложенных.</summary>
@@ -534,9 +685,11 @@ internal static class SchemaFieldCatalog
 
             yield return restriction;
 
-            // Базовый тип по имени живёт в этой же схеме: его ограничения тоже читаются.
-            current = restriction.BaseTypeName.Name is { Length: > 0 }
-                ? null
+            // [fix(form-validation)] Идём по скомпилированной цепочке BaseXmlSchemaType (не обрывая на именованном типе схемы,
+            // например TerritorySign -> string200), чтобы унаследовать maxLength и числовые границы.
+            var next = current.BaseXmlSchemaType as XmlSchemaSimpleType;
+            current = next is not null && next.QualifiedName.Namespace != XmlSchema.Namespace
+                ? next
                 : restriction.BaseType as XmlSchemaSimpleType;
         }
     }
@@ -597,7 +750,12 @@ internal static class SchemaFieldCatalog
     /// </summary>
     private static string? FormatOf(XmlSchemaType? type, string name)
     {
-        if (BuiltIn(type).ToLowerInvariant() is "date" or "datetime")
+        // [fix(form-validation)] Различаем xs:dateTime ("datetime") и xs:date ("date"),
+        // иначе ExportDateTime рендерится как date и падает в XSD-валидации.
+        var builtIn = BuiltIn(type).ToLowerInvariant();
+        if (builtIn == "datetime")
+            return "datetime";
+        if (builtIn == "date")
             return "date";
 
         var normalized = name.Replace("-", string.Empty).Replace("_", string.Empty).ToLowerInvariant();

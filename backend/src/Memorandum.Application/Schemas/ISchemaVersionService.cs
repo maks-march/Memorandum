@@ -53,13 +53,17 @@ public sealed record SchemaFieldDto(
 /// <param name="ManifestSha256">Хеш манифеста: значение <c>ETag</c> для кеша формы.</param>
 /// <param name="Sections">Разделы в порядке вывода документа.</param>
 /// <param name="Fields">Плоский каталог полей: удобен для поиска по <c>fieldId</c>.</param>
+// [fix(form-validation)] Добавлены метаданные из скомпилированной XSD (повторяемые пути, значения по умолчанию, xs:choice).
 public sealed record FormManifestDto(
     string SchemaCode,
     string SchemaTitle,
     string? Version,
     string? ManifestSha256,
     IReadOnlyList<FormManifestSectionDto> Sections,
-    IReadOnlyList<SchemaFieldDto> Fields);
+    IReadOnlyList<SchemaFieldDto> Fields,
+    IReadOnlyList<string>? RepeatablePaths = null,
+    IReadOnlyDictionary<string, string>? DefaultValues = null,
+    IReadOnlyDictionary<string, IReadOnlyList<string>>? ChoiceGroups = null);
 
 /// <summary>Раздел формы: заголовок и его поля.</summary>
 /// <param name="Code">Код раздела документа.</param>

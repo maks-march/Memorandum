@@ -638,6 +638,151 @@
   background-color: var(--color-primary-hover);
 }
 
+/* Повторяемые блоки (+ / −) и переключатели веток xs:choice */
+.repeatableCountTag {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+.repeatableList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.repeatableItemCard {
+  border: 1px solid var(--color-border-row);
+  border-radius: 10px;
+  background-color: var(--color-bg-secondary);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.repeatableItemHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--color-border-row);
+}
+
+.repeatableItemTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.repeatableItemBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.removeItemButton {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 9999px;
+  background-color: var(--color-bg-primary);
+  color: var(--color-status-error);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.removeItemButton:hover {
+  background-color: var(--color-status-error-bg);
+  border-color: var(--color-status-error);
+}
+
+.repeatableLeafList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.repeatableLeafRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inputWithAction {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inlineActionButton {
+  flex-shrink: 0;
+  height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background-color: var(--color-bg-secondary);
+  color: var(--color-text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.inlineActionButton:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.choiceBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border-row);
+  border-radius: 10px;
+  background-color: var(--color-bg-secondary);
+}
+
+.choiceBarLabel {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+.choicePills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.choicePill {
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 9999px;
+  background-color: var(--color-bg-primary);
+  color: var(--color-text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.choicePill:hover:not(:disabled) {
+  border-color: var(--color-primary);
+}
+
+.choicePillActive {
+  border-color: var(--color-primary);
+  background-color: var(--color-primary);
+  color: #FFFFFF;
+}
+
 /* Вложения и ЭП (.sig) */
 .attachmentBox {
   margin-top: 6px;

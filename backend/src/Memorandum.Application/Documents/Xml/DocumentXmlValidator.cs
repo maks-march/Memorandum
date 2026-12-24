@@ -5,6 +5,7 @@ using System.Xml;
 using System.Xml.Linq;
 using System.Xml.Schema;
 using Memorandum.Domain.Documents;
+using Memorandum.Domain.Projects;
 using Memorandum.Domain.Schemas;
 
 namespace Memorandum.Application.Documents.Xml;
@@ -39,7 +40,7 @@ public sealed class DocumentXmlValidator(SchemaSetCache cache)
     private readonly SchemaSetCache _cache = cache;
 
     /// <summary>Собирает XML и проверяет его по комплекту схемы версии.</summary>
-    public XmlValidationResult Validate(string? dataJson, SchemaVersion? schema)
+    public XmlValidationResult Validate(string? dataJson, SchemaVersion? schema, ObjectKind? objectKind = null)
     {
         if (_cache.Get(schema) is not { } compiled)
             return new XmlValidationResult(
@@ -53,7 +54,8 @@ public sealed class DocumentXmlValidator(SchemaSetCache cache)
 
         try
         {
-            document = DocumentXmlBuilder.Build(dataJson, schema!);
+            // [fix(form-validation)] Передаём compiled (для сортировки по xs:sequence) и objectKind (для xs:choice ObjectDescription).
+            document = DocumentXmlBuilder.Build(dataJson, schema!, compiled, objectKind);
         }
         catch (ArgumentException exception)
         {

@@ -112,4 +112,51 @@ describe('FieldRenderer', () => {
       expect(screen.getByPlaceholderText('Введите код значения')).toBeInTheDocument();
     });
   });
+
+  it('рендерит «Номер версии схемы» как текстовое поле (а не number-счётчик) и ExportDateTime как datetime-local', () => {
+    const { rerender } = render(
+      <FieldRenderer
+        field={makeField({
+          fieldId: 'Construction.Meta.File.Version',
+          section: 'construction',
+          label: 'Номер версии схемы',
+          kind: 'Number',
+          xmlPath: '/Construction/Meta/File/Version',
+        })}
+        schemaCode="01.07"
+        value="01.07"
+        readOnly={false}
+        attachments={[]}
+        onChange={vi.fn()}
+        onUploadAttachment={vi.fn()}
+        onDeleteAttachment={vi.fn()}
+      />
+    );
+    const verInput = screen.getByLabelText(/Номер версии схемы/i) as HTMLInputElement;
+    expect(verInput.type).toBe('text');
+    expect(verInput.value).toBe('01.07');
+
+    rerender(
+      <FieldRenderer
+        field={makeField({
+          fieldId: 'Construction.ExportDateTime',
+          section: 'construction',
+          label: 'Дата и время выгрузки',
+          kind: 'Date',
+          format: 'datetime',
+          xmlPath: '/Construction/ExportDateTime',
+        })}
+        schemaCode="01.07"
+        value="2026-12-24T12:30:00"
+        readOnly={false}
+        attachments={[]}
+        onChange={vi.fn()}
+        onUploadAttachment={vi.fn()}
+        onDeleteAttachment={vi.fn()}
+      />
+    );
+    const dtInput = screen.getByLabelText(/Дата и время выгрузки/i) as HTMLInputElement;
+    expect(dtInput.type).toBe('datetime-local');
+    expect(dtInput.value).toBe('2026-12-24T12:30');
+  });
 });

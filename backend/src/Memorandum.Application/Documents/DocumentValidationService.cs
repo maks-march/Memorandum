@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using Memorandum.Application.Abstractions;
 using Memorandum.Application.Common;
 using Memorandum.Application.Dictionaries;
@@ -8,6 +10,7 @@ using Memorandum.Application.Schemas;
 using Memorandum.Domain.Common;
 using Memorandum.Domain.Documents;
 using Memorandum.Domain.Interfaces;
+using Memorandum.Domain.Projects;
 using Memorandum.Domain.Schemas;
 
 namespace Memorandum.Application.Documents;
@@ -98,17 +101,19 @@ public sealed class DocumentValidationService(
                 $"Раздел «{sectionCode}» не объявлен в версии схемы {schema?.Code ?? "—"}."));
 
         var partial = sectionCode is { Length: > 0 };
+        var compiled = schemaSets.Get(schema);
+        var activeObjectKind = document.Object.ObjectKind;
 
         if (request.Includes(DocumentContour.Fields))
-            issues.AddRange(DocumentCheckRules.Inspect(document.DataJson, schema, sectionCode));
+            issues.AddRange(DocumentCheckRules.Inspect(document.DataJson, schema, sectionCode, activeObjectKind, compiled));
 
         // Правила читают весь документ: условие правила может жить в другом разделе,
         // а замечания при проверке раздела остаются только по самому разделу.
         if (request.Includes(DocumentContour.Rules))
         {
-            var dictionaryValues = await LoadDictionaryAsync(schema, cancellationToken);
+            var dictionaryValues = await LoadDictionariesAsync(schema, cancellationToken);
 
-            var rules = DocumentRuleSet.Inspect(context, schema, dictionaryValues);
+            var rules = DocumentRuleSet.Inspect(context, schema, dictionaryValues, compiled);
 
             if (sectionCode is { Length: > 0 } rulesSection)
                 rules = rules.Where(issue =>
@@ -123,7 +128,7 @@ public sealed class DocumentValidationService(
         // XML собирается по всему документу, поэтому в режиме раздела схема не запускается.
         if (request.Includes(DocumentContour.Xsd) && !partial)
         {
-            var xml = new DocumentXmlValidator(schemaSets).Validate(document.DataJson, schema);
+            var xml = new DocumentXmlValidator(schemaSets).Validate(document.DataJson, schema, activeObjectKind);
 
             issues.AddRange(xml.Issues);
             lastXml = xml.Xml;
@@ -177,30 +182,39 @@ public sealed class DocumentValidationService(
     }
 
     /// <summary>
-    /// Значения словарей версии схемы: по ним контур правил проверяет поля-справочники.
-    /// Без словаря правило не применяется — иначе проверка падала бы на каждой загрузке.
+    /// [fix(form-validation)] Загружает словари версии схемы по коду каждого справочника,
+    /// объявленного полями каталога (а не только 7 захардкоженных KnownCodes),
+    /// и возвращает словарь «код справочника → допустимые коды значений».
     /// </summary>
-    private async Task<IReadOnlySet<string>?> LoadDictionaryAsync(
+    private async Task<IReadOnlyDictionary<string, IReadOnlySet<string>>> LoadDictionariesAsync(
         SchemaVersion? schema,
         CancellationToken cancellationToken)
     {
+        var result = new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase);
         if (schema is null)
-            return null;
+            return result;
 
-        var values = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var codes = schema.Fields
+            .Select(field => field.Dictionary?.Trim())
+            .Where(code => !string.IsNullOrWhiteSpace(code))
+            .Select(code => code!)
+            .Concat(SchemaDictionaries.KnownCodes)
+            .Distinct(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var code in SchemaDictionaries.KnownCodes)
+        foreach (var code in codes)
         {
-            var result = await dictionaries.GetValuesAsync(code, schema.Code, cancellationToken);
+            var loaded = await dictionaries.GetValuesAsync(code, schema.Code, cancellationToken);
 
-            if (result.IsSuccess)
+            if (loaded.IsSuccess && loaded.Value.Items.Count > 0)
             {
-                foreach (var item in result.Value.Items)
-                    values.Add(item.Code);
+                var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var item in loaded.Value.Items)
+                    set.Add(item.Code);
+                result[code] = set;
             }
         }
 
-        return values.Count > 0 ? values : null;
+        return result;
     }
 }
 
@@ -211,7 +225,9 @@ internal static class DocumentCheckRules
     public static IReadOnlyCollection<DocumentCheckIssue> Inspect(
         string? dataJson,
         SchemaVersion? schema,
-        string? only = null)
+        string? only = null,
+        ObjectKind? activeObjectKind = null,
+        CompiledSchema? compiled = null)
     {
         var sections = DocumentFields.Sections(dataJson);
         var issues = new List<DocumentCheckIssue>();
@@ -241,8 +257,20 @@ internal static class DocumentCheckRules
                 continue;
             }
 
-            foreach (var field in fields)
-                issues.AddRange(Check(data, code, field));
+            // [fix(form-validation)] Фильтруем неактивные ветки xs:choice (ObjectDescription:
+            // NonIndustrialObject / IndustrialObject / LinearObject), чтобы не проверять чужие типы объектов.
+            var activeFields = fields
+                .Where(field => !ObjectDescriptionScope.IsInactiveBranch(field, activeObjectKind, data))
+                .ToArray();
+
+            foreach (var field in activeFields)
+                issues.AddRange(Check(data, code, field, compiled));
+
+            // [fix(form-validation)] Проверяем частично заполненные опциональные композитные блоки
+            // (Coordinates, PriceZone, ObjectPart, Resource, AdditionalTEI, ExplanatoryNoteEstimate и др.)
+            // и обязательные поля в каждом элементе повторяющихся массивов.
+            if (compiled is not null && data.ValueKind == JsonValueKind.Object)
+                issues.AddRange(CheckCompositeAndRepeatableIntegrity(data, code, activeFields, compiled));
         }
 
         if (catalogFields == 0 && only is null)
@@ -254,7 +282,6 @@ internal static class DocumentCheckRules
         return issues;
     }
 
-    /// <summary>Замечания по одному полю: пустое обязательное, формат, тип, диапазон, длина.</summary>
     /// <summary>Замечание по разделу целиком: о поле речи нет, адрес — код раздела.</summary>
     private static DocumentCheckIssue SectionIssue(string issueCode, string message, string sectionCode) =>
         DocumentSections.ParseCode(sectionCode) is { } section
@@ -271,11 +298,12 @@ internal static class DocumentCheckRules
                 sectionCode: sectionCode);
 
     private static IEnumerable<DocumentCheckIssue> Check(
-        System.Text.Json.JsonElement? data,
+        JsonElement? data,
         string code,
-        SchemaField field)
+        SchemaField field,
+        CompiledSchema? compiled)
     {
-        var filled = DocumentFields.TryGetText(data, code, field.FieldId, out var text);
+        var filled = DocumentFields.TryGetValues(data, code, field, out var values);
 
         if (!filled)
         {
@@ -289,50 +317,211 @@ internal static class DocumentCheckRules
             yield break;
         }
 
-        // Формат каталога и тип поля — разные правила: дата, число и признак
-        // проверяются по типу, даже если формат в каталоге не задан.
-        if (field.Format is { Length: > 0 } format && !MatchesFormat(text, format))
-        {
-            yield return Issue(
-                DocumentIssueCodes.FormatInvalid,
-                $"Поле «{field.Label}» не соответствует формату «{format}».",
-                code,
-                field);
+        // [fix(form-validation)] Границы координат (-90..90 / -180..180) проверяются всегда, даже на старых записях каталога.
+        var (effectiveMin, effectiveMax) = EffectiveBounds(field);
+        var pattern = field.XmlPath is { Length: > 0 } xp && compiled is not null && compiled.Patterns.TryGetValue(xp, out var p)
+            ? p
+            : null;
 
-            yield break;
+        foreach (var text in values)
+        {
+            if (field.Format is { Length: > 0 } format && !MatchesFormat(text, format))
+            {
+                yield return Issue(
+                    DocumentIssueCodes.FormatInvalid,
+                    $"Поле «{field.Label}» не соответствует формату «{format}».",
+                    code,
+                    field);
+
+                continue;
+            }
+
+            if (ValueKinds.IsChecked(field.Kind) && !ValueKinds.Matches(text, field.Kind))
+            {
+                yield return Issue(
+                    DocumentIssueCodes.KindInvalid,
+                    $"Поле «{field.Label}» должно быть {ValueKinds.Expected(field.Kind)}.",
+                    code,
+                    field);
+
+                continue;
+            }
+
+            if (field.Kind == FieldKind.Number
+                && TryNumber(text, out var number)
+                && ((effectiveMin is { } min && number < min) || (effectiveMax is { } max && number > max)))
+            {
+                yield return Issue(
+                    DocumentIssueCodes.ValueOutOfRange,
+                    $"Поле «{field.Label}» должно быть в диапазоне "
+                    + $"{effectiveMin?.ToString(CultureInfo.InvariantCulture) ?? "—"}…{effectiveMax?.ToString(CultureInfo.InvariantCulture) ?? "—"}.",
+                    code,
+                    field);
+            }
+
+            if (field.MaxLength is { } limit && text.Length > limit)
+            {
+                yield return Issue(
+                    DocumentIssueCodes.MaxLength,
+                    $"Поле «{field.Label}» длиннее {limit} символов.",
+                    code,
+                    field);
+            }
+
+            if (pattern is { Length: > 0 }
+                && !string.Equals(pattern, @"(\s*[^\s]\s*)+", StringComparison.Ordinal)
+                && !MatchesXsdPattern(text, pattern))
+            {
+                yield return Issue(
+                    DocumentIssueCodes.FormatInvalid,
+                    $"Поле «{field.Label}» не соответствует шаблону схемы.",
+                    code,
+                    field);
+            }
         }
+    }
 
-        if (ValueKinds.IsChecked(field.Kind) && !ValueKinds.Matches(text, field.Kind))
+    private static IEnumerable<DocumentCheckIssue> CheckCompositeAndRepeatableIntegrity(
+        JsonElement sectionData,
+        string sectionCode,
+        IReadOnlyList<SchemaField> activeFields,
+        CompiledSchema compiled)
+    {
+        var fieldByXmlPath = activeFields
+            .Where(f => !string.IsNullOrWhiteSpace(f.XmlPath))
+            .GroupBy(f => f.XmlPath!, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+        var reportedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (parentXmlPath, reqChildNames) in compiled.RequiredChildren)
         {
-            yield return Issue(
-                DocumentIssueCodes.KindInvalid,
-                $"Поле «{field.Label}» должно быть {ValueKinds.Expected(field.Kind)}.",
-                code,
-                field);
+            if (ObjectDescriptionScope.BranchOfPath(parentXmlPath) is { } branch)
+            {
+                // Неактивные ветки уже отфильтрованы: проверяем только если есть поля в activeFields.
+                if (!activeFields.Any(f => f.XmlPath is { Length: > 0 } xp
+                                           && xp.StartsWith(parentXmlPath + "/", StringComparison.OrdinalIgnoreCase)))
+                    continue;
+            }
 
-            yield break;
+            var containerDotPath = parentXmlPath.Trim('/').Replace('/', '.');
+            var instances = DocumentFields.GetContainerInstances(sectionData, sectionCode, containerDotPath);
+            if (instances.Count == 0)
+                continue;
+
+            var isMulti = instances.Count > 1;
+            var isOptionalAncestor = IsUnderOptionalAncestor(parentXmlPath, compiled);
+
+            for (var idx = 0; idx < instances.Count; idx++)
+            {
+                var inst = instances[idx];
+                if (!DocumentFields.HasAnyScalarValue(inst))
+                    continue;
+
+                foreach (var childName in reqChildNames)
+                {
+                    var childXmlPath = $"{parentXmlPath}/{childName}";
+                    var hasChild = DocumentFields.TryGetPropertyIgnoreCase(inst, childName, out var childNode)
+                                   && DocumentFields.HasAnyScalarValue(childNode);
+                    if (hasChild)
+                        continue;
+
+                    if (fieldByXmlPath.TryGetValue(childXmlPath, out var leafField))
+                    {
+                        // Если поле уже обязательно на уровне всего документа и это не второй+ элемент массива,
+                        // ошибка RequiredMissing уже добавлена основным циклом Check.
+                        if (leafField.Required && !isMulti && !isOptionalAncestor)
+                            continue;
+
+                        var dedupeKey = $"{leafField.FieldId}#{idx}";
+                        if (!reportedKeys.Add(dedupeKey))
+                            continue;
+
+                        var suffix = isMulti ? $" (элемент #{idx + 1})" : string.Empty;
+                        yield return Issue(
+                            DocumentIssueCodes.RequiredMissing,
+                            $"Заполните поле «{leafField.Label}»{suffix}.",
+                            sectionCode,
+                            leafField);
+                    }
+                    else
+                    {
+                        // Дочерний узел сам сложный и обязательный внутри заполненного опционального блока
+                        // (например Address внутри ObjectPart или Legal внутри ExplanatoryNoteEstimate).
+                        var childPrefix = childXmlPath + "/";
+                        var firstDescendant = activeFields.FirstOrDefault(f =>
+                            f.XmlPath is { Length: > 0 } xp
+                            && xp.StartsWith(childPrefix, StringComparison.OrdinalIgnoreCase));
+
+                        if (firstDescendant is null)
+                            continue;
+
+                        // Если это обязательный узел корня (не под опциональным родителем и не в массиве),
+                        // его обязательные листовые поля уже проверены основным циклом Check.
+                        if (!isOptionalAncestor && !isMulti)
+                            continue;
+
+                        var dedupeKey = $"{childXmlPath}#{idx}";
+                        if (!reportedKeys.Add(dedupeKey))
+                            continue;
+
+                        var suffix = isMulti ? $" (элемент #{idx + 1})" : string.Empty;
+                        yield return Issue(
+                            DocumentIssueCodes.RequiredMissing,
+                            $"Заполните обязательный блок «{childName}» (поле «{firstDescendant.Label}»){suffix}.",
+                            sectionCode,
+                            firstDescendant);
+                    }
+                }
+            }
         }
+    }
 
-        // Диапазон и длина — границы из манифеста: они есть только у своей версии схемы.
-        if (field.Kind == FieldKind.Number
-            && TryNumber(text, out var number)
-            && ((field.Min is { } min && number < min) || (field.Max is { } max && number > max)))
+    private static bool IsUnderOptionalAncestor(string xmlPath, CompiledSchema compiled)
+    {
+        var segments = xmlPath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var current = string.Empty;
+        foreach (var seg in segments)
         {
-            yield return Issue(
-                DocumentIssueCodes.ValueOutOfRange,
-                $"Поле «{field.Label}» должно быть в диапазоне "
-                + $"{field.Min?.ToString(CultureInfo.InvariantCulture) ?? "—"}…{field.Max?.ToString(CultureInfo.InvariantCulture) ?? "—"}.",
-                code,
-                field);
+            current += "/" + seg;
+            if (compiled.OptionalPaths.Contains(current))
+                return true;
         }
+        return false;
+    }
 
-        if (field.MaxLength is { } limit && text.Length > limit)
+    private static (decimal? Min, decimal? Max) EffectiveBounds(SchemaField field)
+    {
+        var min = field.Min;
+        var max = field.Max;
+        var canonical = DocumentFields.CanonicalFieldId(field);
+        var leaf = canonical.Contains('.') ? canonical[(canonical.LastIndexOf('.') + 1)..] : canonical;
+        if (string.Equals(leaf, "Latitude", StringComparison.OrdinalIgnoreCase))
         {
-            yield return Issue(
-                DocumentIssueCodes.MaxLength,
-                $"Поле «{field.Label}» длиннее {limit} символов.",
-                code,
-                field);
+            min ??= -90m;
+            max ??= 90m;
+        }
+        else if (string.Equals(leaf, "Longitude", StringComparison.OrdinalIgnoreCase))
+        {
+            min ??= -180m;
+            max ??= 180m;
+        }
+        return (min, max);
+    }
+
+    private static bool MatchesXsdPattern(string value, string xsdPattern)
+    {
+        try
+        {
+            return Regex.IsMatch(value, $"^(?:{xsdPattern})$", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
+        }
+        catch (RegexParseException)
+        {
+            return true;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return true;
         }
     }
 
@@ -353,7 +542,7 @@ internal static class DocumentCheckRules
             "digits" => value.All(char.IsAsciiDigit),
             "inn" => Guard.Inn().IsMatch(value),
             "snils" => Guard.Snils().IsMatch(value),
-            "date" => DateTime.TryParse(
+            "date" or "datetime" => DateTime.TryParse(
                 value,
                 CultureInfo.InvariantCulture,
                 DateTimeStyles.None,

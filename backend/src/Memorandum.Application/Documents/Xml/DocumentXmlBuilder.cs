@@ -1,7 +1,9 @@
 using System.Text;
+using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using Memorandum.Domain.Documents;
+using Memorandum.Domain.Projects;
 using Memorandum.Domain.Schemas;
 
 namespace Memorandum.Application.Documents.Xml;
@@ -26,13 +28,16 @@ public static class DocumentXmlBuilder
     public const int SerializerVersion = 2;
 
     /// <summary>XML документа: значения из разделов, разложенные по путям каталога.</summary>
-    public static XDocument Build(string? dataJson, SchemaVersion schema, CompiledSchema? compiled = null)
+    public static XDocument Build(
+        string? dataJson,
+        SchemaVersion schema,
+        CompiledSchema? compiled = null,
+        ObjectKind? objectKind = null)
     {
         ArgumentNullException.ThrowIfNull(schema);
 
         var sections = DocumentFields.Sections(dataJson);
         var rootName = string.Empty;
-        var paths = new List<string[]>();
 
         foreach (var field in schema.Fields.OrderBy(field => field.SortOrder))
         {
@@ -44,12 +49,8 @@ public static class DocumentXmlBuilder
             if (segments.Length < 2)
                 continue;
 
-            rootName = rootName.Length == 0 ? segments[0] : rootName;
-
-            if (!string.Equals(segments[0], rootName, StringComparison.Ordinal))
-                continue;
-
-            paths.Add(segments);
+            rootName = segments[0];
+            break;
         }
 
         if (rootName.Length == 0)
@@ -59,25 +60,77 @@ public static class DocumentXmlBuilder
         // ошибка XSD. Версия схемы уходит в заголовки ответа и в артефакт.
         var root = new XElement(Name(rootName, schema.TargetNamespace));
 
-        foreach (var field in schema.Fields.OrderBy(field => field.SortOrder))
+        // [fix(form-validation)] Отфильтровываем неактивные ветки xs:choice (ObjectDescription:
+        // NonIndustrialObject / IndustrialObject / LinearObject), чтобы не сериализовать чужой тип объекта.
+        var activeFields = schema.Fields
+            .OrderBy(field => field.SortOrder)
+            .Where(field =>
+            {
+                if (string.IsNullOrWhiteSpace(field.XmlPath))
+                    return false;
+                var segs = PathSegments(field.XmlPath);
+                if (segs.Length < 2 || !string.Equals(segs[0], rootName, StringComparison.Ordinal))
+                    return false;
+                sections.TryGetValue(field.Section, out var secData);
+                return !ObjectDescriptionScope.IsInactiveBranch(field, objectKind, secData);
+            })
+            .ToArray();
+
+        // [fix(form-validation)] Строим XML с поддержкой массивов объектов (MainTEI[], ObjectPart[], Resource[] и др.),
+        // атрибутов (/@Attr) и нормализации xs:dateTime.
+        var nodeTree = BuildSpecTree(activeFields);
+        var handledByTree = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var sectionGroup in activeFields.GroupBy(f => f.Section, StringComparer.OrdinalIgnoreCase))
         {
-            if (string.IsNullOrWhiteSpace(field.XmlPath))
+            if (!sections.TryGetValue(sectionGroup.Key, out var sectionJson)
+                || sectionJson.ValueKind != JsonValueKind.Object)
                 continue;
 
-            var segments = PathSegments(field.XmlPath);
+            var effectiveJson = DocumentFields.TryGetPropertyIgnoreCase(sectionJson, rootName, out var wrappedRoot)
+                                && wrappedRoot.ValueKind == JsonValueKind.Object
+                ? wrappedRoot
+                : sectionJson;
 
-            if (segments.Length < 2 || !string.Equals(segments[0], rootName, StringComparison.Ordinal))
+            var sectionPrefix = sectionGroup.Key + ".";
+            var rootPrefix = rootName + ".";
+            var hasNestedMatch = sectionGroup.Any(f =>
+            {
+                var rel = f.FieldId.StartsWith(sectionPrefix, StringComparison.OrdinalIgnoreCase)
+                    ? f.FieldId[sectionPrefix.Length..]
+                    : f.FieldId.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)
+                        ? f.FieldId[rootPrefix.Length..]
+                        : f.FieldId;
+                var first = rel.Split('.')[0];
+                return DocumentFields.TryGetPropertyIgnoreCase(effectiveJson, first, out _);
+            });
+
+            if (hasNestedMatch && nodeTree.Children.Count > 0)
+            {
+                PopulateFromJson(
+                    root,
+                    nodeTree,
+                    effectiveJson,
+                    schema.TargetNamespace,
+                    sectionGroup.Key,
+                    handledByTree);
+            }
+        }
+
+        // Запасной проход для плоских схем (где ключи JSON не совпадают с сегментами XmlPath, например objectName -> /Документ/Объект/Наименование).
+        foreach (var field in activeFields)
+        {
+            if (handledByTree.Contains(field.FieldId))
                 continue;
 
-            // SectionCode схемы — произвольная строка из её манифеста; enum
-            // применяется только к доменным разделам, а не к схемным разделам.
+            var segments = PathSegments(field.XmlPath!);
             sections.TryGetValue(field.Section, out var data);
 
-            if (!DocumentFields.TryGetValues(data, field.Section, field.FieldId, out var values))
+            if (!DocumentFields.TryGetValues(data, field.Section, field, out var values))
                 continue;
 
             foreach (var value in values)
-                Add(root, segments[1..], Normalize(value, field.Kind), schema.TargetNamespace);
+                Add(root, segments[1..], Normalize(value, field.Kind, field.Format, field.XmlPath), schema.TargetNamespace);
         }
 
         // Порядок схемы применяется после сборки: элементы уже на месте,
@@ -88,6 +141,147 @@ public static class DocumentXmlBuilder
         return new XDocument(new XDeclaration("1.0", "utf-8", null), root);
     }
 
+    private sealed class XmlSpecNode(string xmlName, bool isAttribute = false)
+    {
+        public string XmlName { get; } = xmlName;
+        public bool IsAttribute { get; } = isAttribute;
+        public SchemaField? LeafField { get; set; }
+        public Dictionary<string, XmlSpecNode> Children { get; } = new(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static XmlSpecNode BuildSpecTree(IReadOnlyList<SchemaField> fields)
+    {
+        var rootSpec = new XmlSpecNode(string.Empty);
+
+        foreach (var field in fields)
+        {
+            var segments = PathSegments(field.XmlPath!);
+            var current = rootSpec;
+
+            for (var i = 1; i < segments.Length; i++)
+            {
+                var seg = segments[i];
+                var isAttr = seg.StartsWith('@');
+                var key = seg;
+
+                if (!current.Children.TryGetValue(key, out var next))
+                {
+                    next = new XmlSpecNode(isAttr ? seg[1..] : seg, isAttr);
+                    current.Children[key] = next;
+                }
+
+                current = next;
+            }
+
+            current.LeafField = field;
+        }
+
+        return rootSpec;
+    }
+
+    private static void PopulateFromJson(
+        XElement parentXml,
+        XmlSpecNode spec,
+        JsonElement jsonObj,
+        string? targetNamespace,
+        string sectionCode,
+        HashSet<string> handledFields)
+    {
+        foreach (var (key, childSpec) in spec.Children)
+        {
+            var propFound = DocumentFields.TryGetPropertyIgnoreCase(jsonObj, key, out var childJson)
+                || (childSpec.IsAttribute && DocumentFields.TryGetPropertyIgnoreCase(jsonObj, childSpec.XmlName, out childJson));
+
+            if (!propFound)
+                continue;
+
+            if (childSpec.LeafField is { } leaf && childSpec.Children.Count == 0)
+            {
+                if (!string.Equals(leaf.Section, sectionCode, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                handledFields.Add(leaf.FieldId);
+                EmitLeaf(parentXml, childSpec, leaf, childJson, targetNamespace);
+                continue;
+            }
+
+            if (childJson.ValueKind == JsonValueKind.Array)
+            {
+                MarkSubtreeHandled(childSpec, sectionCode, handledFields);
+                foreach (var item in childJson.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object || !DocumentFields.HasAnyScalarValue(item))
+                        continue;
+
+                    var elem = new XElement(Name(childSpec.XmlName, targetNamespace));
+                    PopulateFromJson(elem, childSpec, item, targetNamespace, sectionCode, handledFields);
+                    if (elem.HasElements || elem.HasAttributes || !string.IsNullOrWhiteSpace(elem.Value))
+                        parentXml.Add(elem);
+                }
+            }
+            else if (childJson.ValueKind == JsonValueKind.Object && DocumentFields.HasAnyScalarValue(childJson))
+            {
+                MarkSubtreeHandled(childSpec, sectionCode, handledFields);
+                var existing = parentXml.Element(Name(childSpec.XmlName, targetNamespace));
+                var elem = existing ?? new XElement(Name(childSpec.XmlName, targetNamespace));
+                PopulateFromJson(elem, childSpec, childJson, targetNamespace, sectionCode, handledFields);
+                if (existing is null && (elem.HasElements || elem.HasAttributes || !string.IsNullOrWhiteSpace(elem.Value)))
+                    parentXml.Add(elem);
+            }
+        }
+    }
+
+    private static void MarkSubtreeHandled(XmlSpecNode spec, string sectionCode, HashSet<string> handledFields)
+    {
+        if (spec.LeafField is { } leaf && string.Equals(leaf.Section, sectionCode, StringComparison.OrdinalIgnoreCase))
+            handledFields.Add(leaf.FieldId);
+
+        foreach (var child in spec.Children.Values)
+            MarkSubtreeHandled(child, sectionCode, handledFields);
+    }
+
+    private static void EmitLeaf(
+        XElement parentXml,
+        XmlSpecNode spec,
+        SchemaField field,
+        JsonElement valueNode,
+        string? targetNamespace)
+    {
+        if (!DocumentFields.IsFilled(valueNode))
+            return;
+
+        if (valueNode.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in valueNode.EnumerateArray())
+            {
+                if (!DocumentFields.IsFilled(item) || item.ValueKind == JsonValueKind.Object)
+                    continue;
+                var raw = item.ValueKind == JsonValueKind.String ? item.GetString()!.Trim() : item.GetRawText();
+                if (string.IsNullOrWhiteSpace(raw))
+                    continue;
+                var normalized = Normalize(raw, field.Kind, field.Format, field.XmlPath);
+                if (spec.IsAttribute)
+                    parentXml.SetAttributeValue(spec.XmlName, normalized);
+                else
+                    parentXml.Add(new XElement(Name(spec.XmlName, targetNamespace), normalized));
+            }
+            return;
+        }
+
+        if (valueNode.ValueKind == JsonValueKind.Object)
+            return;
+
+        var text = valueNode.ValueKind == JsonValueKind.String ? valueNode.GetString()!.Trim() : valueNode.GetRawText();
+        if (string.IsNullOrWhiteSpace(text))
+            return;
+
+        var norm = Normalize(text, field.Kind, field.Format, field.XmlPath);
+        if (spec.IsAttribute)
+            parentXml.SetAttributeValue(spec.XmlName, norm);
+        else
+            parentXml.Add(new XElement(Name(spec.XmlName, targetNamespace), norm));
+    }
+
     /// <summary>
     /// XML строкой: так его хешируют, сохраняют и отдают клиенту.
     /// </summary>
@@ -96,8 +290,12 @@ public static class DocumentXmlBuilder
     /// перевод строки <c>\n</c>, даты и числа — в инвариантной культуре. Тот же
     /// <c>data</c> с той же версией сериализатора даёт тот же <c>sha256</c>.
     /// </remarks>
-    public static string BuildString(string? dataJson, SchemaVersion schema, CompiledSchema? compiled = null) =>
-        Format(Build(dataJson, schema, compiled));
+    public static string BuildString(
+        string? dataJson,
+        SchemaVersion schema,
+        CompiledSchema? compiled = null,
+        ObjectKind? objectKind = null) =>
+        Format(Build(dataJson, schema, compiled, objectKind));
 
     /// <summary>Сериализация документа с настройками выгрузки: отступы и перевод строки.</summary>
     public static string Format(XDocument document)
@@ -188,7 +386,14 @@ public static class DocumentXmlBuilder
             current = next;
         }
 
-        var leaf = Name(segments[^1], targetNamespace);
+        var leafSegment = segments[^1];
+        if (leafSegment.StartsWith('@'))
+        {
+            current.SetAttributeValue(leafSegment[1..], value);
+            return;
+        }
+
+        var leaf = Name(leafSegment, targetNamespace);
 
         // Повторяющиеся пути (таблицы) дают несколько элементов с одним именем.
         current.Add(new XElement(leaf, value));
@@ -196,25 +401,40 @@ public static class DocumentXmlBuilder
 
     /// <summary>
     /// Значение в виде, который принимает XSD: числа пишутся с точкой и без разделителей
-    /// разрядов, флаги — как <c>true</c>/<c>false</c>. В форме допустима запись «1 200,5».
+    /// разрядов, флаги — как <c>true</c>/<c>false</c>, даты-время — в ISO 8601.
     /// </summary>
-    private static string Normalize(string value, FieldKind kind) => kind switch
+    private static string Normalize(string value, FieldKind kind, string? format = null, string? xmlPath = null)
     {
-        FieldKind.Number => decimal
-            .TryParse(
-                value.Replace(" ", string.Empty).Replace(',', '.'),
-                System.Globalization.NumberStyles.Number,
-                System.Globalization.CultureInfo.InvariantCulture,
-                out var number)
-            ? number.ToString(System.Globalization.CultureInfo.InvariantCulture)
-            : value,
-        FieldKind.Boolean => value.Equals("да", StringComparison.OrdinalIgnoreCase)
-            || value.Equals("true", StringComparison.OrdinalIgnoreCase)
-            || value == "1"
-                ? "true"
-                : "false",
-        _ => value,
-    };
+        if (kind == FieldKind.Date
+            && (string.Equals(format, "datetime", StringComparison.OrdinalIgnoreCase)
+                || (xmlPath?.EndsWith("/ExportDateTime", StringComparison.OrdinalIgnoreCase) ?? false)))
+        {
+            var trimmed = value.Trim();
+            if (trimmed.Length == 10 && trimmed[4] == '-' && trimmed[7] == '-')
+                return trimmed + "T00:00:00";
+            if (trimmed.Length == 16 && trimmed[10] == 'T')
+                return trimmed + ":00";
+            return trimmed;
+        }
+
+        return kind switch
+        {
+            FieldKind.Number => decimal
+                .TryParse(
+                    value.Replace(" ", string.Empty).Replace(',', '.'),
+                    System.Globalization.NumberStyles.Number,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out var number)
+                ? number.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : value,
+            FieldKind.Boolean => value.Equals("да", StringComparison.OrdinalIgnoreCase)
+                || value.Equals("true", StringComparison.OrdinalIgnoreCase)
+                || value == "1"
+                    ? "true"
+                    : "false",
+            _ => value,
+        };
+    }
 
     private static string[] PathSegments(string xmlPath) =>
         xmlPath.Trim().Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

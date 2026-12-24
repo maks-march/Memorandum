@@ -1,4 +1,4 @@
-import type { FormField, FormSection } from '@/api';
+import type { FormField, FormManifest, FormSection } from '@/api';
 
 export type SectionValues = Record<string, unknown>;
 
@@ -10,6 +10,8 @@ export interface FieldGroupBucket {
 export interface FieldGroupNode {
   /** Стабильный ключ пути в дереве (например, "ObjectDescription.NonIndustrialObject.Address"). */
   pathKey: string;
+  /** Путь в JSON-структуре раздела без виртуальных обёрток (например, "ObjectDescription.NonIndustrialObject.MainTEI"). */
+  storagePath: string;
   /** Исходное имя сегмента из схемы (для поиска по XML-имени). */
   rawName: string;
   /** Отображаемый заголовок узла на русском (или человекочитаемое имя сегмента). */
@@ -20,6 +22,12 @@ export interface FieldGroupNode {
   children: FieldGroupNode[];
   /** Общее число полей в узле и всех его подблоках. */
   totalFieldsCount: number;
+  /** Повторяемый блок (maxOccurs > 1 в XSD): поддерживает добавление/удаление элементов (+ / −). */
+  repeatable: boolean;
+  /** Обязателен ли хотя бы один элемент (для повторяемого блока). */
+  minItems: number;
+  /** Виртуальный контейнер для визуального объединения (не создаёт уровень в JSON). */
+  virtualGroup?: boolean;
 }
 
 export interface SectionFieldTree {
@@ -27,12 +35,54 @@ export interface SectionFieldTree {
   groups: FieldGroupNode[];
 }
 
-export function parseSectionJson(dataJson: string | null | undefined): SectionValues {
+export interface GroupTreeOptions {
+  repeatablePaths?: readonly string[] | null;
+  activeObjectBranch?: string | null;
+}
+
+export type ObjectBranchName = 'NonIndustrialObject' | 'IndustrialObject' | 'LinearObject';
+
+export function objectKindToBranch(objectKind: string | null | undefined): ObjectBranchName {
+  switch ((objectKind ?? '').toLowerCase()) {
+    case 'industrial':
+      return 'IndustrialObject';
+    case 'linear':
+      return 'LinearObject';
+    default:
+      return 'NonIndustrialObject';
+  }
+}
+
+export function branchToObjectKind(branch: ObjectBranchName): 'NonIndustrial' | 'Industrial' | 'Linear' {
+  switch (branch) {
+    case 'IndustrialObject':
+      return 'Industrial';
+    case 'LinearObject':
+      return 'Linear';
+    default:
+      return 'NonIndustrial';
+  }
+}
+
+export function parseSectionJson(
+  dataJson: string | null | undefined,
+  sectionCode?: string
+): SectionValues {
   if (!dataJson) return {};
   try {
     const parsed = JSON.parse(dataJson) as unknown;
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as SectionValues;
+      const rec = parsed as SectionValues;
+      if (sectionCode) {
+        const keys = Object.keys(rec);
+        if (keys.length === 1 && keys[0].toLowerCase() === sectionCode.toLowerCase()) {
+          const inner = rec[keys[0]];
+          if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+            return inner as SectionValues;
+          }
+        }
+      }
+      return rec;
     }
     return {};
   } catch {
@@ -61,15 +111,30 @@ export function storageFieldKey(sectionCode: string, fieldId: string): string {
   return fieldId;
 }
 
+function getPropertyIgnoreCase(obj: Record<string, unknown>, key: string): { found: boolean; value: unknown; actualKey: string } {
+  if (key in obj) return { found: true, value: obj[key], actualKey: key };
+  const lower = key.toLowerCase();
+  for (const k of Object.keys(obj)) {
+    if (k.toLowerCase() === lower) {
+      return { found: true, value: obj[k], actualKey: k };
+    }
+  }
+  return { found: false, value: undefined, actualKey: key };
+}
+
 function tryNestedPath(data: SectionValues, path: string): { found: boolean; value: unknown } {
   const segments = path.split('.');
   let current: unknown = data;
 
   for (const seg of segments) {
+    if (Array.isArray(current)) {
+      if (current.length === 0) return { found: false, value: undefined };
+      current = current[0];
+    }
     if (current && typeof current === 'object' && !Array.isArray(current)) {
-      const rec = current as Record<string, unknown>;
-      if (!(seg in rec)) return { found: false, value: undefined };
-      current = rec[seg];
+      const hit = getPropertyIgnoreCase(current as Record<string, unknown>, seg);
+      if (!hit.found) return { found: false, value: undefined };
+      current = hit.value;
       continue;
     }
     return { found: false, value: undefined };
@@ -77,25 +142,35 @@ function tryNestedPath(data: SectionValues, path: string): { found: boolean; val
   return { found: true, value: current };
 }
 
+/**
+ * При усечении fieldId до 100 символов на бэкенде («~N», например ObjectAddress.Territo~101)
+ * восстанавливает полный канонический путь из xmlPath, чтобы сохранение, валидация и импорт XML совпадали.
+ */
+export function canonicalFieldPath(field: Pick<FormField, 'fieldId' | 'xmlPath'>): string {
+  if (field.fieldId.includes('~') && field.xmlPath) {
+    const segs = field.xmlPath.split('/').filter(Boolean);
+    if (segs.length > 0) return segs.join('.');
+  }
+  return field.fieldId;
+}
+
 export function readFieldValue(
   values: SectionValues,
   sectionCode: string,
   fieldId: string
 ): unknown {
-  const candidates = new Set<string>([
-    storageFieldKey(sectionCode, fieldId),
-    fieldId,
-  ]);
+  const key = storageFieldKey(sectionCode, fieldId);
+  const candidates = new Set<string>([key, fieldId]);
 
   const dotIdx = fieldId.lastIndexOf('.');
-  if (dotIdx > 0 && dotIdx < fieldId.length - 1) {
+  if (dotIdx > 0 && dotIdx < fieldId.length - 1 && !key.includes('.')) {
     candidates.add(fieldId.slice(dotIdx + 1));
   }
 
-  for (const key of candidates) {
-    if (key in values) return values[key];
-    if (key.includes('.')) {
-      const nested = tryNestedPath(values, key);
+  for (const candidate of candidates) {
+    if (candidate in values) return values[candidate];
+    if (candidate.includes('.')) {
+      const nested = tryNestedPath(values, candidate);
       if (nested.found) return nested.value;
     }
   }
@@ -143,8 +218,6 @@ export function writeFieldValue(
   const key = storageFieldKey(sectionCode, fieldId);
   let next: SectionValues = { ...values };
 
-  // Удаляем устаревшие плоские и вложенные дубликаты (в т.ч. после XML-импорта),
-  // чтобы отредактированное значение не перекрывалось старым ключом.
   if (fieldId !== key) {
     if (fieldId in next) {
       delete next[fieldId];
@@ -163,8 +236,6 @@ export function writeFieldValue(
     nextValue === undefined ||
     (Array.isArray(nextValue) && nextValue.length === 0);
 
-  // Серверный DocumentFields.TryGet разбивает путь по '.', поэтому вложенные ключи
-  // (например ObjectInfo.ObjectName) пишем как вложенные объекты JSON.
   if (key.includes('.')) {
     next = setNestedValue(next, key.split('.'), isEmpty ? undefined : nextValue);
   } else if (isEmpty) {
@@ -176,26 +247,130 @@ export function writeFieldValue(
   return next;
 }
 
+/** Читает относительный путь внутри одного элемента повторяемого блока. */
+export function readRelativeValue(item: SectionValues, relPath: string): unknown {
+  if (!relPath) return undefined;
+  if (relPath in item) return item[relPath];
+  if (relPath.includes('.')) {
+    const nested = tryNestedPath(item, relPath);
+    if (nested.found) return nested.value;
+  }
+  const hit = getPropertyIgnoreCase(item, relPath);
+  return hit.found ? hit.value : undefined;
+}
+
+/** Записывает относительный путь внутри одного элемента повторяемого блока. */
+export function writeRelativeValue(
+  item: SectionValues,
+  relPath: string,
+  nextValue: unknown
+): SectionValues {
+  const isEmpty =
+    nextValue === '' ||
+    nextValue === null ||
+    nextValue === undefined ||
+    (Array.isArray(nextValue) && nextValue.length === 0);
+
+  if (relPath.includes('.')) {
+    return setNestedValue(item, relPath.split('.'), isEmpty ? undefined : nextValue);
+  }
+  const next: SectionValues = { ...item };
+  if (isEmpty) {
+    delete next[relPath];
+  } else {
+    next[relPath] = nextValue;
+  }
+  return next;
+}
+
+/** Возвращает массив элементов для повторяемого контейнера по относительному пути (поддерживает и одиночный объект, и массив). */
+export function readContainerItems(container: SectionValues, relPath: string): SectionValues[] {
+  const raw = relPath ? tryNestedPath(container, relPath).value : container;
+  if (Array.isArray(raw)) {
+    return raw.map((entry) =>
+      entry && typeof entry === 'object' && !Array.isArray(entry)
+        ? (entry as SectionValues)
+        : {}
+    );
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as SectionValues;
+    return Object.keys(obj).length > 0 ? [obj] : [];
+  }
+  return [];
+}
+
+/** Записывает массив элементов повторяемого контейнера по относительному пути. */
+export function writeContainerItems(
+  container: SectionValues,
+  relPath: string,
+  items: SectionValues[]
+): SectionValues {
+  const nextVal = items.length === 0 ? undefined : items;
+  if (!relPath) return container;
+  if (relPath.includes('.')) {
+    return setNestedValue(container, relPath.split('.'), nextVal);
+  }
+  const next: SectionValues = { ...container };
+  if (nextVal === undefined) {
+    delete next[relPath];
+  } else {
+    next[relPath] = nextVal;
+  }
+  return next;
+}
+
+/** Вычисляет относительный путь поля относительно указанного префикса контейнера. */
+export function relativePathFrom(
+  sectionCode: string,
+  fieldId: string,
+  baseStoragePath: string
+): string {
+  const key = storageFieldKey(sectionCode, fieldId);
+  if (!baseStoragePath) return key;
+  const prefix = `${baseStoragePath}.`;
+  if (key.toLowerCase().startsWith(prefix.toLowerCase())) {
+    return key.slice(prefix.length);
+  }
+  return key;
+}
+
+export function relativeStoragePath(fullStoragePath: string, baseStoragePath: string): string {
+  if (!baseStoragePath) return fullStoragePath;
+  const prefix = `${baseStoragePath}.`;
+  if (fullStoragePath.toLowerCase().startsWith(prefix.toLowerCase())) {
+    return fullStoragePath.slice(prefix.length);
+  }
+  return fullStoragePath;
+}
+
 export function isValueFilled(value: unknown): boolean {
   if (value === null || value === undefined) return false;
   if (typeof value === 'string') return value.trim().length > 0;
   if (typeof value === 'boolean') return true;
   if (typeof value === 'number') return !Number.isNaN(value);
-  if (Array.isArray(value)) return value.length > 0;
-  if (typeof value === 'object') return Object.keys(value as Record<string, unknown>).length > 0;
+  if (Array.isArray(value)) return value.some((v) => isValueFilled(v));
+  if (typeof value === 'object') {
+    return Object.values(value as Record<string, unknown>).some((v) => isValueFilled(v));
+  }
   return false;
 }
 
-export function isSectionComplete(section: FormSection, values: SectionValues): boolean {
-  if (section.fields.length === 0) return false;
-  const requiredFields = section.fields.filter((f) => f.required);
+export function isSectionComplete(
+  section: FormSection,
+  values: SectionValues,
+  activeObjectBranch?: string | null
+): boolean {
+  const visibleFields = filterFieldsByObjectBranch(section.fields, activeObjectBranch);
+  if (visibleFields.length === 0) return false;
+  const requiredFields = visibleFields.filter((f) => f.required);
   if (requiredFields.length > 0) {
     return requiredFields.every((f) =>
-      isValueFilled(readFieldValue(values, section.code, f.fieldId))
+      isValueFilled(readFieldValue(values, section.code, canonicalFieldPath(f)))
     );
   }
-  return section.fields.some((f) =>
-    isValueFilled(readFieldValue(values, section.code, f.fieldId))
+  return visibleFields.some((f) =>
+    isValueFilled(readFieldValue(values, section.code, canonicalFieldPath(f)))
   );
 }
 
@@ -235,6 +410,7 @@ const KNOWN_XML_GROUP_TITLES: Record<string, string> = {
   functions: 'Функциональное назначение',
   objectfunctions: 'Функциональное назначение части',
   functionsfeatures: 'Особенности функционального назначения',
+  technicaleconomicindicators: 'Технико-экономические показатели (ТЭП)',
   maintei: 'Основные ТЭП',
   additionaltei: 'Дополнительные ТЭП',
   objectparts: 'Части объекта',
@@ -294,13 +470,36 @@ const KNOWN_XML_GROUP_TITLES: Record<string, string> = {
   author: 'Разработчик',
 };
 
+const OBJECT_BRANCHES = ['NonIndustrialObject', 'IndustrialObject', 'LinearObject'] as const;
+
+/** Отфильтровывает поля неактивных веток xs:choice внутри ObjectDescription. */
+export function filterFieldsByObjectBranch(
+  fields: FormField[],
+  activeObjectBranch?: string | null
+): FormField[] {
+  if (!activeObjectBranch) return fields;
+  const activeLower = activeObjectBranch.toLowerCase();
+  return fields.filter((field) => {
+    const haystack = `${field.xmlPath ?? ''} ${field.fieldId}`.toLowerCase();
+    for (const branch of OBJECT_BRANCHES) {
+      const bLower = branch.toLowerCase();
+      if (
+        haystack.includes(`/objectdescription/${bLower}/`) ||
+        haystack.includes(`.objectdescription.${bLower}.`)
+      ) {
+        return bLower === activeLower;
+      }
+    }
+    return true;
+  });
+}
+
 /** Переводит XML-имя сегмента пути группы в понятный русский заголовок (или читаемый CamelCase). */
 export function humanizeGroupSegment(segment: string): string {
   const trimmed = segment.trim();
   if (!trimmed) return trimmed;
   const known = KNOWN_XML_GROUP_TITLES[trimmed.toLowerCase()];
   if (known) return known;
-  // Если уже есть пробелы или кириллица — оставляем как есть
   if (/[\s\u0400-\u04FF]/.test(trimmed)) return trimmed;
   return trimmed
     .replace(/[_-]+/g, ' ')
@@ -338,22 +537,86 @@ function finalizeNodeCounts(node: FieldGroupNode): number {
   return total;
 }
 
+/** Группирует рядом стоящие MainTEI и AdditionalTEI в общий визуальный блок «Технико-экономические показатели (ТЭП)». */
+function wrapSiblingTeiBlocks(nodes: FieldGroupNode[]): FieldGroupNode[] {
+  const result: FieldGroupNode[] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    node.children = wrapSiblingTeiBlocks(node.children);
+
+    if (
+      node.rawName.toLowerCase() === 'maintei' &&
+      i + 1 < nodes.length &&
+      nodes[i + 1].rawName.toLowerCase() === 'additionaltei'
+    ) {
+      const nextNode = nodes[i + 1];
+      nextNode.children = wrapSiblingTeiBlocks(nextNode.children);
+      const parentPrefix = node.pathKey.includes('.')
+        ? node.pathKey.slice(0, node.pathKey.lastIndexOf('.'))
+        : '';
+      const wrapperPathKey = parentPrefix
+        ? `${parentPrefix}.__TEI__`
+        : '__TEI__';
+
+      result.push({
+        pathKey: wrapperPathKey,
+        storagePath: parentPrefix,
+        rawName: 'TechnicalEconomicIndicators',
+        title: 'Технико-экономические показатели (ТЭП)',
+        fields: [],
+        children: [node, nextNode],
+        totalFieldsCount: node.totalFieldsCount + nextNode.totalFieldsCount,
+        repeatable: false,
+        minItems: 0,
+        virtualGroup: true,
+      });
+      i++;
+      continue;
+    }
+
+    result.push(node);
+  }
+  return result;
+}
+
+function buildRepeatableLookup(
+  sectionCode: string,
+  repeatablePaths?: readonly string[] | null
+): Set<string> {
+  const set = new Set<string>();
+  if (!repeatablePaths) return set;
+
+  const lowerSec = sectionCode.trim().toLowerCase();
+  for (const raw of repeatablePaths) {
+    const segs = raw.split('/').filter(Boolean);
+    if (segs.length === 0) continue;
+    const stripped =
+      lowerSec && segs[0].toLowerCase() === lowerSec ? segs.slice(1) : segs;
+    if (stripped.length > 0) {
+      set.add(stripped.join('.').toLowerCase());
+    }
+    set.add(segs.join('.').toLowerCase());
+  }
+  return set;
+}
+
 /**
  * Строит иерархическое дерево блоков и подблоков раздела по путям `field.group`.
- * - Иерархические пути вида `Construction.ObjectDescription.NonIndustrialObject.Address.Coordinates`
- *   раскладываются во вложенные подблоки со снятием корневого префикса раздела (`Construction`).
- * - Обычные текстовые названия групп с пробелами остаются плоскими блоками верхнего уровня.
+ * Поддерживает фильтрацию ветки ObjectDescription и маркировку повторяемых блоков из XSD.
  */
 export function buildSectionGroupTree(
   sectionCode: string,
-  fields: FormField[]
+  fields: FormField[],
+  options?: GroupTreeOptions
 ): SectionFieldTree {
   const rootFields: FormField[] = [];
-  const groups: FieldGroupNode[] = [];
+  let groups: FieldGroupNode[] = [];
   const rootMap = new Map<string, FieldGroupNode>();
   const childMaps = new WeakMap<FieldGroupNode, Map<string, FieldGroupNode>>();
+  const repeatableSet = buildRepeatableLookup(sectionCode, options?.repeatablePaths);
 
-  const sorted = [...fields].sort((a, b) => a.sortOrder - b.sortOrder);
+  const filtered = filterFieldsByObjectBranch(fields, options?.activeObjectBranch);
+  const sorted = [...filtered].sort((a, b) => a.sortOrder - b.sortOrder);
 
   for (const field of sorted) {
     const segments = resolveGroupSegments(sectionCode, field.group);
@@ -371,13 +634,17 @@ export function buildSectionGroupTree(
       pathAcc = pathAcc ? `${pathAcc}.${seg}` : seg;
       let existing = currentMap.get(seg);
       if (!existing) {
+        const isRepeatable = repeatableSet.has(pathAcc.toLowerCase());
         existing = {
           pathKey: pathAcc,
+          storagePath: pathAcc,
           rawName: seg,
           title: humanizeGroupSegment(seg),
           fields: [],
           children: [],
           totalFieldsCount: 0,
+          repeatable: isRepeatable,
+          minItems: 0,
         };
         currentMap.set(seg, existing);
         currentList.push(existing);
@@ -390,14 +657,28 @@ export function buildSectionGroupTree(
 
     if (currentNode) {
       currentNode.fields.push(field);
+      if (currentNode.repeatable && field.required) {
+        currentNode.minItems = 1;
+      }
     }
   }
+
+  groups = wrapSiblingTeiBlocks(groups);
 
   for (const node of groups) {
     finalizeNodeCounts(node);
   }
 
   return { rootFields, groups };
+}
+
+export function isFieldRepeatableLeaf(
+  field: FormField,
+  repeatablePaths?: readonly string[] | null
+): boolean {
+  if (!repeatablePaths || !field.xmlPath) return false;
+  const normalized = field.xmlPath.trim().toLowerCase();
+  return repeatablePaths.some((p) => p.trim().toLowerCase() === normalized);
 }
 
 export function collectSubtreeFields(node: FieldGroupNode): FormField[] {
@@ -411,16 +692,38 @@ export function collectSubtreeFields(node: FieldGroupNode): FormField[] {
 export function countGroupNodeFilled(
   node: FieldGroupNode,
   sectionCode: string,
-  values: SectionValues
+  values: SectionValues,
+  baseStoragePath = ''
 ): number {
+  if (node.repeatable) {
+    const rel = relativeStoragePath(node.storagePath, baseStoragePath);
+    const items = readContainerItems(values, rel);
+    if (items.length === 0) return 0;
+    // Считаем заполненность по первому элементу (или среднее), чтобы счётчик совпадал с totalFieldsCount.
+    const first = items[0];
+    let count = 0;
+    for (const field of node.fields) {
+      const fRel = relativePathFrom(sectionCode, canonicalFieldPath(field), node.storagePath);
+      if (isValueFilled(readRelativeValue(first, fRel))) count += 1;
+    }
+    for (const child of node.children) {
+      count += countGroupNodeFilled(child, sectionCode, first, node.storagePath);
+    }
+    return count;
+  }
+
   let count = 0;
   for (const field of node.fields) {
-    if (isValueFilled(readFieldValue(values, sectionCode, field.fieldId))) {
+    const fPath = canonicalFieldPath(field);
+    const val = baseStoragePath
+      ? readRelativeValue(values, relativePathFrom(sectionCode, fPath, baseStoragePath))
+      : readFieldValue(values, sectionCode, fPath);
+    if (isValueFilled(val)) {
       count += 1;
     }
   }
   for (const child of node.children) {
-    count += countGroupNodeFilled(child, sectionCode, values);
+    count += countGroupNodeFilled(child, sectionCode, values, baseStoragePath);
   }
   return count;
 }
@@ -428,15 +731,59 @@ export function countGroupNodeFilled(
 export function isGroupNodeComplete(
   node: FieldGroupNode,
   sectionCode: string,
-  values: SectionValues
+  values: SectionValues,
+  baseStoragePath = '',
+  hasErrors = false
 ): boolean {
+  if (hasErrors) return false;
   const all = collectSubtreeFields(node);
   if (all.length === 0) return false;
+
+  if (node.repeatable) {
+    const rel = relativeStoragePath(node.storagePath, baseStoragePath);
+    const items = readContainerItems(values, rel);
+    if (items.length === 0) return node.minItems === 0 ? false : false;
+    const reqFields = node.fields.filter((f) => f.required);
+    if (reqFields.length > 0) {
+      return items.every((item) =>
+        reqFields.every((f) =>
+          isValueFilled(readRelativeValue(item, relativePathFrom(sectionCode, canonicalFieldPath(f), node.storagePath)))
+        )
+      );
+    }
+    return items.some((item) => isValueFilled(item));
+  }
+
   const required = all.filter((f) => f.required);
   if (required.length > 0) {
-    return required.every((f) => isValueFilled(readFieldValue(values, sectionCode, f.fieldId)));
+    return required.every((f) => {
+      const fPath = canonicalFieldPath(f);
+      const val = baseStoragePath
+        ? readRelativeValue(values, relativePathFrom(sectionCode, fPath, baseStoragePath))
+        : readFieldValue(values, sectionCode, fPath);
+      return isValueFilled(val);
+    });
   }
-  return all.some((f) => isValueFilled(readFieldValue(values, sectionCode, f.fieldId)));
+
+  // Для опциональных парных блоков (Coordinates, PriceZone): засчитываем только если заполнены все поля блока.
+  const rawLower = node.rawName.toLowerCase();
+  if (rawLower === 'coordinates' || rawLower === 'pricezone') {
+    return all.every((f) => {
+      const fPath = canonicalFieldPath(f);
+      const val = baseStoragePath
+        ? readRelativeValue(values, relativePathFrom(sectionCode, fPath, baseStoragePath))
+        : readFieldValue(values, sectionCode, fPath);
+      return isValueFilled(val);
+    });
+  }
+
+  return all.some((f) => {
+    const fPath = canonicalFieldPath(f);
+    const val = baseStoragePath
+      ? readRelativeValue(values, relativePathFrom(sectionCode, fPath, baseStoragePath))
+      : readFieldValue(values, sectionCode, fPath);
+    return isValueFilled(val);
+  });
 }
 
 export function groupNodeHasErrors(
@@ -480,4 +827,162 @@ export function isAttachmentField(field: FormField): boolean {
     haystack.includes('файл документа') ||
     haystack.includes('файл фрагмента')
   );
+}
+
+export function isSchemaVersionField(field: FormField): boolean {
+  const leaf = field.fieldId.split('.').pop()?.toLowerCase() ?? '';
+  return (
+    leaf === 'version' &&
+    (field.label.toLowerCase().includes('версии схемы') ||
+      (field.xmlPath ?? '').toLowerCase().endsWith('/meta/file/version'))
+  );
+}
+
+export function isGuidField(field: FormField): boolean {
+  const leaf = field.fieldId.split('.').pop()?.toLowerCase() ?? '';
+  return leaf === 'guid' || leaf === 'dependsonguid';
+}
+
+function toNumericBounds(field: FormField): { min: number | null; max: number | null } {
+  let min = field.min ?? null;
+  let max = field.max ?? null;
+  const leaf = canonicalFieldPath(field).split('.').pop()?.toLowerCase() ?? '';
+  if (leaf === 'latitude') {
+    min = min ?? -90;
+    max = max ?? 90;
+  } else if (leaf === 'longitude') {
+    min = min ?? -180;
+    max = max ?? 180;
+  }
+  return { min, max };
+}
+
+/**
+ * Мгновенная клиентская проверка сроков строительства, числовых границ (координаты, годы, месяцы)
+ * и частично заполненных парных блоков (Coordinates, PriceZone) до ответа сервера.
+ */
+export function computeClientFieldErrors(
+  sections: FormSection[],
+  sectionData: Record<string, SectionValues>,
+  activeObjectBranch?: string | null,
+  _manifest?: FormManifest | null
+): Record<string, string> {
+  const errors: Record<string, string> = {};
+
+  for (const section of sections) {
+    const secKey = section.code.toLowerCase();
+    const values = sectionData[secKey] ?? {};
+    const visibleFields = filterFieldsByObjectBranch(section.fields, activeObjectBranch);
+
+    // 1. Числовые диапазоны (широта -90..90, долгота -180..180, год/месяц/квартал/день и др.)
+    for (const field of visibleFields) {
+      if (field.kind !== 'Number' || isSchemaVersionField(field)) continue;
+      const { min, max } = toNumericBounds(field);
+      if (min === null && max === null) continue;
+      const raw = readFieldValue(values, section.code, canonicalFieldPath(field));
+      if (!isValueFilled(raw)) continue;
+      const num = typeof raw === 'number' ? raw : Number(String(raw).replace(/\s+/g, '').replace(',', '.'));
+      if (!Number.isFinite(num)) continue;
+      if ((min !== null && num < min) || (max !== null && num > max)) {
+        errors[`${secKey}::${field.fieldId.toLowerCase()}`] =
+          `Значение должно быть в диапазоне от ${min ?? '—'} до ${max ?? '—'}.`;
+      }
+    }
+
+    // 2. Хронология сроков строительства (BeginDate <= EndDate <= OperationDate)
+    const dateGroups = new Map<string, FormField[]>();
+    for (const field of visibleFields) {
+      if (field.group?.toLowerCase().endsWith('constructiondates')) {
+        const gKey = field.group.toLowerCase();
+        const list = dateGroups.get(gKey) ?? [];
+        list.push(field);
+        dateGroups.set(gKey, list);
+      }
+    }
+    for (const fields of dateGroups.values()) {
+      const beginField = fields.find((f) => f.fieldId.toLowerCase().endsWith('.begindate'));
+      const endField = fields.find((f) => f.fieldId.toLowerCase().endsWith('.enddate'));
+      const opField = fields.find((f) => f.fieldId.toLowerCase().endsWith('.operationdate'));
+
+      const beginVal = beginField ? String(readFieldValue(values, section.code, beginField.fieldId) ?? '').trim() : '';
+      const endVal = endField ? String(readFieldValue(values, section.code, endField.fieldId) ?? '').trim() : '';
+      const opVal = opField ? String(readFieldValue(values, section.code, opField.fieldId) ?? '').trim() : '';
+
+      if (beginVal && endVal && endVal < beginVal && endField) {
+        errors[`${secKey}::${endField.fieldId.toLowerCase()}`] =
+          'Дата окончания работ не может быть раньше даты начала работ.';
+      }
+      if (endVal && opVal && opVal < endVal && opField) {
+        errors[`${secKey}::${opField.fieldId.toLowerCase()}`] =
+          'Дата ввода в эксплуатацию не может быть раньше даты окончания работ.';
+      } else if (beginVal && opVal && opVal < beginVal && opField) {
+        errors[`${secKey}::${opField.fieldId.toLowerCase()}`] =
+          'Дата ввода в эксплуатацию не может быть раньше даты начала работ.';
+      }
+      // В XSD tConstructionDates: при заполнении сроков EndDate и OperationDate обязательны.
+      if (beginVal || endVal || opVal) {
+        if (endField && !endVal) {
+          errors[`${secKey}::${endField.fieldId.toLowerCase()}`] =
+            'При указании сроков строительства заполните дату окончания работ.';
+        }
+        if (opField && !opVal) {
+          errors[`${secKey}::${opField.fieldId.toLowerCase()}`] =
+            'При указании сроков строительства заполните дату ввода в эксплуатацию.';
+        }
+      }
+    }
+
+    // 3. Частично заполненные опциональные парные блоки (Coordinates, PriceZone)
+    const pairGroups = new Map<string, FormField[]>();
+    for (const field of visibleFields) {
+      const grp = field.group?.toLowerCase() ?? '';
+      if (grp.endsWith('.coordinates') || grp.endsWith('.pricezone')) {
+        const list = pairGroups.get(grp) ?? [];
+        list.push(field);
+        pairGroups.set(grp, list);
+      }
+    }
+    for (const fields of pairGroups.values()) {
+      const filledFlags = fields.map((f) =>
+        isValueFilled(readFieldValue(values, section.code, canonicalFieldPath(f)))
+      );
+      const anyFilled = filledFlags.some(Boolean);
+      const allFilled = filledFlags.every(Boolean);
+      if (anyFilled && !allFilled) {
+        fields.forEach((f, idx) => {
+          if (!filledFlags[idx]) {
+            errors[`${secKey}::${f.fieldId.toLowerCase()}`] =
+              `Заполните «${f.label}» или очистите блок целиком.`;
+          }
+        });
+      }
+    }
+
+    // 4. Взаимоисключение xs:choice в схеме 01.07: общие характеристики объекта vs «Части объекта».
+    const hasSingleCharacteristics = visibleFields.some((f) => {
+      const lower = f.fieldId.toLowerCase();
+      if (!lower.includes('.objectdescription.') || lower.includes('.objectparts.')) return false;
+      if (
+        !lower.endsWith('.firedangercategory') &&
+        !lower.includes('.peoplepermanentstay.') &&
+        !lower.endsWith('.responsibilitylevel')
+      ) {
+        return false;
+      }
+      return isValueFilled(readFieldValue(values, section.code, canonicalFieldPath(f)));
+    });
+    if (hasSingleCharacteristics) {
+      const filledPartField = visibleFields.find((f) => {
+        const lower = f.fieldId.toLowerCase();
+        if (!lower.includes('.objectparts.')) return false;
+        return isValueFilled(readFieldValue(values, section.code, canonicalFieldPath(f)));
+      });
+      if (filledPartField) {
+        errors[`${secKey}::${filledPartField.fieldId.toLowerCase()}`] =
+          'Нельзя одновременно заполнять характеристики единого объекта и «Части объекта»: очистите один из вариантов.';
+      }
+    }
+  }
+
+  return errors;
 }

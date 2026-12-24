@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Memorandum.Application.Documents.Xml;
 using Memorandum.Domain.Common;
 using Memorandum.Domain.Documents;
 using Memorandum.Domain.Projects;
@@ -24,15 +25,28 @@ internal static partial class DocumentRuleSet
     public static IEnumerable<DocumentCheckIssue> Inspect(
         DocumentContext context,
         SchemaVersion? schema,
-        IReadOnlySet<string>? dictionaryValues)
+        IReadOnlyDictionary<string, IReadOnlySet<string>>? dictionariesByCode,
+        CompiledSchema? compiled = null)
     {
         ArgumentNullException.ThrowIfNull(context);
 
         foreach (var issue in ManifestRules(context, schema))
             yield return issue;
 
-        foreach (var issue in BuiltInRules(context, dictionaryValues))
+        foreach (var issue in BuiltInRules(context, dictionariesByCode, compiled))
             yield return issue;
+    }
+
+    /// <summary>Совместимость с тестами, передающими плоский набор значений словарей.</summary>
+    public static IEnumerable<DocumentCheckIssue> Inspect(
+        DocumentContext context,
+        SchemaVersion? schema,
+        IReadOnlySet<string>? dictionaryValues)
+    {
+        IReadOnlyDictionary<string, IReadOnlySet<string>>? wrapped = dictionaryValues is { Count: > 0 }
+            ? new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase) { ["*"] = dictionaryValues }
+            : null;
+        return Inspect(context, schema, wrapped, compiled: null);
     }
 
     /// <summary>
@@ -135,7 +149,8 @@ internal static partial class DocumentRuleSet
     /// </summary>
     private static IEnumerable<DocumentCheckIssue> BuiltInRules(
         DocumentContext context,
-        IReadOnlySet<string>? dictionaryValues)
+        IReadOnlyDictionary<string, IReadOnlySet<string>>? dictionariesByCode,
+        CompiledSchema? compiled)
     {
         // Юридическому лицу ИНН обязателен: без него организация не идентифицируется.
         if (IsLegalEntity(context))
@@ -192,22 +207,155 @@ internal static partial class DocumentRuleSet
                 fieldId: "composition.projectDocumentation");
         }
 
-        // Значение из справочника должно быть в нём: код приходит от клиента, а не из списка.
-        if (dictionaryValues is { Count: > 0 })
+        // [fix(form-validation)] Порядок дат сроков строительства:
+        // Дата начала работ <= Дата окончания работ <= Дата ввода в эксплуатацию.
+        foreach (var issue in ConstructionDatesRules(context))
+            yield return issue;
+
+        // [fix(form-validation)] Взаимоисключение в схеме 01.07 (tNonIndustrialObject / tIndustrialObject / tLinearObject):
+        // нельзя одновременно заполнять общие характеристики объекта и «Части объекта» (xs:choice).
+        foreach (var issue in ObjectPartsExclusiveRules(context))
+            yield return issue;
+
+        // [fix(form-validation)] Проверка полей-справочников строго против своего словаря (и XSD-перечисления).
+        if ((dictionariesByCode is { Count: > 0 }) || compiled is not null)
         {
-            foreach (var issue in DictionaryRules(context, dictionaryValues))
+            foreach (var issue in DictionaryRules(context, dictionariesByCode, compiled))
                 yield return issue;
         }
     }
 
-    /// <summary>Значения полей-справочников против словаря версии схемы.</summary>
+    /// <summary>[fix(form-validation)] Проверка хронологии дат в блоках ConstructionDates.</summary>
+    private static IEnumerable<DocumentCheckIssue> ConstructionDatesRules(DocumentContext context)
+    {
+        var dateGroups = context.ActiveFields()
+            .Where(f => f.Group is { Length: > 0 } g
+                        && g.EndsWith("ConstructionDates", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(f => $"{f.Section}::{f.Group}", StringComparer.OrdinalIgnoreCase);
+
+        foreach (var group in dateGroups)
+        {
+            var beginField = group.FirstOrDefault(f => f.FieldId.EndsWith(".BeginDate", StringComparison.OrdinalIgnoreCase));
+            var endField = group.FirstOrDefault(f => f.FieldId.EndsWith(".EndDate", StringComparison.OrdinalIgnoreCase));
+            var opField = group.FirstOrDefault(f => f.FieldId.EndsWith(".OperationDate", StringComparison.OrdinalIgnoreCase));
+
+            DateOnly beginDate = default;
+            DateOnly endDate = default;
+            DateOnly opDate = default;
+            var hasBegin = beginField is not null && TryParseDate(context.Text(beginField.FieldId), out beginDate);
+            var hasEnd = endField is not null && TryParseDate(context.Text(endField.FieldId), out endDate);
+            var hasOp = opField is not null && TryParseDate(context.Text(opField.FieldId), out opDate);
+
+            if (hasBegin && hasEnd && endDate < beginDate)
+            {
+                yield return Issue(
+                    DocumentIssueCodes.ValueOutOfRange,
+                    "Дата окончания работ не может быть раньше даты начала работ.",
+                    definition: endField);
+            }
+
+            if (hasEnd && hasOp && opDate < endDate)
+            {
+                yield return Issue(
+                    DocumentIssueCodes.ValueOutOfRange,
+                    "Дата ввода в эксплуатацию не может быть раньше даты окончания работ.",
+                    definition: opField);
+            }
+            else if (hasBegin && hasOp && opDate < beginDate)
+            {
+                yield return Issue(
+                    DocumentIssueCodes.ValueOutOfRange,
+                    "Дата ввода в эксплуатацию не может быть раньше даты начала работ.",
+                    definition: opField);
+            }
+        }
+    }
+
+    /// <summary>
+    /// [fix(form-validation)] В схеме 01.07 общие характеристики объекта
+    /// (FireDangerCategory / PeoplePermanentStay / ResponsibilityLevel) и блок ObjectParts
+    /// находятся в одном xs:choice и не могут быть заполнены одновременно.
+    /// </summary>
+    private static IEnumerable<DocumentCheckIssue> ObjectPartsExclusiveRules(DocumentContext context)
+    {
+        var activeFields = context.ActiveFields().ToArray();
+        var singleObjFields = activeFields
+            .Where(f => f.FieldId.Contains(".ObjectDescription.", StringComparison.OrdinalIgnoreCase)
+                        && !f.FieldId.Contains(".ObjectParts.", StringComparison.OrdinalIgnoreCase)
+                        && (f.FieldId.EndsWith(".FireDangerCategory", StringComparison.OrdinalIgnoreCase)
+                            || f.FieldId.Contains(".PeoplePermanentStay.", StringComparison.OrdinalIgnoreCase)
+                            || f.FieldId.EndsWith(".ResponsibilityLevel", StringComparison.OrdinalIgnoreCase)))
+            .ToArray();
+
+        var filledSingle = singleObjFields.FirstOrDefault(f => context.HasValue(f));
+        if (filledSingle is null)
+            yield break;
+
+        var filledParts = activeFields.FirstOrDefault(f =>
+            f.FieldId.Contains(".ObjectParts.", StringComparison.OrdinalIgnoreCase)
+            && context.HasValue(f));
+
+        if (filledParts is null)
+            yield break;
+
+        yield return Issue(
+            DocumentIssueCodes.MutuallyExclusive,
+            "По схеме XSD нельзя одновременно заполнять общие характеристики объекта (пожарная опасность, пребывание людей, уровень ответственности) и «Части объекта»: оставьте один вариант.",
+            definition: filledParts);
+    }
+
+    private static bool TryParseDate(string? text, out DateOnly date)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            date = default;
+            return false;
+        }
+
+        if (DateOnly.TryParse(text.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out date))
+            return true;
+
+        if (DateTime.TryParse(text.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
+        {
+            date = DateOnly.FromDateTime(dt);
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// [fix(form-validation)] Значения полей-справочников проверяются против собственного словаря поля
+    /// (или перечисления XSD по XmlPath, если словарь ещё не синхронизирован в БД).
+    /// </summary>
     private static IEnumerable<DocumentCheckIssue> DictionaryRules(
         DocumentContext context,
-        IReadOnlySet<string> dictionaryValues)
+        IReadOnlyDictionary<string, IReadOnlySet<string>>? dictionariesByCode,
+        CompiledSchema? compiled)
     {
-        foreach (var (section, fieldId, value) in context.ReferenceValues())
+        foreach (var (section, fieldId, dictionaryCode, value, xmlPath) in context.ReferenceValues())
         {
-            if (dictionaryValues.Contains(value))
+            IReadOnlyCollection<string>? allowed = null;
+
+            if (dictionariesByCode is not null)
+            {
+                if (dictionariesByCode.TryGetValue(dictionaryCode, out var specific))
+                    allowed = specific;
+                else if (dictionariesByCode.TryGetValue("*", out var wildcard))
+                    allowed = wildcard;
+            }
+
+            if ((allowed is null || allowed.Count == 0)
+                && xmlPath is { Length: > 0 }
+                && compiled is not null)
+            {
+                allowed = compiled.AllowedValues(xmlPath);
+            }
+
+            if (allowed is null || allowed.Count == 0)
+                continue;
+
+            if (allowed.Contains(value, StringComparer.OrdinalIgnoreCase))
                 continue;
 
             yield return Issue(

@@ -9,13 +9,20 @@ namespace Memorandum.Api.Contracts.Schemas;
 /// <param name="Fields">Поля в порядке вывода: раздел, затем порядок в разделе.</param>
 /// <param name="ManifestSha256">Хеш манифеста: значение <c>ETag</c>.</param>
 /// <param name="Sections">Разделы формы с полями.</param>
+/// <param name="RepeatablePaths">Повторяемые XML-пути схемы (maxOccurs > 1).</param>
+/// <param name="DefaultValues">Значения по умолчанию из XSD по пути элемента.</param>
+/// <param name="ChoiceGroups">Группы взаимоисключающих веток xs:choice.</param>
+// [fix(form-validation)] Передаём фронтенду повторяемые пути (maxOccurs > 1), значения по умолчанию и xs:choice.
 public sealed record FormManifestHttpResponse(
     string SchemaCode,
     string SchemaTitle,
     string? Version,
     string? ManifestSha256,
     IReadOnlyList<FormManifestSectionHttpResponse> Sections,
-    IReadOnlyList<SchemaFieldHttpResponse> Fields)
+    IReadOnlyList<SchemaFieldHttpResponse> Fields,
+    IReadOnlyList<string>? RepeatablePaths = null,
+    IReadOnlyDictionary<string, string>? DefaultValues = null,
+    IReadOnlyDictionary<string, IReadOnlyList<string>>? ChoiceGroups = null)
 {
     public static FormManifestHttpResponse From(FormManifestDto dto) =>
         new(
@@ -24,7 +31,10 @@ public sealed record FormManifestHttpResponse(
             dto.Version,
             dto.ManifestSha256,
             dto.Sections.Select(FormManifestSectionHttpResponse.From).ToArray(),
-            dto.Fields.Select(SchemaFieldHttpResponse.From).ToArray());
+            dto.Fields.Select(SchemaFieldHttpResponse.From).ToArray(),
+            dto.RepeatablePaths,
+            dto.DefaultValues,
+            dto.ChoiceGroups);
 
     /// <summary>Моковый манифест для <c>/api/v1/mocks/schema-versions/{code}/form-manifest</c>.</summary>
     public static FormManifestHttpResponse Mock(string code = "01.07") =>

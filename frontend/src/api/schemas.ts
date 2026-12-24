@@ -56,6 +56,9 @@ export interface FormManifest {
   manifestSha256: string;
   sections: FormSection[];
   fields: FormField[];
+  repeatablePaths?: string[] | null;
+  defaultValues?: Record<string, string> | null;
+  choiceGroups?: Record<string, string[]> | null;
 }
 
 export interface DictionaryItem {
@@ -99,9 +102,12 @@ export async function getFormManifest(
   const cached = manifestCache.get(cacheKey);
   if (cached) return { ok: true, data: cached };
 
-  const qs = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+  const params = new URLSearchParams();
+  if (kind) params.set('kind', kind);
+  // Сбрасываем старый HTTP-кеш (304 Not Modified) манифестов без repeatablePaths/defaultValues/choiceGroups.
+  params.set('v', '2');
   const result = await apiGet<FormManifest>(
-    `/api/v1/schema-versions/${encodeURIComponent(schemaCode)}/form-manifest${qs}`,
+    `/api/v1/schema-versions/${encodeURIComponent(schemaCode)}/form-manifest?${params.toString()}`,
     { timeoutMs: 20000 }
   );
   if (!result.ok) return result;

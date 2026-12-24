@@ -94,7 +94,7 @@ public sealed class DocumentPreviewService(
                     participant.NrsNopriz,
                     participant.Order))
                 .ToArray(),
-            Sections(sections, schema));
+            Sections(sections, schema, document.Object.ObjectKind));
     }
 
     /// <summary>
@@ -102,14 +102,15 @@ public sealed class DocumentPreviewService(
     /// </summary>
     private static IReadOnlyList<DocumentPreviewSectionDto> Sections(
         Dictionary<string, System.Text.Json.JsonElement> data,
-        SchemaVersion? schema)
+        SchemaVersion? schema,
+        Domain.Projects.ObjectKind objectKind)
     {
         // Комплект второго вида документа объявляет свои разделы: код, подпись и порядок.
         if (schema is { Sections.Count: > 0 })
             return schema.Sections
                 .OrderBy(section => section.Order)
                 .ThenBy(section => section.Code, StringComparer.Ordinal)
-                .Select(section => Section(section.Code, section.Title, data, schema))
+                .Select(section => Section(section.Code, section.Title, data, schema, objectKind))
                 .ToArray();
 
         return Enum.GetValues<DocumentSectionCode>()
@@ -117,7 +118,8 @@ public sealed class DocumentPreviewService(
                 DocumentSections.ToCode(section),
                 Title(section),
                 data,
-                schema))
+                schema,
+                objectKind))
             .ToArray();
     }
 
@@ -130,11 +132,14 @@ public sealed class DocumentPreviewService(
         string code,
         string title,
         Dictionary<string, System.Text.Json.JsonElement> sections,
-        SchemaVersion? schema)
+        SchemaVersion? schema,
+        Domain.Projects.ObjectKind objectKind)
     {
         sections.TryGetValue(code, out var data);
 
+        // [fix(form-validation)] Скрываем поля неактивных веток ObjectDescription в предпросмотре.
         var fields = SchemaFields.Of(schema, code)
+            .Where(field => !ObjectDescriptionScope.IsInactiveBranch(field, objectKind, data))
             .Select(field => new DocumentPreviewFieldDto(
                 field.FieldId,
                 field.Label,

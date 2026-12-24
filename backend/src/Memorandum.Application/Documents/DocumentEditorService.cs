@@ -503,13 +503,19 @@ public sealed class DocumentEditorService(
                 continue;
             }
 
-            var sectionFilled = fields.Count(field => DocumentFields.HasValue(data, code, field.FieldId));
-            var required = fields.Count(field => field.Required);
+            // [fix(form-validation)] Учитываем только поля активной ветки ObjectDescription,
+            // чтобы прогресс заполнения не занижался из-за невыбранных типов объекта.
+            var activeFields = fields
+                .Where(field => !ObjectDescriptionScope.IsInactiveBranch(field, document.Object.ObjectKind, data))
+                .ToArray();
+
+            var sectionFilled = activeFields.Count(field => DocumentFields.HasValue(data, code, field));
+            var required = activeFields.Count(field => field.Required);
 
             filled += sectionFilled;
-            total += fields.Count;
+            total += activeFields.Length;
 
-            sections.Add(new DocumentSectionCompletionDto(code, sectionFilled, fields.Count, required));
+            sections.Add(new DocumentSectionCompletionDto(code, sectionFilled, activeFields.Length, required));
         }
 
         var percent = total == 0 ? 0 : (int)Math.Round(filled * 100d / total, MidpointRounding.AwayFromZero);

@@ -19,17 +19,30 @@ import {
 } from '@/api';
 import { useDashboardUser } from '@/components/layout/DashboardLayout/DashboardLayout';
 import {
+  branchToObjectKind,
   buildSectionGroupTree,
+  canonicalFieldPath,
+  computeClientFieldErrors,
   countGroupNodeFilled,
   findFieldGroupAncestorKeys,
   groupNodeHasErrors,
   humanizeGroupSegment,
+  isFieldRepeatableLeaf,
   isGroupNodeComplete,
   isSectionComplete,
+  isValueFilled,
+  objectKindToBranch,
   parseSectionJson,
+  readContainerItems,
   readFieldValue,
+  readRelativeValue,
+  relativePathFrom,
+  relativeStoragePath,
+  writeContainerItems,
   writeFieldValue,
+  writeRelativeValue,
   type FieldGroupNode,
+  type ObjectBranchName,
   type SectionValues,
 } from './editorData';
 import { FieldRenderer } from './FieldRenderer';
@@ -57,16 +70,26 @@ interface GroupTreeCardProps {
   secKey: string;
   schemaCode?: string;
   values: SectionValues;
+  baseStoragePath: string;
+  repeatablePaths?: readonly string[] | null;
+  activeObjectBranch: ObjectBranchName;
+  onSelectObjectBranch?: (branch: ObjectBranchName) => void;
   fieldErrors: Record<string, string>;
   readOnly: boolean;
   attachments: DocumentAttachmentItem[];
   normalizedQuery: string;
   expandedGroups: Record<string, boolean>;
   onToggleGroup: (groupKey: string, nextOpen: boolean) => void;
-  onFieldChange: (sectionCode: string, fieldId: string, nextValue: unknown) => void;
+  onContainerValuesChange: (nextValues: SectionValues) => void;
   onUploadAttachment: (sectionCode: string, fieldId: string, file: File) => Promise<void>;
   onDeleteAttachment: (attachmentId: number) => Promise<void>;
 }
+
+const OBJECT_BRANCH_OPTIONS: Array<{ branch: ObjectBranchName; label: string }> = [
+  { branch: 'NonIndustrialObject', label: 'Непроизводственный' },
+  { branch: 'IndustrialObject', label: 'Производственный' },
+  { branch: 'LinearObject', label: 'Линейный' },
+];
 
 const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
   node,
@@ -76,20 +99,24 @@ const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
   secKey,
   schemaCode,
   values,
+  baseStoragePath,
+  repeatablePaths,
+  activeObjectBranch,
+  onSelectObjectBranch,
   fieldErrors,
   readOnly,
   attachments,
   normalizedQuery,
   expandedGroups,
   onToggleGroup,
-  onFieldChange,
+  onContainerValuesChange,
   onUploadAttachment,
   onDeleteAttachment,
 }) => {
   const groupKey = `${secKey}::${node.pathKey}`;
   const hasErrors = groupNodeHasErrors(node, secKey, fieldErrors);
-  const filledCount = countGroupNodeFilled(node, sectionCode, values);
-  const completed = isGroupNodeComplete(node, sectionCode, values);
+  const filledCount = countGroupNodeFilled(node, sectionCode, values, baseStoragePath);
+  const completed = isGroupNodeComplete(node, sectionCode, values, baseStoragePath, hasErrors);
 
   const isOpen =
     normalizedQuery.length > 0 ||
@@ -99,6 +126,63 @@ const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
   const headerClass = depth === 0 ? styles.subCardHeader : styles.nestedCardHeader;
   const bodyClass = depth === 0 ? styles.subCardBody : styles.nestedCardBody;
 
+  const isObjectDescriptionNode = node.rawName.toLowerCase() === 'objectdescription';
+  const isOwnerChoiceNode =
+    node.rawName.toLowerCase() === 'owner' &&
+    node.children.length === 2 &&
+    node.children.some((c) => c.rawName.toLowerCase() === 'organization') &&
+    node.children.some((c) => c.rawName.toLowerCase() === 'foreignorganization');
+
+  // Для xs:choice Owner (Российская / Иностранная организация) определяем активную ветку по данным.
+  const [ownerChoice, setOwnerChoice] = useState<'Organization' | 'ForeignOrganization'>(() => {
+    if (!isOwnerChoiceNode) return 'Organization';
+    const foreignChild = node.children.find((c) => c.rawName.toLowerCase() === 'foreignorganization');
+    if (foreignChild) {
+      const fRel = relativeStoragePath(foreignChild.storagePath, baseStoragePath);
+      if (isValueFilled(readRelativeValue(values, fRel))) return 'ForeignOrganization';
+    }
+    return 'Organization';
+  });
+
+  const relContainerPath = relativeStoragePath(node.storagePath, baseStoragePath);
+  const repeatableItems = node.repeatable ? readContainerItems(values, relContainerPath) : [];
+  const displayedItems = node.repeatable
+    ? repeatableItems.length > 0
+      ? repeatableItems
+      : node.minItems > 0
+        ? [{}]
+        : []
+    : [];
+
+  const handleRepeatableItemUpdate = (itemIdx: number, nextItem: SectionValues) => {
+    const base = displayedItems.length > 0 ? [...displayedItems] : [{}];
+    base[itemIdx] = nextItem;
+    onContainerValuesChange(writeContainerItems(values, relContainerPath, base));
+  };
+
+  const handleAddRepeatableItem = () => {
+    const next = [...displayedItems, {}];
+    onContainerValuesChange(writeContainerItems(values, relContainerPath, next));
+  };
+
+  const handleRemoveRepeatableItem = (itemIdx: number) => {
+    const next = displayedItems.filter((_, i) => i !== itemIdx);
+    onContainerValuesChange(writeContainerItems(values, relContainerPath, next));
+  };
+
+  const handleDirectFieldChange = (fieldId: string, nextValue: unknown) => {
+    if (baseStoragePath) {
+      const rel = relativePathFrom(sectionCode, fieldId, baseStoragePath);
+      onContainerValuesChange(writeRelativeValue(values, rel, nextValue));
+    } else {
+      onContainerValuesChange(writeFieldValue(values, sectionCode, fieldId, nextValue));
+    }
+  };
+
+  const visibleChildren = isOwnerChoiceNode
+    ? node.children.filter((c) => c.rawName.toLowerCase() === ownerChoice.toLowerCase())
+    : node.children;
+
   return (
     <div id={groupAnchorId(secKey, node.pathKey)} className={cardClass}>
       <button
@@ -107,7 +191,12 @@ const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
         aria-expanded={isOpen}
         onClick={() => onToggleGroup(groupKey, !isOpen)}
       >
-        <span className={styles.subCardTitle}>{node.title}</span>
+        <span className={styles.subCardTitle}>
+          {node.title}
+          {node.repeatable && displayedItems.length > 0 && (
+            <span className={styles.repeatableCountTag}> ({displayedItems.length})</span>
+          )}
+        </span>
         <span className={styles.groupHeaderRight}>
           {hasErrors ? (
             <span className={styles.groupErrorBadge}>Ошибки</span>
@@ -140,42 +229,212 @@ const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
 
       {isOpen && (
         <div className={bodyClass}>
-          {node.fields.map((field) => (
-            <FieldRenderer
-              key={field.fieldId}
-              field={field}
-              schemaCode={schemaCode}
-              value={readFieldValue(values, sectionCode, field.fieldId)}
-              errorText={fieldErrors[`${secKey}::${field.fieldId.toLowerCase()}`]}
-              readOnly={readOnly}
-              attachments={attachments}
-              onChange={(next) => onFieldChange(sectionCode, field.fieldId, next)}
-              onUploadAttachment={(fId, file) => onUploadAttachment(sectionCode, fId, file)}
-              onDeleteAttachment={onDeleteAttachment}
-            />
-          ))}
+          {isObjectDescriptionNode && onSelectObjectBranch && (
+            <div className={styles.choiceBar} role="radiogroup" aria-label="Тип объекта (выбор ветки схемы)">
+              <span className={styles.choiceBarLabel}>Ветка описания объекта:</span>
+              <div className={styles.choicePills}>
+                {OBJECT_BRANCH_OPTIONS.map((opt) => {
+                  const active = opt.branch === activeObjectBranch;
+                  return (
+                    <button
+                      key={opt.branch}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={readOnly}
+                      className={`${styles.choicePill} ${active ? styles.choicePillActive : ''}`}
+                      onClick={() => onSelectObjectBranch(opt.branch)}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
-          {node.children.map((child, childIdx) => (
-            <GroupTreeCard
-              key={child.pathKey}
-              node={child}
-              depth={depth + 1}
-              index={childIdx}
-              sectionCode={sectionCode}
-              secKey={secKey}
-              schemaCode={schemaCode}
-              values={values}
-              fieldErrors={fieldErrors}
-              readOnly={readOnly}
-              attachments={attachments}
-              normalizedQuery={normalizedQuery}
-              expandedGroups={expandedGroups}
-              onToggleGroup={onToggleGroup}
-              onFieldChange={onFieldChange}
-              onUploadAttachment={onUploadAttachment}
-              onDeleteAttachment={onDeleteAttachment}
-            />
-          ))}
+          {isOwnerChoiceNode && (
+            <div className={styles.choiceBar} role="radiogroup" aria-label="Тип правообладателя">
+              <span className={styles.choiceBarLabel}>Правообладатель:</span>
+              <div className={styles.choicePills}>
+                {(['Organization', 'ForeignOrganization'] as const).map((choice) => {
+                  const active = ownerChoice === choice;
+                  return (
+                    <button
+                      key={choice}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={readOnly}
+                      className={`${styles.choicePill} ${active ? styles.choicePillActive : ''}`}
+                      onClick={() => {
+                        if (choice === ownerChoice) return;
+                        // Очищаем невыбранную ветку xs:choice Owner
+                        const other = choice === 'Organization' ? 'ForeignOrganization' : 'Organization';
+                        const otherChild = node.children.find(
+                          (c) => c.rawName.toLowerCase() === other.toLowerCase()
+                        );
+                        if (otherChild) {
+                          const oRel = relativeStoragePath(otherChild.storagePath, baseStoragePath);
+                          onContainerValuesChange(writeRelativeValue(values, oRel, undefined));
+                        }
+                        setOwnerChoice(choice);
+                      }}
+                    >
+                      {choice === 'Organization' ? 'Российская организация' : 'Иностранная организация'}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {node.repeatable ? (
+            <div className={styles.repeatableList}>
+              {displayedItems.length === 0 ? (
+                <div className={styles.inlineTableEmpty}>Элементы не добавлены</div>
+              ) : (
+                displayedItems.map((itemObj, itemIdx) => (
+                  <div key={itemIdx} className={styles.repeatableItemCard}>
+                    <div className={styles.repeatableItemHeader}>
+                      <span className={styles.repeatableItemTitle}>
+                        {node.title} #{itemIdx + 1}
+                      </span>
+                      {!readOnly && (displayedItems.length > node.minItems || node.minItems === 0) && (
+                        <button
+                          type="button"
+                          className={styles.removeItemButton}
+                          onClick={() => handleRemoveRepeatableItem(itemIdx)}
+                        >
+                          − Удалить
+                        </button>
+                      )}
+                    </div>
+
+                    <div className={styles.repeatableItemBody}>
+                      {node.fields.map((field) => {
+                        const rel = relativePathFrom(sectionCode, canonicalFieldPath(field), node.storagePath);
+                        return (
+                          <FieldRenderer
+                            key={`${field.fieldId}-${itemIdx}`}
+                            field={field}
+                            schemaCode={schemaCode}
+                            value={readRelativeValue(itemObj, rel)}
+                            errorText={
+                              itemIdx === 0
+                                ? fieldErrors[`${secKey}::${field.fieldId.toLowerCase()}`]
+                                : undefined
+                            }
+                            readOnly={readOnly}
+                            repeatableLeaf={isFieldRepeatableLeaf(field, repeatablePaths)}
+                            attachments={attachments}
+                            onChange={(next) =>
+                              handleRepeatableItemUpdate(
+                                itemIdx,
+                                writeRelativeValue(itemObj, rel, next)
+                              )
+                            }
+                            onUploadAttachment={(fId, file) => onUploadAttachment(sectionCode, fId, file)}
+                            onDeleteAttachment={onDeleteAttachment}
+                          />
+                        );
+                      })}
+
+                      {visibleChildren.map((child, childIdx) => (
+                        <GroupTreeCard
+                          key={`${child.pathKey}-${itemIdx}`}
+                          node={child}
+                          depth={depth + 1}
+                          index={childIdx}
+                          sectionCode={sectionCode}
+                          secKey={secKey}
+                          schemaCode={schemaCode}
+                          values={itemObj}
+                          baseStoragePath={node.storagePath}
+                          repeatablePaths={repeatablePaths}
+                          activeObjectBranch={activeObjectBranch}
+                          fieldErrors={fieldErrors}
+                          readOnly={readOnly}
+                          attachments={attachments}
+                          normalizedQuery={normalizedQuery}
+                          expandedGroups={expandedGroups}
+                          onToggleGroup={onToggleGroup}
+                          onContainerValuesChange={(nextItemObj) =>
+                            handleRepeatableItemUpdate(itemIdx, nextItemObj)
+                          }
+                          onUploadAttachment={onUploadAttachment}
+                          onDeleteAttachment={onDeleteAttachment}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                ))
+              )}
+
+              {!readOnly && (
+                <button
+                  type="button"
+                  className={styles.addSmallPill}
+                  onClick={handleAddRepeatableItem}
+                >
+                  + Добавить
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              {node.fields.map((field) => {
+                const fPath = canonicalFieldPath(field);
+                const fieldVal = baseStoragePath
+                  ? readRelativeValue(
+                      values,
+                      relativePathFrom(sectionCode, fPath, baseStoragePath)
+                    )
+                  : readFieldValue(values, sectionCode, fPath);
+                return (
+                  <FieldRenderer
+                    key={field.fieldId}
+                    field={field}
+                    schemaCode={schemaCode}
+                    value={fieldVal}
+                    errorText={fieldErrors[`${secKey}::${field.fieldId.toLowerCase()}`]}
+                    readOnly={readOnly}
+                    repeatableLeaf={isFieldRepeatableLeaf(field, repeatablePaths)}
+                    attachments={attachments}
+                    onChange={(next) => handleDirectFieldChange(fPath, next)}
+                    onUploadAttachment={(fId, file) => onUploadAttachment(sectionCode, fId, file)}
+                    onDeleteAttachment={onDeleteAttachment}
+                  />
+                );
+              })}
+
+              {visibleChildren.map((child, childIdx) => (
+                <GroupTreeCard
+                  key={child.pathKey}
+                  node={child}
+                  depth={depth + 1}
+                  index={childIdx}
+                  sectionCode={sectionCode}
+                  secKey={secKey}
+                  schemaCode={schemaCode}
+                  values={values}
+                  baseStoragePath={baseStoragePath}
+                  repeatablePaths={repeatablePaths}
+                  activeObjectBranch={activeObjectBranch}
+                  onSelectObjectBranch={onSelectObjectBranch}
+                  fieldErrors={fieldErrors}
+                  readOnly={readOnly}
+                  attachments={attachments}
+                  normalizedQuery={normalizedQuery}
+                  expandedGroups={expandedGroups}
+                  onToggleGroup={onToggleGroup}
+                  onContainerValuesChange={onContainerValuesChange}
+                  onUploadAttachment={onUploadAttachment}
+                  onDeleteAttachment={onDeleteAttachment}
+                />
+              ))}
+            </>
+          )}
         </div>
       )}
     </div>
@@ -291,7 +550,7 @@ export const DocumentEditorPage: React.FC = () => {
       // Инициализация значений разделов (с восстановлением резервной копии после 401 если есть)
       const initialData: Record<string, SectionValues> = {};
       for (const sec of docDetails.sections) {
-        initialData[sec.code.toLowerCase()] = parseSectionJson(sec.dataJson);
+        initialData[sec.code.toLowerCase()] = parseSectionJson(sec.dataJson, sec.code);
       }
 
       try {
@@ -306,6 +565,46 @@ export const DocumentEditorPage: React.FC = () => {
         }
       } catch {
         // Игнорируем поврежденный бэкап
+      }
+
+      // Автоподстановка номера версии схемы и типа файла («ПЗ»), если документ редактируемый и поля ещё пусты.
+      if (manifestRes.ok && !isViewer && docDetails.document.status !== 'archived') {
+        const schemaCodeVal = docDetails.document.schemaCode?.trim() || '';
+        const isDecimalCode = /^\d+(\.\d{1,2})?$/.test(schemaCodeVal);
+        const manifestDefaults = manifestRes.data.defaultValues ?? {};
+
+        for (const sec of manifestRes.data.sections) {
+          const secKey = sec.code.toLowerCase();
+          let secVals = initialData[secKey] ?? {};
+          let changed = false;
+
+          for (const field of sec.fields) {
+            const cur = readFieldValue(secVals, sec.code, field.fieldId);
+            if (isValueFilled(cur)) continue;
+
+            const xmlLower = (field.xmlPath ?? '').toLowerCase();
+            if (xmlLower.endsWith('/meta/file/version')) {
+              const xsdDefault =
+                manifestDefaults[field.xmlPath] ??
+                Object.entries(manifestDefaults).find(
+                  ([k]) => k.toLowerCase() === xmlLower
+                )?.[1];
+              const nextVer = isDecimalCode ? schemaCodeVal : xsdDefault || schemaCodeVal;
+              if (nextVer) {
+                secVals = writeFieldValue(secVals, sec.code, field.fieldId, nextVer);
+                changed = true;
+              }
+            } else if (xmlLower.endsWith('/meta/file/type')) {
+              secVals = writeFieldValue(secVals, sec.code, field.fieldId, 'ПЗ');
+              changed = true;
+            }
+          }
+
+          if (changed) {
+            initialData[secKey] = secVals;
+            dirtySectionsRef.current.add(secKey);
+          }
+        }
       }
 
       setSectionData(initialData);
@@ -362,13 +661,34 @@ export const DocumentEditorPage: React.FC = () => {
 
   const totalFieldsCount = manifest?.fields.length ?? 0;
 
+  const activeObjectBranch = useMemo<ObjectBranchName>(
+    () => objectKindToBranch(objectInfo?.objectKind),
+    [objectInfo?.objectKind]
+  );
+
+  const clientFieldErrors = useMemo(
+    () => computeClientFieldErrors(sections, sectionData, activeObjectBranch, manifest),
+    [sections, sectionData, activeObjectBranch, manifest]
+  );
+
+  const mergedFieldErrors = useMemo(
+    () => ({ ...fieldErrors, ...clientFieldErrors }),
+    [fieldErrors, clientFieldErrors]
+  );
+
   const sectionTrees = useMemo(() => {
     const map = new Map<string, ReturnType<typeof buildSectionGroupTree>>();
     for (const sec of sections) {
-      map.set(sec.code.toLowerCase(), buildSectionGroupTree(sec.code, sec.fields));
+      map.set(
+        sec.code.toLowerCase(),
+        buildSectionGroupTree(sec.code, sec.fields, {
+          repeatablePaths: manifest?.repeatablePaths,
+          activeObjectBranch,
+        })
+      );
     }
     return map;
-  }, [sections]);
+  }, [sections, manifest?.repeatablePaths, activeObjectBranch]);
 
   const singleSectionTree = useMemo(() => {
     if (sections.length !== 1) return null;
@@ -395,7 +715,10 @@ export const DocumentEditorPage: React.FC = () => {
         const secCode = ownerSection.code.toLowerCase();
         setExpandedSections((prev) => ({ ...prev, [secCode]: true }));
         setActiveSectionCode(secCode);
-        const tree = buildSectionGroupTree(ownerSection.code, ownerSection.fields);
+        const tree = buildSectionGroupTree(ownerSection.code, ownerSection.fields, {
+          repeatablePaths: manifest?.repeatablePaths,
+          activeObjectBranch,
+        });
         const ancestorKeys = findFieldGroupAncestorKeys(tree.groups, targetField);
         if (ancestorKeys.length > 0) {
           setExpandedGroups((prev) => {
@@ -457,6 +780,26 @@ export const DocumentEditorPage: React.FC = () => {
         }
         objectDirtyRef.current = false;
         setDetails(objRes.data);
+
+        // После смены типа объекта перепроверяем первый раздел, чтобы убрать устаревшие ошибки прошлой ветки.
+        const firstSec = sections[0]?.code.toLowerCase();
+        if (firstSec && !dirtyCodes.includes(firstSec)) {
+          const checkRes = await validateDocumentSection(documentId, firstSec);
+          if (mountedRef.current && checkRes.ok) {
+            setFieldErrors((prev) => {
+              const next: Record<string, string> = {};
+              for (const [key, msg] of Object.entries(prev)) {
+                if (!key.startsWith(`${firstSec}::`)) next[key] = msg;
+              }
+              for (const err of checkRes.data.errors) {
+                if (err.fieldId) {
+                  next[`${firstSec}::${err.fieldId.toLowerCase()}`] = err.message;
+                }
+              }
+              return next;
+            });
+          }
+        }
       }
 
       let allOk = true;
@@ -532,6 +875,21 @@ export const DocumentEditorPage: React.FC = () => {
     }, AUTOSAVE_DEBOUNCE_MS);
   }, [flushDirtySections]);
 
+  const handleSectionValuesChange = useCallback(
+    (sectionCode: string, nextValues: SectionValues) => {
+      if (readOnly) return;
+      const key = sectionCode.toLowerCase();
+      setSectionData((prev) => ({
+        ...prev,
+        [key]: nextValues,
+      }));
+      dirtySectionsRef.current.add(key);
+      setSaveStatus('dirty');
+      scheduleAutosave();
+    },
+    [readOnly, scheduleAutosave]
+  );
+
   const handleFieldChange = useCallback(
     (sectionCode: string, fieldId: string, nextValue: unknown) => {
       if (readOnly) return;
@@ -556,6 +914,13 @@ export const DocumentEditorPage: React.FC = () => {
       scheduleAutosave();
     },
     [readOnly, scheduleAutosave]
+  );
+
+  const handleSelectObjectBranch = useCallback(
+    (branch: ObjectBranchName) => {
+      handleObjectChange({ objectKind: branchToObjectKind(branch) });
+    },
+    [handleObjectChange]
   );
 
   const handleUploadAttachment = useCallback(
@@ -772,10 +1137,12 @@ export const DocumentEditorPage: React.FC = () => {
 
               const completed = isObjectSection
                 ? Boolean(objectInfo?.objectName?.trim() && objectInfo?.addressText?.trim()) &&
-                  (section.fields.length === 0 || isSectionComplete(section, values))
+                  (section.fields.length === 0 ||
+                    isSectionComplete(section, values, activeObjectBranch))
                 : isParticipantsSection
-                  ? participants.length > 0 || isSectionComplete(section, values)
-                  : isSectionComplete(section, values);
+                  ? participants.length > 0 ||
+                    isSectionComplete(section, values, activeObjectBranch)
+                  : isSectionComplete(section, values, activeObjectBranch);
 
               const matchingFields = normalizedQuery
                 ? section.fields.filter(
@@ -800,7 +1167,10 @@ export const DocumentEditorPage: React.FC = () => {
               }
 
               const isOpen = normalizedQuery ? true : Boolean(expandedSections[secKey]);
-              const tree = buildSectionGroupTree(section.code, matchingFields);
+              const tree = buildSectionGroupTree(section.code, matchingFields, {
+                repeatablePaths: manifest?.repeatablePaths,
+                activeObjectBranch,
+              });
               const sectionAttachments = attachments.filter(
                 (a) => a.section.toLowerCase() === secKey
               );
@@ -882,12 +1252,13 @@ export const DocumentEditorPage: React.FC = () => {
                               key={field.fieldId}
                               field={field}
                               schemaCode={doc?.schemaCode}
-                              value={readFieldValue(values, section.code, field.fieldId)}
-                              errorText={fieldErrors[`${secKey}::${field.fieldId.toLowerCase()}`]}
+                              value={readFieldValue(values, section.code, canonicalFieldPath(field))}
+                              errorText={mergedFieldErrors[`${secKey}::${field.fieldId.toLowerCase()}`]}
                               readOnly={readOnly}
+                              repeatableLeaf={isFieldRepeatableLeaf(field, manifest?.repeatablePaths)}
                               attachments={sectionAttachments}
                               onChange={(next) =>
-                                handleFieldChange(section.code, field.fieldId, next)
+                                handleFieldChange(section.code, canonicalFieldPath(field), next)
                               }
                               onUploadAttachment={(fId, file) =>
                                 handleUploadAttachment(section.code, fId, file)
@@ -908,13 +1279,19 @@ export const DocumentEditorPage: React.FC = () => {
                           secKey={secKey}
                           schemaCode={doc?.schemaCode}
                           values={values}
-                          fieldErrors={fieldErrors}
+                          baseStoragePath=""
+                          repeatablePaths={manifest?.repeatablePaths}
+                          activeObjectBranch={activeObjectBranch}
+                          onSelectObjectBranch={handleSelectObjectBranch}
+                          fieldErrors={mergedFieldErrors}
                           readOnly={readOnly}
                           attachments={sectionAttachments}
                           normalizedQuery={normalizedQuery}
                           expandedGroups={expandedGroups}
                           onToggleGroup={handleToggleGroup}
-                          onFieldChange={handleFieldChange}
+                          onContainerValuesChange={(nextVals) =>
+                            handleSectionValuesChange(section.code, nextVals)
+                          }
                           onUploadAttachment={handleUploadAttachment}
                           onDeleteAttachment={handleDeleteAttachment}
                         />

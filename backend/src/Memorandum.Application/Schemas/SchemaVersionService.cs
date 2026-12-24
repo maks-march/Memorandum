@@ -14,7 +14,8 @@ public sealed class SchemaVersionService(
     IUserRepository users,
     IUnitOfWork unitOfWork,
     ICurrentUser currentUser,
-    TimeProvider timeProvider) : ISchemaVersionService
+    TimeProvider timeProvider,
+    SchemaSetCache? schemaSets = null) : ISchemaVersionService
 {
     public async Task<Result<IReadOnlyList<SchemaVersionDto>>> GetActiveAsync(
         string? kind = null,
@@ -270,7 +271,9 @@ public sealed class SchemaVersionService(
             return Result<FormManifestDto>.Failure(
                 Error.Business(ErrorCodes.InvalidCredentials, "Требуется вход."));
 
-        var found = await ResolveAsync(code, kind, withPackage: false, cancellationToken);
+        // [fix(form-validation)] Загружаем комплект (withPackage: true) для кэшированного CompiledSchema,
+        // чтобы передать фронту повторяемые пути (maxOccurs > 1), значения по умолчанию и xs:choice без миграций БД.
+        var found = await ResolveAsync(code, kind, withPackage: true, cancellationToken);
 
         if (found.IsFailure)
             return Result<FormManifestDto>.Failure(found.Error);
@@ -279,6 +282,22 @@ public sealed class SchemaVersionService(
 
         var fields = Map(schema);
         var sections = Sections(schema, fields);
+        var compiled = schemaSets?.Get(schema);
+
+        var repeatablePaths = compiled?.RepeatablePaths
+            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        var defaultValues = compiled?.DefaultValues.Count > 0
+            ? new Dictionary<string, string>(compiled.DefaultValues, StringComparer.OrdinalIgnoreCase)
+            : null;
+
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? choiceGroups = compiled?.ChoiceGroups.Count > 0
+            ? compiled.ChoiceGroups.ToDictionary(
+                kv => kv.Key,
+                kv => (IReadOnlyList<string>)kv.Value,
+                StringComparer.OrdinalIgnoreCase)
+            : null;
 
         // ETag манифеста — хеш manifest.json; без манифеста остаётся хеш комплекта.
         return Result<FormManifestDto>.Success(
@@ -288,7 +307,10 @@ public sealed class SchemaVersionService(
                 schema.Sha256,
                 schema.ManifestSha256 ?? schema.Sha256,
                 sections,
-                fields));
+                fields,
+                repeatablePaths,
+                defaultValues,
+                choiceGroups));
     }
 
     /// <summary>

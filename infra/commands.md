@@ -1,9 +1,11 @@
 # Команды проекта Memorandum
 
 Все команды выполняются из корня репозитория. Фронт: `http://localhost:5173`, API/Scalar: `http://localhost:5000/scalar/v1`.
-В `infra/dumps/dev.dump`: админ `admin@example.ru` / `admin`, схема `01.07` (307 полей), 2 проекта и 3 документа.
+В `infra/dumps/dev.dump`: админ `admin@example.ru` / `admin`, схема `01.07` (306 полей), 2 проекта и 3 валидных документа (непроизводственный, производственный, линейный).
 
 ## 1. Файл `.env` (опционально для dev, обязательно для prod)
+
+Если создаёте `infra/.env` для dev, задайте `POSTGRES_PASSWORD=memorandum` (или используйте свой пароль в командах ниже).
 
 **Bash:**
 ```bash
