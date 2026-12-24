@@ -2,7 +2,7 @@
 
 Все команды выполняются из корня репозитория.
 
-При запуске `infra/docker-compose.dev.yml` поднимаются только сервисы и миграции: `db`, `redis`, `web` (параллельно), одноразовый `migrate` (применяет миграции EF Core) и `api`. Загрузка и создание дампа выполняются отдельными одноразовыми контейнерами-работягами через `docker run --rm` (удаляются сразу после выполнения).
+Оба compose-файла (`infra/docker-compose.dev.yml` и `infra/docker-compose.prod.yml`) содержат только 4 основных сервиса (`db`, `redis`, `api`, `web`) без вспомогательных контейнеров. Миграции EF Core, загрузка и создание дампа выполняются отдельными одноразовыми контейнерами-работягами через `docker run --rm` (удаляются автоматически сразу после завершения).
 
 - Фронтенд: `http://localhost:5173`
 - API и Scalar: `http://localhost:5000/scalar/v1`
@@ -27,11 +27,11 @@ chmod 600 infra/.env
 
 ---
 
-## 2. Запуск и остановка dev-стека (только запуск + миграции)
+## 2. Запуск и остановка dev-стека (`db`, `redis`, `api`, `web`)
 
 **PowerShell:**
 ```powershell
-# Запуск (поднимает db, redis, web, применяет миграции, запускает api)
+# Запуск
 docker compose -f infra/docker-compose.dev.yml up
 
 # Запуск в фоне
@@ -47,7 +47,7 @@ docker compose -f infra/docker-compose.dev.yml down
 
 **Bash:**
 ```bash
-# Запуск (поднимает db, redis, web, применяет миграции, запускает api)
+# Запуск
 docker compose -f infra/docker-compose.dev.yml up
 
 # Запуск в фоне
@@ -63,11 +63,65 @@ docker compose -f infra/docker-compose.dev.yml down
 
 ---
 
-## 3. Загрузка и создание дампа через контейнеры-работяги (`docker run`)
+## 3. Миграции EF Core через контейнер-работягу (`docker run --rm`)
 
-Контейнеры-работяги запускаются напрямую на базе `postgres:17-alpine` в сети `memorandum-dev_default` (при работающем `db`) и автоматически удаляются после завершения (`--rm`).
+> В Git Bash на Windows перед `docker run` с путями `/src` или `/dumps` выполните `export MSYS_NO_PATHCONV=1`, чтобы MSYS не переписывал Linux-пути контейнера.
 
-> В Git Bash на Windows перед `docker run` с путями `/dumps` выполните `export MSYS_NO_PATHCONV=1`, чтобы MSYS не переписывал Linux-пути контейнера.
+### Применить миграции к запущенному `db` в сети `memorandum-dev_default`
+
+**PowerShell:**
+```powershell
+docker run --rm --network memorandum-dev_default `
+  -v "${PWD}/backend:/src" `
+  -v memorandum-dev_nuget:/root/.nuget/packages `
+  -w /src `
+  -e DOTNET_CLI_TELEMETRY_OPTOUT=1 `
+  -e "ConnectionStrings__Postgres=Host=db;Port=5432;Database=memorandum;Username=memorandum;Password=memorandum" `
+  mcr.microsoft.com/dotnet/sdk:10.0 `
+  bash -lc 'set -euo pipefail; [ -x /root/.nuget/packages/.ef-tools/dotnet-ef ] || dotnet tool install dotnet-ef --tool-path /root/.nuget/packages/.ef-tools --version 10.0.15 --verbosity quiet; dotnet restore src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj --verbosity quiet; /root/.nuget/packages/.ef-tools/dotnet-ef database update --project src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj --startup-project src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj --connection $ConnectionStrings__Postgres'
+```
+
+**Bash:**
+```bash
+docker run --rm --network memorandum-dev_default \
+  -v "$PWD/backend:/src" \
+  -v memorandum-dev_nuget:/root/.nuget/packages \
+  -w /src \
+  -e DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+  -e "ConnectionStrings__Postgres=Host=db;Port=5432;Database=memorandum;Username=memorandum;Password=memorandum" \
+  mcr.microsoft.com/dotnet/sdk:10.0 \
+  bash -lc 'set -euo pipefail; [ -x /root/.nuget/packages/.ef-tools/dotnet-ef ] || dotnet tool install dotnet-ef --tool-path /root/.nuget/packages/.ef-tools --version 10.0.15 --verbosity quiet; dotnet restore src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj --verbosity quiet; /root/.nuget/packages/.ef-tools/dotnet-ef database update --project src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj --startup-project src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj --connection $ConnectionStrings__Postgres'
+```
+
+### Создать / посмотреть / применить миграцию локально (требуется .NET 10 SDK)
+
+**PowerShell:**
+```powershell
+dotnet tool install --global dotnet-ef --version 10.0.15
+$env:ConnectionStrings__Postgres = "Host=localhost;Port=5432;Database=memorandum;Username=memorandum;Password=memorandum"
+dotnet ef migrations add AddFeature --project backend/src/Memorandum.Infrastructure --startup-project backend/src/Memorandum.Infrastructure
+dotnet ef migrations list --project backend/src/Memorandum.Infrastructure --startup-project backend/src/Memorandum.Infrastructure
+dotnet ef migrations script --idempotent --project backend/src/Memorandum.Infrastructure --startup-project backend/src/Memorandum.Infrastructure
+dotnet ef migrations remove --project backend/src/Memorandum.Infrastructure --startup-project backend/src/Memorandum.Infrastructure
+dotnet ef database update --project backend/src/Memorandum.Infrastructure --startup-project backend/src/Memorandum.Infrastructure
+```
+
+**Bash:**
+```bash
+dotnet tool install --global dotnet-ef --version 10.0.15
+export ConnectionStrings__Postgres="Host=localhost;Port=5432;Database=memorandum;Username=memorandum;Password=memorandum"
+dotnet ef migrations add AddFeature --project backend/src/Memorandum.Infrastructure --startup-project backend/src/Memorandum.Infrastructure
+dotnet ef migrations list --project backend/src/Memorandum.Infrastructure --startup-project backend/src/Memorandum.Infrastructure
+dotnet ef migrations script --idempotent --project backend/src/Memorandum.Infrastructure --startup-project backend/src/Memorandum.Infrastructure
+dotnet ef migrations remove --project backend/src/Memorandum.Infrastructure --startup-project backend/src/Memorandum.Infrastructure
+dotnet ef database update --project backend/src/Memorandum.Infrastructure --startup-project backend/src/Memorandum.Infrastructure
+```
+
+---
+
+## 4. Загрузка и создание дампа через контейнеры-работяги (`docker run --rm`)
+
+Контейнеры запускаются на образе `postgres:17-alpine` в сети `memorandum-dev_default` (при запущенном `db`) и автоматически удаляются после выполнения.
 
 ### Загрузить `infra/dumps/dev.dump` в пустую мигрированную БД
 
@@ -169,7 +223,7 @@ docker run --rm --network memorandum-dev_default \
   pg_dump -h db -U memorandum -d memorandum -Fc --data-only --no-owner --no-acl '--exclude-table-data=public.__*' -f /dumps/dev.dump
 ```
 
-### Полный сброс dev-БД и чистый старт с дампом
+### Полный чистый старт dev-БД с нуля (миграции + дамп + сервисы)
 
 Удаляет только том БД (`memorandum-dev_pgdata`), сохраняя кэши `nuget` и `node_modules`.
 
@@ -177,62 +231,42 @@ docker run --rm --network memorandum-dev_default \
 ```powershell
 docker compose -f infra/docker-compose.dev.yml down
 docker volume rm memorandum-dev_pgdata
-docker compose -f infra/docker-compose.dev.yml up -d
+docker compose -f infra/docker-compose.dev.yml up -d db redis
+docker run --rm --network memorandum-dev_default `
+  -v "${PWD}/backend:/src" `
+  -v memorandum-dev_nuget:/root/.nuget/packages `
+  -w /src `
+  -e DOTNET_CLI_TELEMETRY_OPTOUT=1 `
+  -e "ConnectionStrings__Postgres=Host=db;Port=5432;Database=memorandum;Username=memorandum;Password=memorandum" `
+  mcr.microsoft.com/dotnet/sdk:10.0 `
+  bash -lc 'set -euo pipefail; [ -x /root/.nuget/packages/.ef-tools/dotnet-ef ] || dotnet tool install dotnet-ef --tool-path /root/.nuget/packages/.ef-tools --version 10.0.15 --verbosity quiet; dotnet restore src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj --verbosity quiet; /root/.nuget/packages/.ef-tools/dotnet-ef database update --project src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj --startup-project src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj --connection $ConnectionStrings__Postgres'
 docker run --rm --network memorandum-dev_default `
   -e PGPASSWORD=memorandum `
   -v "${PWD}/infra/dumps:/dumps:ro" `
   postgres:17-alpine `
   pg_restore -h db -U memorandum -d memorandum --data-only --disable-triggers --no-owner --no-privileges --single-transaction --exit-on-error /dumps/dev.dump
+docker compose -f infra/docker-compose.dev.yml up -d
 ```
 
 **Bash:**
 ```bash
 docker compose -f infra/docker-compose.dev.yml down
 docker volume rm memorandum-dev_pgdata
-docker compose -f infra/docker-compose.dev.yml up -d
+docker compose -f infra/docker-compose.dev.yml up -d db redis
+docker run --rm --network memorandum-dev_default \
+  -v "$PWD/backend:/src" \
+  -v memorandum-dev_nuget:/root/.nuget/packages \
+  -w /src \
+  -e DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+  -e "ConnectionStrings__Postgres=Host=db;Port=5432;Database=memorandum;Username=memorandum;Password=memorandum" \
+  mcr.microsoft.com/dotnet/sdk:10.0 \
+  bash -lc 'set -euo pipefail; [ -x /root/.nuget/packages/.ef-tools/dotnet-ef ] || dotnet tool install dotnet-ef --tool-path /root/.nuget/packages/.ef-tools --version 10.0.15 --verbosity quiet; dotnet restore src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj --verbosity quiet; /root/.nuget/packages/.ef-tools/dotnet-ef database update --project src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj --startup-project src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj --connection $ConnectionStrings__Postgres'
 docker run --rm --network memorandum-dev_default \
   -e PGPASSWORD=memorandum \
   -v "$PWD/infra/dumps:/dumps:ro" \
   postgres:17-alpine \
   pg_restore -h db -U memorandum -d memorandum --data-only --disable-triggers --no-owner --no-privileges --single-transaction --exit-on-error /dumps/dev.dump
-```
-
----
-
-## 4. Миграции EF Core
-
-При запуске dev-стека миграции применяются автоматически сервисом `migrate`.
-
-### Применить миграции повторно без перезапуска всего стека
-
-**PowerShell:**
-```powershell
-docker compose -f infra/docker-compose.dev.yml up migrate
-```
-
-**Bash:**
-```bash
-docker compose -f infra/docker-compose.dev.yml up migrate
-```
-
-### Создать / посмотреть / применить миграцию локально (требуется .NET 10 SDK)
-
-**PowerShell:**
-```powershell
-dotnet tool install --global dotnet-ef --version 10.0.15
-$env:ConnectionStrings__Postgres = "Host=localhost;Port=5432;Database=memorandum;Username=memorandum;Password=memorandum"
-dotnet ef migrations add AddFeature --project backend/src/Memorandum.Infrastructure --startup-project backend/src/Memorandum.Infrastructure
-dotnet ef migrations list --project backend/src/Memorandum.Infrastructure --startup-project backend/src/Memorandum.Infrastructure
-dotnet ef database update --project backend/src/Memorandum.Infrastructure --startup-project backend/src/Memorandum.Infrastructure
-```
-
-**Bash:**
-```bash
-dotnet tool install --global dotnet-ef --version 10.0.15
-export ConnectionStrings__Postgres="Host=localhost;Port=5432;Database=memorandum;Username=memorandum;Password=memorandum"
-dotnet ef migrations add AddFeature --project backend/src/Memorandum.Infrastructure --startup-project backend/src/Memorandum.Infrastructure
-dotnet ef migrations list --project backend/src/Memorandum.Infrastructure --startup-project backend/src/Memorandum.Infrastructure
-dotnet ef database update --project backend/src/Memorandum.Infrastructure --startup-project backend/src/Memorandum.Infrastructure
+docker compose -f infra/docker-compose.dev.yml up -d
 ```
 
 ---
@@ -317,7 +351,18 @@ API_IMAGE=memorandum-api WEB_IMAGE=memorandum-web IMAGE_TAG=local \
   docker compose -f infra/docker-compose.prod.yml --env-file infra/.env up -d
 ```
 
-**Bash (серверный деплой через скрипт):**
-```bash
-sudo ./infra/prod-up.sh --app-host <IP или домен>
+**Запуск готовых образов из GHCR через Compose:**
+
+**PowerShell:**
+```powershell
+docker compose -f infra/docker-compose.prod.yml --env-file infra/.env config -q
+docker compose -f infra/docker-compose.prod.yml --env-file infra/.env up -d
 ```
+
+**Bash:**
+```bash
+docker compose -f infra/docker-compose.prod.yml --env-file infra/.env config -q
+docker compose -f infra/docker-compose.prod.yml --env-file infra/.env up -d
+```
+
+Production Compose публикует HTTP и сам не настраивает TLS — используйте его за внешним HTTPS reverse proxy/load balancer.

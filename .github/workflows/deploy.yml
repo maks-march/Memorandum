@@ -1,7 +1,7 @@
 name: Deploy
 
 # Деплой на VPS по кнопке. Dev не деплоится через CI: локально хватает
-# docker compose (infra/docker-compose.dev.yml) или ./infra/prod-up.sh.
+# docker compose -f infra/docker-compose.dev.yml (dev) или infra/docker-compose.prod.yml (prod).
 #
 # Порядок: SSH → зависимости (ставятся, только если чего-то нет) → git login/pull →
 # up --wait → smoke → запись тегов; при провале smoke — откат на предыдущий тег.

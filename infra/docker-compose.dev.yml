@@ -1,8 +1,8 @@
 # ─────────────────────────────────────────────────────────────────────────────
-#  DEV: локальный запуск стека (db, redis, migrate, api, web).
+#  DEV: локальный запуск сервисов (db, redis, api, web).
 #  Обычный запуск: docker compose -f infra/docker-compose.dev.yml up
-#  При старте применяются только миграции EF Core; загрузка и создание дампа
-#  выполняются отдельными одноразовыми контейнерами через docker run (см. command.md).
+#  Миграции EF Core, загрузка и создание дампа выполняются отдельно
+#  одноразовыми контейнерами через docker run (см. infra/commands.md).
 #  Фронт: http://localhost:5173    API: http://localhost:5000/scalar/v1
 # ─────────────────────────────────────────────────────────────────────────────
 name: memorandum-dev
@@ -39,33 +39,6 @@ services:
     volumes:
       - redisdata:/data
 
-  migrate:
-    image: mcr.microsoft.com/dotnet/sdk:10.0
-    working_dir: /src
-    command:
-      - bash
-      - -lc
-      - |
-        set -euo pipefail
-        if [ ! -x /root/.nuget/packages/.ef-tools/dotnet-ef ]; then
-          dotnet tool install dotnet-ef --tool-path /root/.nuget/packages/.ef-tools --version 10.0.15 --verbosity quiet
-        fi
-        dotnet restore src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj --verbosity quiet
-        /root/.nuget/packages/.ef-tools/dotnet-ef database update \
-          --project src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj \
-          --startup-project src/Memorandum.Infrastructure/Memorandum.Infrastructure.csproj \
-          --connection "$${ConnectionStrings__Postgres}"
-    environment:
-      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
-      ConnectionStrings__Postgres: "Host=db;Port=5432;Database=${POSTGRES_DB:-memorandum};Username=${POSTGRES_USER:-memorandum};Password=${POSTGRES_PASSWORD:-memorandum}"
-    volumes:
-      - ../backend:/src
-      - nuget:/root/.nuget/packages
-    depends_on:
-      db:
-        condition: service_healthy
-    restart: "no"
-
   api:
     image: mcr.microsoft.com/dotnet/sdk:10.0
     working_dir: /src
@@ -98,8 +71,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      migrate:
-        condition: service_completed_successfully
     ports:
       - "5000:5000"
     healthcheck:
