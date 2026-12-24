@@ -78,8 +78,21 @@ export const DashboardLayout: React.FC = () => {
     navigate('/login', { replace: true });
   };
 
-  if (!authChecked || (isAdminRoute && !canSeeAdmin)) {
-    return null;
+  if (!authChecked) return null;
+  if (isAdminRoute && !canSeeAdmin) {
+    return (
+      <main role="alert" className={styles.accessDenied}>
+        <div className={styles.accessDeniedCard}>
+          <h1 className={styles.accessDeniedTitle}>Недостаточно прав</h1>
+          <p className={styles.accessDeniedText}>
+            Администрирование доступно только администратору сервиса.
+          </p>
+          <NavLink to="/projects" className={styles.accessDeniedLink}>
+            Вернуться к проектам
+          </NavLink>
+        </div>
+      </main>
+    );
   }
 
   return (

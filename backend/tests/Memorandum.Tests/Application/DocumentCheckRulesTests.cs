@@ -112,6 +112,20 @@ public sealed class DocumentCheckRulesTests
     }
 
     [Fact]
+    public void Manifest_rules_read_values_from_dynamic_sections()
+    {
+        var field = new SchemaField("Root.Value", "customsection", "Значение", FieldKind.String,
+            required: false, sortOrder: 1,
+            rules: "[{\"when\":\"customsection.Value == 'yes'\",\"required\":true,\"message\":\"Нужно\"}]");
+        var schema = Schema(field);
+        var context = DocumentContext.Create(null, """{"customsection":{"Root":{"Value":"yes"}}}""", schema);
+        Assert.True(DocumentRuleSet.Matches("customsection.Value == 'yes'", context));
+        Assert.True(context.HasValue(field));
+        Assert.DoesNotContain(DocumentRuleSet.Inspect(context, schema, null), issue =>
+            issue.Code == DocumentIssueCodes.ConditionalRequired);
+    }
+
+    [Fact]
     public void Document_without_schema_gets_single_warning()
     {
         var issues = Inspect("{}", schema: null);

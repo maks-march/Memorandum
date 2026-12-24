@@ -98,7 +98,7 @@ export const ObjectFieldsBlock: React.FC<ObjectFieldsBlockProps> = React.memo(({
 
         <div className={styles.fieldRow}>
           <span className={styles.fieldLabel}>
-            Тип объекта:<span className={styles.requiredMark}> *</span>
+            Тип объекта<span className={styles.requiredMark}> *</span>
           </span>
           <div className={styles.fieldControlCol}>
             <div className={styles.radioStack} role="radiogroup" aria-label="Тип объекта">

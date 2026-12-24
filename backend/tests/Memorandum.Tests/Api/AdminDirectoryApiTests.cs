@@ -30,6 +30,17 @@ public sealed class AdminDirectoryApiTests : IClassFixture<ApiFixture>
     private HttpClient Client => _fixture.Client;
 
     [Fact]
+    public async Task Admin_stats_route_returns_documented_counters()
+    {
+        var (session, _) = await AdminAsync();
+        using var response = await session.GetAsync("/api/v1/admin/stats");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        foreach (var key in new[] { "organizations", "users", "projects", "documents", "schemas" })
+            Assert.True(body.RootElement.GetProperty(key).GetInt32() >= 0);
+    }
+
+    [Fact]
     public async Task Admin_documents_filter_by_organization_and_schema()
     {
         var (session, userId) = await AdminAsync();
@@ -141,6 +152,22 @@ public sealed class AdminDirectoryApiTests : IClassFixture<ApiFixture>
     }
 
     [Fact]
+    public async Task Admin_schema_list_exposes_default_state_and_document_count_by_kind_and_code()
+    {
+        var (session, _) = await AdminAsync();
+        await PrepareDefaultSchemaTestDataAsync();
+        using var response = await session.GetAsync("/api/v1/admin/schema-versions");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var versions = json.RootElement.EnumerateArray().ToArray();
+        // [fix(backend-ci)] PrepareDefaultSchemaTestDataAsync регистрирует дефолтную схему "03.43" (а не DefaultSchemaCode "03.42").
+        Assert.Contains(versions, item => item.GetProperty("code").GetString() == "03.43"
+            && item.GetProperty("kind").GetString() == "explanatory-note"
+            && item.GetProperty("isDefault").GetBoolean()
+            && item.GetProperty("documentsCount").GetInt32() >= 0);
+    }
+
+    [Fact]
     public async Task Schema_version_deletion_is_blocked_by_documents()
     {
         var (session, _) = await AdminAsync();
@@ -159,7 +186,7 @@ public sealed class AdminDirectoryApiTests : IClassFixture<ApiFixture>
     public async Task Schema_version_without_documents_is_deleted()
     {
         var (session, _) = await AdminAsync();
-        await SeedSchemaAsync();
+        await PrepareSchemaTestDataAsync();
 
         using var deleted = await session.SendAsync(
             HttpMethod.Delete,
@@ -174,10 +201,119 @@ public sealed class AdminDirectoryApiTests : IClassFixture<ApiFixture>
     }
 
     [Fact]
+    public async Task Reassigning_default_allows_deleting_previous_empty_default()
+    {
+        var (session, _) = await AdminAsync();
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var previousCode = $"R{suffix}1";
+        var nextCode = $"R{suffix}2";
+        // [fix(backend-ci)] Переименовано из context в seedContext: ниже в этом же методе объявлена переменная context (устраняет CS0136).
+        await using (var seedContext = _fixture.NewContext())
+        {
+            foreach (var existingDefault in await seedContext.SchemaVersions
+                         .Where(version => version.Kind == "explanatory-note" && version.IsDefault).ToListAsync())
+                existingDefault.UnmarkDefault(DateTime.UtcNow, "test");
+            await seedContext.SaveChangesAsync();
+            seedContext.SchemaVersions.Add(Build(previousCode, isDefault: true));
+            seedContext.SchemaVersions.Add(Build(nextCode, isDefault: false));
+            await seedContext.SaveChangesAsync();
+        }
+
+        using var reassigned = await session.PostAsync(
+            $"/api/v1/admin/schema-versions/{nextCode}/default?kind=explanatory-note", new { });
+        var responseText = await reassigned.Content.ReadAsStringAsync();
+        Assert.True(reassigned.StatusCode == HttpStatusCode.OK, responseText);
+
+        using var deleted = await session.SendAsync(
+            HttpMethod.Delete,
+            $"/api/v1/admin/schema-versions/{previousCode}?kind=explanatory-note",
+            content: null);
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+
+        await using var context = _fixture.NewContext();
+        Assert.True(await context.SchemaVersions.AnyAsync(version => version.Kind == "explanatory-note"
+            && version.Code == nextCode && version.IsDefault));
+        Assert.False(await context.SchemaVersions.AnyAsync(version => version.Kind == "explanatory-note"
+            && version.Code == previousCode));
+    }
+
+    // [fix(backend-schema-delete)] Регрессионный тест: создание документа -> /validate -> soft-delete документа -> удаление схемы (204).
+    [Fact]
+    public async Task Schema_version_with_only_soft_deleted_checked_document_can_be_deleted()
+    {
+        var (session, _) = await AdminAsync();
+        var code = $"D{Guid.NewGuid():N}"[..10];
+        await using (var seedContext = _fixture.NewContext())
+        {
+            seedContext.SchemaVersions.Add(Build(code, isDefault: false));
+            await seedContext.SaveChangesAsync();
+        }
+
+        using var project = await session.PostAsync(
+            "/api/v1/projects",
+            new
+            {
+                name = $"Удаление {Guid.NewGuid():N}"[..20],
+                objectName = "Объект для проверки удаления схемы",
+                workType = "Construction",
+                objectKind = "NonIndustrial",
+                addressText = "г. Екатеринбург, ул. Ленина, 1",
+            });
+        Assert.Equal(HttpStatusCode.Created, project.StatusCode);
+        var projectId = JsonSerializer.Deserialize<ProjectDetailsHttpResponse>(
+            await project.Content.ReadAsStringAsync(), Json)!.Project.Id;
+
+        using var createdDoc = await session.PostAsync(
+            $"/api/v1/projects/{projectId}/documents",
+            new { title = $"Док {Guid.NewGuid():N}"[..16], schemaCode = code });
+        Assert.Equal(HttpStatusCode.Created, createdDoc.StatusCode);
+        var docId = JsonSerializer.Deserialize<DocumentHttpResponse>(
+            await createdDoc.Content.ReadAsStringAsync(), Json)!.Id;
+
+        using var validated = await session.PostAsync($"/api/v1/documents/{docId}/validate", new { });
+        Assert.Equal(HttpStatusCode.OK, validated.StatusCode);
+
+        using var deletedDoc = await session.SendAsync(HttpMethod.Delete, $"/api/v1/documents/{docId}", content: null);
+        Assert.Equal(HttpStatusCode.NoContent, deletedDoc.StatusCode);
+
+        using var deletedSchema = await session.SendAsync(
+            HttpMethod.Delete,
+            $"/api/v1/admin/schema-versions/{code}?kind=explanatory-note",
+            content: null);
+        var raw = await deletedSchema.Content.ReadAsStringAsync();
+        Assert.True(deletedSchema.StatusCode == HttpStatusCode.NoContent, $"Удаление схемы не прошло: {raw}");
+
+        await using var checkContext = _fixture.NewContext();
+        Assert.False(await checkContext.SchemaVersions.AnyAsync(v => v.Code == code));
+    }
+
+    [Fact]
+    public async Task Deleting_same_code_only_removes_the_requested_kind()
+    {
+        var (session, _) = await AdminAsync();
+        var code = $"Z{Guid.NewGuid():N}"[..9];
+        await using (var context = _fixture.NewContext())
+        {
+            if (!await context.SchemaVersions.AnyAsync(version => version.Code == code && version.Kind == "explanatory-note"))
+                context.SchemaVersions.Add(Build(code, isDefault: false, kind: "explanatory-note"));
+            if (!await context.SchemaVersions.AnyAsync(version => version.Code == code && version.Kind == "assignment"))
+                context.SchemaVersions.Add(Build(code, isDefault: false, kind: "assignment"));
+            await context.SaveChangesAsync();
+        }
+
+        using var deleted = await session.SendAsync(HttpMethod.Delete,
+            $"/api/v1/admin/schema-versions/{code}?kind=assignment", content: null);
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        await using var verify = _fixture.NewContext();
+        Assert.True(await verify.SchemaVersions.AnyAsync(version => version.Code == code && version.Kind == "explanatory-note"));
+        Assert.False(await verify.SchemaVersions.AnyAsync(version => version.Code == code && version.Kind == "assignment"));
+    }
+
+    [Fact]
     public async Task Deleting_default_version_is_conflict()
     {
         var (session, _) = await AdminAsync();
-        await SeedDefaultSchemaAsync();
+        await PrepareDefaultSchemaTestDataAsync();
 
         using var response = await session.SendAsync(
             HttpMethod.Delete,
@@ -236,11 +372,14 @@ public sealed class AdminDirectoryApiTests : IClassFixture<ApiFixture>
             HttpMethod.Delete,
             $"/api/v1/admin/schema-versions/{FreeSchemaCode}",
             content: null);
+        using var setDefault = await session.PostAsync(
+            $"/api/v1/admin/schema-versions/{FreeSchemaCode}/default?kind=explanatory-note", new { });
 
         Assert.Equal(HttpStatusCode.Forbidden, users.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, audit.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, errors.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, delete.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, setDefault.StatusCode);
     }
 
     /// <summary>Сеанс администратора сервиса и его идентификатор.</summary>
@@ -262,7 +401,7 @@ public sealed class AdminDirectoryApiTests : IClassFixture<ApiFixture>
     /// <summary>Проект и документ по версии <see cref="FreeSchemaCode"/>.</summary>
     private async Task<long> CreateDocumentAsync(Session session)
     {
-        await SeedSchemaAsync();
+        await PrepareSchemaTestDataAsync();
 
         using var project = await session.PostAsync(
             "/api/v1/projects",
@@ -290,7 +429,7 @@ public sealed class AdminDirectoryApiTests : IClassFixture<ApiFixture>
     }
 
     /// <summary>Версия схемы без документов: её можно удалить.</summary>
-    private async Task SeedSchemaAsync()
+    private async Task PrepareSchemaTestDataAsync()
     {
         await using var context = _fixture.NewContext();
 
@@ -303,7 +442,7 @@ public sealed class AdminDirectoryApiTests : IClassFixture<ApiFixture>
     }
 
     /// <summary>Версия по умолчанию: удалять нельзя, пока не назначена другая.</summary>
-    private async Task SeedDefaultSchemaAsync()
+    private async Task PrepareDefaultSchemaTestDataAsync()
     {
         await using var context = _fixture.NewContext();
 
@@ -314,10 +453,10 @@ public sealed class AdminDirectoryApiTests : IClassFixture<ApiFixture>
         await context.SaveChangesAsync();
     }
 
-    private static SchemaVersion Build(string code, bool isDefault)
+    private static SchemaVersion Build(string code, bool isDefault, string kind = DocumentKinds.Default)
     {
         var now = DateTime.UtcNow;
-        var schema = SchemaVersion.Register(DocumentKinds.Default, null, code, $"Редакция {code}", now, now, "test");
+        var schema = SchemaVersion.Register(kind, null, code, $"Редакция {code}", now, now, "test");
 
         schema.MarkCompiled(
             "main.xsd",

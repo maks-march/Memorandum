@@ -22,13 +22,25 @@ public sealed class CompiledSchema
         string hash,
         XmlSchemaSet set,
         IReadOnlyDictionary<string, string[]> order,
-        IReadOnlyDictionary<string, HashSet<string>> enumerations)
+        IReadOnlyDictionary<string, HashSet<string>> enumerations,
+        IReadOnlySet<string> repeatablePaths,
+        IReadOnlySet<string> optionalPaths,
+        IReadOnlyDictionary<string, string[]> requiredChildren,
+        IReadOnlyDictionary<string, string[]> choiceGroups,
+        IReadOnlyDictionary<string, string> defaultValues,
+        IReadOnlyDictionary<string, string> patterns)
     {
         Code = code;
         Hash = hash;
         Set = set;
         Order = order;
         Enumerations = enumerations;
+        RepeatablePaths = repeatablePaths;
+        OptionalPaths = optionalPaths;
+        RequiredChildren = requiredChildren;
+        ChoiceGroups = choiceGroups;
+        DefaultValues = defaultValues;
+        Patterns = patterns;
     }
 
     public string Code { get; }
@@ -43,6 +55,20 @@ public sealed class CompiledSchema
 
     /// <summary>Допустимые значения: путь элемента → перечисление XSD.</summary>
     public IReadOnlyDictionary<string, HashSet<string>> Enumerations { get; }
+
+    // [fix(form-validation)] Метаданные XSD для повторяющихся блоков, опциональных композитов,
+    // xs:choice, значений по умолчанию и регулярных ограничений (без миграций БД).
+    public IReadOnlySet<string> RepeatablePaths { get; }
+
+    public IReadOnlySet<string> OptionalPaths { get; }
+
+    public IReadOnlyDictionary<string, string[]> RequiredChildren { get; }
+
+    public IReadOnlyDictionary<string, string[]> ChoiceGroups { get; }
+
+    public IReadOnlyDictionary<string, string> DefaultValues { get; }
+
+    public IReadOnlyDictionary<string, string> Patterns { get; }
 
     /// <summary>
     /// Собирает набор из файлов комплекта. Исключения не пробрасываются:
@@ -87,18 +113,41 @@ public sealed class CompiledSchema
 
         var order = new Dictionary<string, string[]>(StringComparer.Ordinal);
         var enumerations = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var repeatablePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var optionalPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var requiredChildren = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        var choiceGroups = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        var defaultValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var patterns = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         // Порядок и перечисления читаются от объявленных элементов: индекс по путям
         // строит схема, а не манифест — манифест описывает форму, а не XML.
         foreach (var global in set.GlobalElements.Values.OfType<XmlSchemaElement>())
-            Collect(global, string.Empty, order, enumerations, []);
+            Collect(
+                global,
+                string.Empty,
+                order,
+                enumerations,
+                repeatablePaths,
+                optionalPaths,
+                requiredChildren,
+                choiceGroups,
+                defaultValues,
+                patterns,
+                []);
 
         return new CompiledSchema(
             schema.Code,
             schema.Sha256 ?? schema.Code,
             set,
             order,
-            enumerations);
+            enumerations,
+            repeatablePaths,
+            optionalPaths,
+            requiredChildren,
+            choiceGroups,
+            defaultValues,
+            patterns);
     }
 
     /// <summary>Позиция элемента среди потомков: <c>-1</c> — порядок схемой не задан.</summary>
@@ -111,12 +160,20 @@ public sealed class CompiledSchema
     public IReadOnlyCollection<string>? AllowedValues(string path) =>
         Enumerations.TryGetValue(path, out var values) ? values : null;
 
+    // [fix(form-validation)] Обход с защитой от циклов по стеку типов (activeTypes), а не по глобальному HashSet<XmlSchemaElement>,
+    // чтобы повторно используемые сложные типы (tObjectAddress, tMainTEI, TLegal и др.) индексировались по всем путям.
     private static void Collect(
         XmlSchemaElement element,
         string parentPath,
         Dictionary<string, string[]> order,
         Dictionary<string, HashSet<string>> enumerations,
-        HashSet<XmlSchemaElement> visited)
+        HashSet<string> repeatablePaths,
+        HashSet<string> optionalPaths,
+        Dictionary<string, string[]> requiredChildren,
+        Dictionary<string, string[]> choiceGroups,
+        Dictionary<string, string> defaultValues,
+        Dictionary<string, string> patterns,
+        HashSet<XmlSchemaType> activeTypes)
     {
         var name = element.RefName.Name.Length > 0 ? element.RefName.Name : element.Name;
 
@@ -125,24 +182,154 @@ public sealed class CompiledSchema
 
         var path = $"{parentPath}/{name}";
 
+        if (element.MaxOccurs > 1 || string.Equals(element.MaxOccursString, "unbounded", StringComparison.OrdinalIgnoreCase))
+            repeatablePaths.Add(path);
+
+        if (element.MinOccurs == 0)
+            optionalPaths.Add(path);
+
+        var defaultVal = element.DefaultValue ?? element.FixedValue;
+        if (!string.IsNullOrWhiteSpace(defaultVal))
+            defaultValues[path] = defaultVal.Trim();
+
         var values = EnumerationOf(element.ElementSchemaType);
 
         if (values is { Count: > 0 })
             enumerations[path] = values;
 
-        if (!visited.Add(element))
+        if (PatternOf(element.ElementSchemaType) is { Length: > 0 } pattern)
+            patterns[path] = pattern;
+
+        if (element.ElementSchemaType is not XmlSchemaComplexType content)
             return;
 
-        var content = element.ElementSchemaType as XmlSchemaComplexType;
-        var children = ChildrenOf(content);
-
-        if (children.Count == 0)
+        if (!activeTypes.Add(content))
             return;
 
-        order[path] = children.Select(child => child.Name ?? string.Empty).ToArray();
+        try
+        {
+            foreach (var attr in content.AttributeUses.Values.OfType<XmlSchemaAttribute>())
+            {
+                var attrName = !string.IsNullOrEmpty(attr.QualifiedName.Name) ? attr.QualifiedName.Name : attr.Name;
+                if (string.IsNullOrEmpty(attrName))
+                    continue;
 
-        foreach (var child in children)
-            Collect(child, path, order, enumerations, visited);
+                var attrPath = $"{path}/@{attrName}";
+                var attrEnum = EnumerationOf(attr.AttributeSchemaType);
+                if (attrEnum is { Count: > 0 })
+                    enumerations[attrPath] = attrEnum;
+                if (PatternOf(attr.AttributeSchemaType) is { Length: > 0 } attrPattern)
+                    patterns[attrPath] = attrPattern;
+            }
+
+            var children = ChildrenOf(content);
+
+            if (children.Count == 0)
+                return;
+
+            order[path] = children.Select(child => ChildName(child)).Where(n => n.Length > 0).ToArray();
+
+            var reqNames = new List<string>();
+            var choiceNames = new List<string>();
+            CollectStructure(content.ContentTypeParticle, inChoice: false, reqNames, choiceNames);
+
+            if (reqNames.Count > 0)
+                requiredChildren[path] = reqNames.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+            if (choiceNames.Count > 1)
+                choiceGroups[path] = choiceNames.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+            foreach (var child in children)
+                Collect(
+                    child,
+                    path,
+                    order,
+                    enumerations,
+                    repeatablePaths,
+                    optionalPaths,
+                    requiredChildren,
+                    choiceGroups,
+                    defaultValues,
+                    patterns,
+                    activeTypes);
+        }
+        finally
+        {
+            activeTypes.Remove(content);
+        }
+    }
+
+    private static string ChildName(XmlSchemaElement element) =>
+        element.RefName.Name.Length > 0 ? element.RefName.Name : element.Name ?? string.Empty;
+
+    private static void CollectStructure(
+        XmlSchemaParticle? particle,
+        bool inChoice,
+        List<string> requiredChildren,
+        List<string> choiceOptions)
+    {
+        switch (particle)
+        {
+            case XmlSchemaElement element:
+            {
+                var name = ChildName(element);
+                if (name.Length == 0)
+                    break;
+
+                if (inChoice)
+                    choiceOptions.Add(name);
+                else if (element.MinOccurs > 0)
+                    requiredChildren.Add(name);
+                break;
+            }
+
+            case XmlSchemaChoice choice:
+            {
+                var localOptions = new List<string>();
+                foreach (var item in choice.Items.OfType<XmlSchemaParticle>())
+                    CollectStructure(item, inChoice: true, requiredChildren, localOptions);
+
+                if (localOptions.Count > 1)
+                    choiceOptions.AddRange(localOptions);
+                break;
+            }
+
+            case XmlSchemaGroupBase group:
+                foreach (var item in group.Items.OfType<XmlSchemaParticle>())
+                    CollectStructure(item, inChoice, requiredChildren, choiceOptions);
+                break;
+
+            case XmlSchemaGroupRef { Particle: { } inner }:
+                CollectStructure(inner, inChoice, requiredChildren, choiceOptions);
+                break;
+        }
+    }
+
+    private static string? PatternOf(XmlSchemaType? type)
+    {
+        var seen = new HashSet<XmlSchemaType>();
+        var current = type as XmlSchemaSimpleType;
+
+        while (current is not null && seen.Add(current))
+        {
+            if (current.Content is not XmlSchemaSimpleTypeRestriction restriction)
+                return null;
+
+            var pattern = restriction.Facets
+                .OfType<XmlSchemaPatternFacet>()
+                .Select(facet => facet.Value)
+                .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
+
+            if (pattern is not null)
+                return pattern;
+
+            var baseType = current.BaseXmlSchemaType as XmlSchemaSimpleType;
+            current = baseType is not null && baseType.QualifiedName.Namespace != XmlSchema.Namespace
+                ? baseType
+                : null;
+        }
+
+        return null;
     }
 
     /// <summary>Элементы схемы в порядке <c>xs:sequence</c>.</summary>
@@ -185,15 +372,29 @@ public sealed class CompiledSchema
 
     private static HashSet<string>? EnumerationOf(XmlSchemaType? type)
     {
-        if (type is not XmlSchemaSimpleType simple || simple.Content is not XmlSchemaSimpleTypeRestriction restriction)
-            return null;
+        var seen = new HashSet<XmlSchemaType>();
+        var current = type as XmlSchemaSimpleType;
 
-        var values = restriction.Facets
-            .OfType<XmlSchemaEnumerationFacet>()
-            .Select(facet => facet.Value ?? string.Empty)
-            .ToHashSet(StringComparer.Ordinal);
+        while (current is not null && seen.Add(current))
+        {
+            if (current.Content is not XmlSchemaSimpleTypeRestriction restriction)
+                return null;
 
-        return values.Count > 0 ? values : null;
+            var values = restriction.Facets
+                .OfType<XmlSchemaEnumerationFacet>()
+                .Select(facet => facet.Value ?? string.Empty)
+                .ToHashSet(StringComparer.Ordinal);
+
+            if (values.Count > 0)
+                return values;
+
+            var baseType = current.BaseXmlSchemaType as XmlSchemaSimpleType;
+            current = baseType is not null && baseType.QualifiedName.Namespace != XmlSchema.Namespace
+                ? baseType
+                : null;
+        }
+
+        return null;
     }
 }
 

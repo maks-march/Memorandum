@@ -43,7 +43,7 @@ public interface IProjectRepository : IRepository<Project>
         long? exceptProjectId = null,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Проект организации по названию: повторный запуск сидов не создаёт дубль.</summary>
+    /// <summary>Проект организации по названию: повторное создание не дублирует запись.</summary>
     Task<Project?> FindByNameAsync(
         long organizationId,
         string name,

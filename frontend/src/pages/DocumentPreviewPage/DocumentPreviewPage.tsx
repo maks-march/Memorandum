@@ -33,7 +33,9 @@ function localizeFallbackPreviewHtml(rawHtml: string): string {
     .replace(/>Organization</g, '>Юридическое лицо<')
     .replace(/>Entrepreneur</g, '>ИП<')
     .replace(/>Individual</g, '>Физическое лицо<')
-    .replace(/>Foreign</g, '>Иностранная организация<');
+    .replace(/>Foreign</g, '>Иностранная организация<')
+    .replace(/>true</gi, '>Да<')
+    .replace(/>false</gi, '>Нет<');
 }
 
 export const DocumentPreviewPage: React.FC = () => {

@@ -23,8 +23,10 @@ internal static class CookieAuthenticationExtensions
                 options.Cookie.Name = AuthCookie.Name(environment);
                 options.Cookie.HttpOnly = true;
                 options.Cookie.SameSite = SameSiteMode.Lax;
-                // Локально API работает по HTTP: без SameAsRequest браузер не сохранит Secure-cookie.
-                options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+                // Локально API работает по HTTP; production принимает cookie только по HTTPS.
+                options.Cookie.SecurePolicy = environment.IsDevelopment()
+                    ? CookieSecurePolicy.SameAsRequest
+                    : CookieSecurePolicy.Always;
                 // __Host- требует Path=/ и запрещает Domain — оба условия выполняются по умолчанию.
                 options.ExpireTimeSpan = TimeSpan.FromHours(8);
                 options.SlidingExpiration = false;

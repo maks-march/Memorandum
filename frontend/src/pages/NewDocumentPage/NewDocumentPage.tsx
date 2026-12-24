@@ -38,7 +38,7 @@ export const NewDocumentPage: React.FC = () => {
   const [title, setTitle] = useState('Пояснительная записка');
   const [schemas, setSchemas] = useState<SchemaVersionItem[]>([]);
   const [schemasLoading, setSchemasLoading] = useState(true);
-  const [schemaCode, setSchemaCode] = useState('');
+  const [selectedSchemaKey, setSelectedSchemaKey] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -62,7 +62,7 @@ export const NewDocumentPage: React.FC = () => {
 
   useEffect(() => {
     let isMounted = true;
-    getSchemaVersions('explanatory-note').then((res) => {
+    getSchemaVersions().then((res) => {
       if (!isMounted) return;
       setSchemasLoading(false);
 
@@ -70,7 +70,7 @@ export const NewDocumentPage: React.FC = () => {
         setSchemas(res.data);
         const defaultSchema = res.data.find((s) => s.isDefault) ?? res.data[0];
         if (defaultSchema) {
-          setSchemaCode(defaultSchema.code);
+          setSelectedSchemaKey(`${defaultSchema.kind ?? ''}::${defaultSchema.code}`);
         }
       } else {
         setError(res.error);
@@ -102,7 +102,10 @@ export const NewDocumentPage: React.FC = () => {
       return;
     }
 
-    if (!schemaCode) {
+    const selectedSchema = schemas.find(
+      (s) => `${s.kind ?? ''}::${s.code}` === selectedSchemaKey
+    );
+    if (!selectedSchema) {
       setError('Выберите версию XML-схемы');
       return;
     }
@@ -110,7 +113,8 @@ export const NewDocumentPage: React.FC = () => {
     setSubmitting(true);
     const result = await createDocument(numericProjectId, {
       title: title.trim(),
-      schemaCode,
+      schemaCode: selectedSchema.code,
+      kind: selectedSchema.kind,
     });
     setSubmitting(false);
 
@@ -185,15 +189,20 @@ export const NewDocumentPage: React.FC = () => {
             ) : (
               <div className={styles.radioList}>
                 {schemas.map((schema) => {
-                  const isSelected = schemaCode === schema.code;
-                  const radioId = `schema-option-${schema.code}`;
+                  const itemKey = `${schema.kind ?? ''}::${schema.code}`;
+                  const isSelected = selectedSchemaKey === itemKey;
+                  const radioId = `schema-option-${schema.kind ?? 'default'}-${schema.code}`;
+                  const kindSuffix =
+                    schema.kindTitle && schema.kind && schema.kind !== 'explanatory-note'
+                      ? ` (${schema.kindTitle})`
+                      : '';
                   const labelText = schema.isDefault
-                    ? `${schema.code} - актуальная`
-                    : schema.code;
+                    ? `${schema.code}${kindSuffix} - актуальная`
+                    : `${schema.code}${kindSuffix}`;
 
                   return (
                     <label
-                      key={schema.code}
+                      key={itemKey}
                       htmlFor={radioId}
                       className={isSelected ? styles.radioCardActive : styles.radioCard}
                     >
@@ -201,9 +210,9 @@ export const NewDocumentPage: React.FC = () => {
                         id={radioId}
                         type="radio"
                         name="schemaCode"
-                        value={schema.code}
+                        value={itemKey}
                         checked={isSelected}
-                        onChange={() => setSchemaCode(schema.code)}
+                        onChange={() => setSelectedSchemaKey(itemKey)}
                         className={styles.radioInput}
                       />
                       <span className={styles.radioText}>{labelText}</span>

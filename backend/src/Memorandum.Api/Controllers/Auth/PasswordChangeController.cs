@@ -25,6 +25,7 @@ public sealed class PasswordChangeController(IPasswordChangeService service) : C
     /// <response code="400">Некорректный email.</response>
     /// <response code="429">Код уже отправлен недавно; повторите позже.</response>
     [HttpPost]
+    [HttpPost("~/api/v{version:apiVersion}/auth/forgot-password")]
     [AllowAnonymous]
     [EnableRateLimiting(RateLimitingExtensions.AuthPolicy)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
@@ -59,4 +60,25 @@ public sealed class PasswordChangeController(IPasswordChangeService service) : C
 
         return result.IsSuccess ? NoContent() : result.Error.ToProblem(this);
     }
+
+    /// <summary>Документированный алиас подтверждения кода через JSON payload.</summary>
+    [HttpPost("~/api/v{version:apiVersion}/auth/reset-password")]
+    [AllowAnonymous]
+    [RequireAntiforgeryToken]
+    [EnableRateLimiting(RateLimitingExtensions.AuthPolicy)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> Reset(
+        [FromBody] ResetPasswordHttpRequest request,
+        CancellationToken cancellationToken)
+    {
+        var result = await service.ConfirmAsync(
+            request.UserId,
+            request.Code,
+            new ConfirmPasswordChangeRequest(request.NewPassword),
+            cancellationToken);
+        return result.IsSuccess ? NoContent() : result.Error.ToProblem(this);
+    }
 }
+
+public sealed record ResetPasswordHttpRequest(long UserId, string? Code, string? NewPassword);

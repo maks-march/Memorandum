@@ -1,13 +1,10 @@
 using Microsoft.AspNetCore.Antiforgery;
-using Microsoft.EntityFrameworkCore;
-using Memorandum.Infrastructure.Persistence;
-using Memorandum.Infrastructure.Seeding;
 using Scalar.AspNetCore;
 
 namespace Memorandum.Api.Infrastructure;
 
 /// <summary>
-/// Карта приложения: контроллеры, справочник API и подготовка схемы БД.
+/// Карта приложения: контроллеры и справочник API.
 /// </summary>
 internal static class EndpointsExtensions
 {
@@ -134,52 +131,4 @@ internal static class EndpointsExtensions
         return app;
     }
 
-    /// <summary>
-    /// Схема на старте: применяются миграции. Провайдер один (Postgres), поэтому
-    /// миграции подходят и dev-стенду, и проду. Пока реплика одна — допустимо;
-    /// при масштабировании переносится в шаг деплоя.
-    /// </summary>
-    public static async Task ApplyMigrationsAsync(this WebApplication app)
-    {
-        // Схема нужна приложению, но не всегда нужна проверяющему его стенду:
-        // в CI образ поднимается без Postgres (Database__ApplyMigrationsOnStartup=false).
-        if (!app.Configuration.GetValue("Database:ApplyMigrationsOnStartup", true))
-        {
-            app.Logger.LogWarning("Миграции на старте отключены (Database:ApplyMigrationsOnStartup=false)");
-            return;
-        }
-
-        await using var scope = app.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-
-        var pending = (await db.Database.GetPendingMigrationsAsync()).ToArray();
-
-        if (pending.Length == 0)
-        {
-            app.Logger.LogInformation("Миграции: схема актуальна");
-            return;
-        }
-
-        app.Logger.LogInformation(
-            "Миграции: применяю {Count} — {Names}", pending.Length, string.Join(", ", pending));
-
-        await db.Database.MigrateAsync();
-        app.Logger.LogInformation("Миграции: применены");
-    }
-
-    /// <summary>Демо-данные при старте: Development и только при включённых сидах.</summary>
-    /// <remarks>
-    /// Вызывается после миграций. В Production сидов не бывает: даже если флаг
-    /// включён в конфигурации, старт их не применяет — см. <see cref="SeedOptions"/>.
-    /// </remarks>
-    public static async Task ApplySeedsAsync(this WebApplication app)
-    {
-        await using var scope = app.Services.CreateAsyncScope();
-        var seedStartup = scope.ServiceProvider.GetService<SeedStartup>();
-
-        if (seedStartup is null)
-            return;
-
-        await seedStartup.ApplyAsync();
-    }
 }

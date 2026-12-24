@@ -42,6 +42,30 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
         </xs:schema>
         """;
 
+    /// <summary>Схема Construction с длинным описанием и перечислением в каталоге.</summary>
+    private static string LongRootDocumentationXsd()
+    {
+        var documentation = $"Пояснительная записка. {new string('д', 540)}";
+
+        return $"""
+            <?xml version="1.0" encoding="utf-8"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:element name="Construction">
+                <xs:annotation><xs:documentation>{documentation}</xs:documentation></xs:annotation>
+                <xs:complexType><xs:sequence>
+                  <xs:element name="EstimateType">
+                    <xs:simpleType><xs:restriction base="xs:string">
+                      <xs:enumeration value="base"><xs:annotation><xs:documentation>Базовый</xs:documentation></xs:annotation></xs:enumeration>
+                      <xs:enumeration value="summary"><xs:annotation><xs:documentation>Сводный</xs:documentation></xs:annotation></xs:enumeration>
+                    </xs:restriction></xs:simpleType>
+                  </xs:element>
+                  <xs:element name="Name" type="xs:string" />
+                </xs:sequence></xs:complexType>
+              </xs:element>
+            </xs:schema>
+            """;
+    }
+
     /// <summary>Схема без targetNamespace: так выгружается XSD Минстроя.</summary>
     private const string NoNamespaceXsd = """
         <?xml version="1.0" encoding="utf-8"?>
@@ -70,6 +94,16 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
         using var response = await UploadAsync(session, NoteXsd, "01.08", "Редакция 01.08");
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Setting_default_requires_antiforgery_token()
+    {
+        var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
+        session.ClearCsrfToken();
+        using var response = await session.PostAsync(
+            "/api/v1/admin/schema-versions/01.09/default?kind=explanatory-note", new { });
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
     [Fact]
@@ -128,6 +162,46 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
     }
 
     [Fact]
+    public async Task Upload_with_long_root_documentation_saves_file_catalog_and_dictionary()
+    {
+        var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
+        var code = $"X{Guid.NewGuid():N}"[..13];
+        var xsd = LongRootDocumentationXsd();
+
+        using var response = await UploadAsync(
+            session,
+            xsd,
+            code,
+            "Пояснительная записка с длинным описанием",
+            rootSection: "Construction");
+
+        var raw = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.Created, $"Загрузка не прошла ({(int)response.StatusCode}): {raw}");
+
+        var version = JsonSerializer.Deserialize<SchemaVersionDetailsHttpResponse>(raw, Json)!;
+        Assert.Equal(code, version.Code);
+        Assert.Equal(2, version.FieldCount);
+        Assert.Null(version.CompileMessage);
+        Assert.Single(version.Files);
+
+        var originalBytes = Encoding.UTF8.GetBytes(xsd);
+        await using var context = _fixture.NewContext();
+        var stored = await context.SchemaVersions
+            .Include(item => item.Sections)
+            .Include(item => item.Fields)
+            .Include(item => item.PackageFiles)
+            .SingleAsync(item => item.Code == code);
+
+        var section = Assert.Single(stored.Sections);
+        Assert.Equal("Пояснительная записка.", section.Title);
+        Assert.InRange(section.Title.Length, 1, SchemaSection.TitleMaxLength);
+        Assert.Equal(originalBytes, Assert.Single(stored.PackageFiles).Content);
+        Assert.Equal(2, stored.Fields.Count);
+        Assert.Equal(2, await context.Dictionaries.CountAsync(item =>
+            item.Version == code && item.ReferenceCode == "estimatetype"));
+    }
+
+    [Fact]
     public async Task Schema_without_target_namespace_is_accepted()
     {
         var (session, _) = await SessionWithUserAsync(serviceAdmin: true);
@@ -155,10 +229,17 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
             "type=\"НетТакого\"",
             StringComparison.Ordinal);
 
-        using var response = await UploadAsync(session, broken, "01.08", "Редакция 01.08");
+        var code = $"B{Guid.NewGuid():N}"[..13];
+        using var response = await UploadAsync(session, broken, code, "Редакция с ошибкой");
 
+        var body = await response.Content.ReadAsStringAsync();
         Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
-        Assert.Contains("SCHEMA_COMPILE_FAILED", await response.Content.ReadAsStringAsync());
+        Assert.Contains("SCHEMA_COMPILE_FAILED", body);
+        Assert.DoesNotContain(" at ", body, StringComparison.Ordinal);
+
+        await using var context = _fixture.NewContext();
+        Assert.False(await context.SchemaVersions.AnyAsync(item => item.Code == code));
+        Assert.False(await context.SchemaPackageFiles.AnyAsync(item => item.SchemaVersion!.Code == code));
     }
 
     [Fact]
@@ -242,7 +323,7 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
 
         // Версия заведена заранее без файла: так выглядит редакция, к которой
         // схему подгружают позже. Пока она не скомпилирована, её можно наполнить.
-        await SeedEmptyVersionAsync("01.10", "Редакция 01.10");
+        await CreateEmptyTestVersionAsync("01.10", "Редакция 01.10");
 
         using var response = await UploadAsync(session, NoteXsd, "01.10", "Редакция 01.10 (схема)");
 
@@ -345,7 +426,7 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
     }
 
     /// <summary>Версия без файла схемы: состояние «редакция заведена, схема ещё не загружена».</summary>
-    private async Task SeedEmptyVersionAsync(string code, string title)
+    private async Task CreateEmptyTestVersionAsync(string code, string title)
     {
         await using var context = _fixture.NewContext();
 
@@ -393,7 +474,8 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
         bool isActive = true,
         string fileName = "note.xsd",
         string? kind = null,
-        string? kindTitle = null)
+        string? kindTitle = null,
+        string? rootSection = null)
     {
         var form = new MultipartFormDataContent();
 
@@ -408,6 +490,9 @@ public sealed class AdminSchemaVersionsApiTests : IClassFixture<ApiFixture>
 
         if (kindTitle is not null)
             form.Add(new StringContent(kindTitle), "kindTitle");
+
+        if (rootSection is not null)
+            form.Add(new StringContent(rootSection), "rootSection");
 
         form.Add(new StringContent(isActive ? "true" : "false"), "isActive");
 

@@ -25,6 +25,8 @@ public sealed class DocumentXmlBuilderTests
                     <xs:sequence>
                       <xs:element name="Наименование" type="xs:string" minOccurs="0" />
                       <xs:element name="ОКТМО" type="xs:string" minOccurs="0" />
+                      <!-- [fix(backend-ci)] Убран дубликат элемента «Строка», нарушавший XSD UPA при компиляции тестовой схемы. -->
+                      <xs:element name="Строка" type="xs:string" minOccurs="0" maxOccurs="unbounded" />
                     </xs:sequence>
                   </xs:complexType>
                 </xs:element>
@@ -86,6 +88,18 @@ public sealed class DocumentXmlBuilderTests
     }
 
     [Fact]
+    public void Dynamic_manifest_section_and_json_arrays_are_serialized_without_enum_mapping()
+    {
+        var schema = Schema(sectionCode: "explanatorynote");
+        var xml = DocumentXmlBuilder.BuildString(
+            """{"explanatorynote":{"name":"Имя","rows":["a","b"]}}""",
+            schema);
+        var root = XDocument.Parse(xml).Root!;
+        Assert.Equal("Имя", root.Element(Ns("Объект"))!.Element(Ns("Наименование"))!.Value);
+        Assert.Equal(["a", "b"], root.Element(Ns("Объект"))!.Elements(Ns("Строка")).Select(item => item.Value));
+    }
+
+    [Fact]
     public void Validation_passes_for_filled_document()
     {
         var result = Validator.Validate("""{"tep":{"area":"1200.5"}}""", Schema());
@@ -101,7 +115,10 @@ public sealed class DocumentXmlBuilderTests
         var result = Validator.Validate("""{"tep":{"area":"много"}}""", Schema());
 
         Assert.True(result.IsBuilt, result.Error);
-        Assert.Contains(result.Issues, issue => issue.Contour == DocumentContour.Xsd && issue.IsError);
+        // [fix(backend-ci)] Использована перегрузка Assert.Single с предикатом вместо .Where(...) (устраняет warning xUnit2031).
+        var issue = Assert.Single(result.Issues, issue => issue.Contour == DocumentContour.Xsd && issue.IsError);
+        Assert.Equal("tep.area", issue.Field);
+        Assert.Contains("схемой", issue.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -126,7 +143,7 @@ public sealed class DocumentXmlBuilderTests
 
     private static XName Ns(string name) => XName.Get(name, "urn:memorandum:note:01.30");
 
-    private static SchemaVersion Schema(bool withPackage = true)
+    private static SchemaVersion Schema(bool withPackage = true, string sectionCode = "object")
     {
         var schema = SchemaVersion
             .Register(DocumentKinds.Default, null, "01.30", "Редакция 01.30", TestHelpers.Now, TestHelpers.Now)
@@ -151,9 +168,10 @@ public sealed class DocumentXmlBuilderTests
             new string('a', 64),
             [new SchemaFile(SchemaFileKind.Xsd, "main.xsd", "main.xsd", 100, new string('b', 64), null)],
             [
-                SchemaField.Define("object.name", "object", "Наименование", FieldKind.String, false, 1, xmlPath: "/Документ/Объект/Наименование"),
-                SchemaField.Define("object.oktmo", "object", "ОКТМО", FieldKind.String, false, 2, xmlPath: "/Документ/Объект/ОКТМО"),
-                SchemaField.Define("tep.area", "tep", "Площадь", FieldKind.Number, false, 3, xmlPath: "/Документ/ТЭП/Площадь"),
+                SchemaField.Define("object.name", sectionCode, "Наименование", FieldKind.String, false, 1, xmlPath: "/Документ/Объект/Наименование"),
+                SchemaField.Define("object.oktmo", sectionCode, "ОКТМО", FieldKind.String, false, 2, xmlPath: "/Документ/Объект/ОКТМО"),
+                SchemaField.Define("object.rows", sectionCode, "Строка", FieldKind.String, false, 3, xmlPath: "/Документ/Объект/Строка"),
+                SchemaField.Define("tep.area", "tep", "Площадь", FieldKind.Number, false, 4, xmlPath: "/Документ/ТЭП/Площадь"),
             ],
             TestHelpers.Now);
 

@@ -52,8 +52,10 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     [Fact]
     public async Task Kind_filter_returns_own_versions_with_kind_fields()
     {
-        await SeedAsync();
-        var (session, _) = await SignInAsync();
+        await PrepareTestDataAsync();
+        // [fix(backend-ci)] ConclusionCode в PrepareTestDataAsync помечена isPublic=false, поэтому после включения
+        // фильтрации приватных схем её видит только администратор сервиса.
+        var (session, _) = await SignInServiceAdminAsync();
 
         using var notes = await session.GetAsync("/api/v1/schema-versions?kind=explanatory-note");
         using var conclusions = await session.GetAsync("/api/v1/schema-versions?kind=conclusion");
@@ -72,8 +74,9 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     [Fact]
     public async Task Old_client_without_kind_sees_all_kinds()
     {
-        await SeedAsync();
-        var (session, _) = await SignInAsync();
+        await PrepareTestDataAsync();
+        // [fix(backend-ci)] ConclusionCode помечена isPublic=false — используем администратора сервиса.
+        var (session, _) = await SignInServiceAdminAsync();
 
         using var response = await session.GetAsync("/api/v1/schema-versions");
 
@@ -86,8 +89,9 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     [Fact]
     public async Task Sections_come_from_manifest_of_the_kind()
     {
-        await SeedAsync();
-        var (session, _) = await SignInAsync();
+        await PrepareTestDataAsync();
+        // [fix(backend-ci)] ConclusionCode помечена isPublic=false — используем администратора сервиса.
+        var (session, _) = await SignInServiceAdminAsync();
 
         using var response = await session.GetAsync($"/api/v1/schema-versions/{ConclusionCode}/sections?kind=conclusion");
 
@@ -103,7 +107,7 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     [Fact]
     public async Task Version_without_sections_keeps_explanatory_note_sections()
     {
-        await SeedAsync();
+        await PrepareTestDataAsync();
         var (session, _) = await SignInAsync();
 
         using var response = await session.GetAsync($"/api/v1/schema-versions/{NoteCode}/sections");
@@ -179,7 +183,7 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     public async Task Admin_documents_report_kind_and_filters_by_it()
     {
         var (session, userId) = await SignInAsync();
-        await SeedAsync();
+        await PrepareTestDataAsync();
         await CreateServiceAdminDocumentAsync(session, userId);
 
         using var all = await session.GetAsync("/api/v1/admin/documents?kind=conclusion");
@@ -212,7 +216,7 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     public async Task Admin_schema_versions_include_hidden_and_documents_count()
     {
         var (session, userId) = await SignInAsync();
-        await SeedAsync();
+        await PrepareTestDataAsync();
         await CreateServiceAdminDocumentAsync(session, userId);
 
         using var response = await session.GetAsync("/api/v1/admin/schema-versions");
@@ -275,7 +279,7 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     [Fact]
     public async Task Kinds_endpoint_lists_only_kinds_with_active_versions()
     {
-        await SeedAsync();
+        await PrepareTestDataAsync();
         var (session, _) = await SignInAsync();
 
         using var response = await session.GetAsync("/api/v1/document-kinds");
@@ -301,7 +305,7 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     public async Task Version_details_report_kind_and_title()
     {
         var (session, userId) = await SignInAsync();
-        await SeedAsync();
+        await PrepareTestDataAsync();
         await CreateServiceAdminDocumentAsync(session, userId);
 
         using var response = await session.GetAsync($"/api/v1/schema-versions/{ConclusionCode}/manifest?kind=conclusion");
@@ -330,10 +334,21 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
         return (session, userId);
     }
 
+    // [fix(backend-ci)] Вспомогательный вход администратора сервиса для тестов с приватной версией ConclusionCode.
+    private async Task<(Session Session, long UserId)> SignInServiceAdminAsync()
+    {
+        var (session, userId) = await SignInAsync();
+        await using var context = _fixture.NewContext();
+        var user = await context.Users.SingleAsync(item => item.Id == userId);
+        user.SetServiceAdmin(true, DateTime.UtcNow, "test");
+        await context.SaveChangesAsync();
+        return (session, userId);
+    }
+
     /// <summary>Созданный документ вида: сеанс, идентификаторы документа и проекта.</summary>
     private async Task<(Session Session, long DocumentId, long ProjectId)> CreateDocumentAsync(string kind)
     {
-        await SeedAsync();
+        await PrepareTestDataAsync();
 
         var session = await Session.StartAsync(Client);
         var email = $"kinds-doc-{Guid.NewGuid():N}@example.ru";
@@ -412,7 +427,7 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     /// Две версии: пояснительная записка без разделов в манифесте и заключение
     /// с одним разделом манифеста, скрытое от организаций.
     /// </summary>
-    private async Task SeedAsync()
+    private async Task PrepareTestDataAsync()
     {
         await using var context = _fixture.NewContext();
 

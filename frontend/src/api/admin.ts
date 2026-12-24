@@ -5,6 +5,7 @@ import {
   normalizeDocumentStatus,
   type DocumentItem,
 } from './documents';
+import { clearSchemaCaches } from './schemas';
 
 export interface AdminUserItem {
   id: number;
@@ -38,6 +39,7 @@ export interface AdminSchemaVersionItem {
   publishedAt: string | null;
   uploadedByName: string | null;
   isActive: boolean;
+  isDefault: boolean;
   isPublic: boolean;
   registryCode: string | null;
   isRunnable: boolean;
@@ -196,11 +198,13 @@ export async function uploadAdminSchemaVersion(input: {
   if (input.kindTitle?.trim()) formData.append('kindTitle', input.kindTitle.trim());
   if (input.rootSection?.trim()) formData.append('rootSection', input.rootSection.trim());
 
-  return apiMutate<AdminSchemaVersionItem>('/api/v1/admin/schema-versions', {
+  const res = await apiMutate<AdminSchemaVersionItem>('/api/v1/admin/schema-versions', {
     method: 'POST',
     body: formData,
     timeoutMs: 60000,
   });
+  if (res.ok) clearSchemaCaches();
+  return res;
 }
 
 export async function updateAdminSchemaVersion(
@@ -215,15 +219,17 @@ export async function updateAdminSchemaVersion(
   const formData = new FormData();
   if (input.kind) formData.append('kind', input.kind);
   if (input.isPublic !== undefined) formData.append('isPublic', String(input.isPublic));
-  if (input.effectiveTo !== undefined) {
-    formData.append('effectiveTo', input.effectiveTo ? toUtcDateIso(input.effectiveTo) : '');
+  if (input.effectiveTo && input.effectiveTo.trim()) {
+    formData.append('effectiveTo', toUtcDateIso(input.effectiveTo));
   }
   if (input.registryCode !== undefined) formData.append('registryCode', input.registryCode ?? '');
 
-  return apiMutate<AdminSchemaVersionItem>(
+  const res = await apiMutate<AdminSchemaVersionItem>(
     `/api/v1/admin/schema-versions/${encodeURIComponent(code)}`,
     { method: 'PATCH', body: formData }
   );
+  if (res.ok) clearSchemaCaches();
+  return res;
 }
 
 export async function compileAdminSchemaVersion(
@@ -231,10 +237,24 @@ export async function compileAdminSchemaVersion(
   kind?: string
 ): Promise<ApiResult<{ ok: boolean; compileMessage: string | null }>> {
   const qs = kind ? `?kind=${encodeURIComponent(kind)}` : '';
-  return apiMutate<{ ok: boolean; compileMessage: string | null }>(
+  const res = await apiMutate<{ ok: boolean; compileMessage: string | null }>(
     `/api/v1/admin/schema-versions/${encodeURIComponent(code)}/compile${qs}`,
     { method: 'POST', jsonBody: {}, timeoutMs: 30000 }
   );
+  if (res.ok) clearSchemaCaches();
+  return res;
+}
+
+export async function setAdminSchemaVersionDefault(
+  code: string,
+  kind: string
+): Promise<ApiResult<unknown>> {
+  const res = await apiMutate<unknown>(
+    `/api/v1/admin/schema-versions/${encodeURIComponent(code)}/default?kind=${encodeURIComponent(kind)}`,
+    { method: 'POST', jsonBody: {} }
+  );
+  if (res.ok) clearSchemaCaches();
+  return res;
 }
 
 export async function deleteAdminSchemaVersion(
@@ -242,8 +262,10 @@ export async function deleteAdminSchemaVersion(
   kind?: string
 ): Promise<ApiResult<void>> {
   const qs = kind ? `?kind=${encodeURIComponent(kind)}` : '';
-  return apiMutate<void>(
+  const res = await apiMutate<void>(
     `/api/v1/admin/schema-versions/${encodeURIComponent(code)}${qs}`,
     { method: 'DELETE' }
   );
+  if (res.ok) clearSchemaCaches();
+  return res;
 }

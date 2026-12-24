@@ -39,7 +39,7 @@ public interface IOrganizationRepository : IRepository<Organization>
     /// <summary>Участие в организации, выбранной пользователем как текущая.</summary>
     Task<ActiveMembership?> GetActiveMembershipAsync(long userId, CancellationToken cancellationToken = default);
 
-    /// <summary>Организация по названию: сиды и импорт не заводят вторую такую же.</summary>
+    /// <summary>Организация по названию: повторная операция не создаёт дубликат.</summary>
     Task<Organization?> FindByNameAsync(string name, CancellationToken cancellationToken = default);
 
     /// <summary>Роли сотрудников в организации: по ним интерфейс показывает участников.</summary>

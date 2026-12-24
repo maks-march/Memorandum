@@ -65,7 +65,7 @@ public sealed class AuthController(
 
         var body = new MeHttpResponse(
             result.Value.Id, result.Value.Email, result.Value.FullName,
-            Phone: null, Position: null, OrganizationId: null, OrganizationName: null, Role: null);
+            Phone: null, Position: null, OrganizationId: result.Value.OrganizationId, OrganizationName: result.Value.OrganizationName, Role: result.Value.Role);
 
         // Location ведёт на профиль, хотя сам профиль вернётся только после входа.
         return Created($"/api/v1/me", body);
@@ -102,7 +102,7 @@ public sealed class AuthController(
 
         var body = new MeHttpResponse(
             result.Value.Id, result.Value.Email, result.Value.FullName,
-            Phone: null, Position: null, OrganizationId: null, OrganizationName: null, Role: null);
+            Phone: null, Position: null, OrganizationId: result.Value.OrganizationId, OrganizationName: result.Value.OrganizationName, Role: result.Value.Role);
 
         return Created($"/api/v1/me", body);
     }

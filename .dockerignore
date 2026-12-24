@@ -32,4 +32,5 @@ docs
 !README.md
 uploads
 tests/e2e/report
+backend/tests
 coverage

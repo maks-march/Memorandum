@@ -69,6 +69,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-wrap: wrap;
 }
 
 .primaryPillButton,
@@ -168,15 +169,17 @@
 
 .select {
   height: 40px;
-  line-height: 38px;
-  padding: 0 34px 0 14px;
+  max-width: 100%;
+  padding: 8px 34px 8px 14px;
   font-family: inherit;
   font-size: 14px;
+  line-height: 22px;
   color: var(--color-text-primary);
   background-color: #FFFFFF;
   border: 1px solid #D2D2D7;
   border-radius: 10px;
   cursor: pointer;
+  white-space: nowrap;
   -webkit-appearance: none !important;
   -moz-appearance: none !important;
   appearance: none !important;
@@ -207,6 +210,7 @@
   justify-content: flex-end;
   gap: 10px;
   margin-bottom: 16px;
+  flex-wrap: wrap;
 }
 
 .sortLabel {
@@ -248,7 +252,7 @@
 
 .table {
   width: 100%;
-  min-width: 780px;
+  min-width: 640px;
   border-collapse: collapse;
   text-align: left;
 }
@@ -391,10 +395,10 @@
 }
 
 .rowMenu {
-  position: absolute;
-  right: 16px;
-  top: calc(100% - 8px);
-  z-index: 20;
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 60;
   min-width: 190px;
   padding: 6px;
   background-color: #FFFFFF;
@@ -431,7 +435,7 @@
 }
 
 .rowMenuItemArchive {
-  color: var(--color-status-archive);
+  color: #8A6D14;
 }
 
 .rowMenuItemDelete {
@@ -557,9 +561,16 @@
   }
 
   .sortRow {
-    justify-content: space-between;
+    justify-content: flex-start;
     width: 100%;
     flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .sortSelect {
+    flex: 1 1 200px;
+    min-width: 0;
+    width: auto;
   }
 
   .sortSelect {

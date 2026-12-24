@@ -77,14 +77,14 @@ public sealed class PasswordChangeEndpointTests : IAsyncLifetime
         var userId = await session.RegisterAsync(email);
         await ResetCooldownAsync(userId);
 
-        using var request = await session.PostAsync("/api/v1/auth/change-password", new { email });
+        using var request = await session.PostAsync("/api/v1/auth/forgot-password", new { email });
         Assert.Equal(HttpStatusCode.NoContent, request.StatusCode);
 
         var code = Assert.Single(_emails.SentFor(email)).Code;
 
         using var confirm = await session.PostAsync(
-            $"/api/v1/auth/change-password/{userId}?code={code}",
-            new { newPassword = "brand-new-password" });
+            "/api/v1/auth/reset-password",
+            new { userId, code, newPassword = "brand-new-password" });
 
         Assert.Equal(HttpStatusCode.NoContent, confirm.StatusCode);
 

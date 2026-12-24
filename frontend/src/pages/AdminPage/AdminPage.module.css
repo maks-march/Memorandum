@@ -142,9 +142,9 @@
 
 .select {
   height: 40px;
-  line-height: 38px;
   min-width: 140px;
-  padding: 0 34px 0 14px;
+  max-width: 100%;
+  padding: 8px 34px 8px 14px;
   border: 1px solid var(--color-border);
   border-radius: 10px;
   background-color: var(--color-bg-primary);
@@ -153,8 +153,10 @@
   background-position: right 12px center;
   font-family: inherit;
   font-size: 14px;
+  line-height: 22px;
   color: var(--color-text-primary);
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .sortRow {
@@ -163,6 +165,7 @@
   justify-content: flex-end;
   gap: 10px;
   margin-bottom: 16px;
+  flex-wrap: wrap;
 }
 
 .sortLabel {
@@ -199,7 +202,7 @@
 .th,
 .thAction,
 .thMore {
-  padding: 14px 18px;
+  padding: 14px 14px;
   font-size: 12px;
   font-weight: 500;
   color: var(--color-text-secondary);
@@ -207,11 +210,12 @@
 
 .thAction {
   text-align: right;
-  width: 160px;
+  width: 1%;
+  white-space: nowrap;
 }
 
 .thMore {
-  width: 56px;
+  width: 48px;
 }
 
 .tableRow {
@@ -223,16 +227,17 @@
 }
 
 .td {
-  padding: 16px 18px;
+  padding: 14px 14px;
   font-size: 14px;
   color: var(--color-text-primary);
   vertical-align: middle;
 }
 
 .tdAction {
-  padding: 12px 18px;
+  padding: 10px 14px;
   text-align: right;
   vertical-align: middle;
+  white-space: nowrap;
 }
 
 .tdMore {
@@ -249,9 +254,9 @@
 
 .roleSelect {
   height: 36px;
-  line-height: 34px;
   min-width: 152px;
-  padding: 0 32px 0 12px;
+  max-width: 100%;
+  padding: 6px 32px 6px 12px;
   border: 1px solid var(--color-border);
   border-radius: 10px;
   background-color: var(--color-bg-primary);
@@ -260,8 +265,10 @@
   background-position: right 10px center;
   font-family: inherit;
   font-size: 14px;
+  line-height: 22px;
   color: var(--color-text-primary);
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .roleSelect:disabled {
@@ -453,6 +460,136 @@
   color: var(--color-text-primary);
 }
 
+.dialogError {
+  margin: 0 0 14px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--color-status-error-border);
+  border-radius: 10px;
+  background-color: var(--color-status-error-bg);
+  color: var(--color-status-error);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.dialogHint {
+  margin: 0 0 12px 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--color-text-secondary);
+}
+
+.schemaMetaNote {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.schemaCodeCell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.schemaKindCaption {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.schemaErrorCaption {
+  font-size: 12px;
+  color: var(--color-status-error);
+}
+
+.dialogMeta {
+  margin: -6px 0 14px 0;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.dialogSuccess {
+  margin: 0 0 14px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--color-status-success-border);
+  border-radius: 10px;
+  background-color: var(--color-status-success-bg);
+  color: var(--color-status-success);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.dialogDefaultRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 10px;
+  background-color: var(--color-bg-secondary);
+}
+
+.dialogHintInline {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  flex: 1 1 200px;
+}
+
+.dialogNote {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background-color: var(--color-bg-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--color-text-secondary);
+}
+
+.confirmDeleteBar {
+  padding: 12px 14px;
+  border: 1px solid var(--color-status-error-border);
+  border-radius: 10px;
+  background-color: var(--color-status-error-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.confirmDeleteText {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--color-status-error);
+}
+
+.confirmDeleteActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dangerPillSmall {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  padding: 0 18px;
+  border: none;
+  border-radius: 9999px;
+  background-color: var(--color-status-error);
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dangerPillSmall:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .dialogText {
   margin: 0 0 20px 0;
   font-size: 14px;
@@ -536,7 +673,39 @@
     font-size: 24px;
   }
 
+  .segmentedTabs {
+    width: 100%;
+  }
+
+  .tabButton {
+    flex: 1 1 auto;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+
   .searchWrapper {
+    flex: 1 1 100%;
     max-width: 100%;
+  }
+
+  .select,
+  .sortSelect {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .sortRow {
+    justify-content: stretch;
+  }
+
+  .dialogFooterSplit {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .dialogLeftBtns,
+  .dialogRightBtns {
+    justify-content: flex-end;
+    flex-wrap: wrap;
   }
 }

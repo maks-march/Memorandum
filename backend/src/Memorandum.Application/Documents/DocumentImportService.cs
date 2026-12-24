@@ -1,9 +1,11 @@
+using System.Text.Json;
 using Memorandum.Application.Abstractions;
 using Memorandum.Application.Common;
 using Memorandum.Application.Documents.Xml;
 using Memorandum.Domain.Common;
 using Memorandum.Domain.Documents;
 using Memorandum.Domain.Interfaces;
+using Memorandum.Domain.Projects;
 using Memorandum.Domain.Schemas;
 
 namespace Memorandum.Application.Documents;
@@ -111,6 +113,9 @@ public sealed class DocumentImportService(
 
             document = Document.Create(project, organization, schema, documentTitle, now, currentUser.Name);
             document.ReplaceData(read.DataJson, now, currentUser.Name);
+            // [fix(form-validation)] Синхронизируем тип и общие сведения объекта (NonIndustrial/Industrial/Linear)
+            // из импортированного XML, чтобы редактор и валидация сразу открывали нужную ветку ObjectDescription.
+            SyncObjectFromImportedData(document, read.DataJson);
 
             var warnings = read.Warnings.Select(warning => (warning.Path, warning.Reason)).ToArray();
 
@@ -144,5 +149,82 @@ public sealed class DocumentImportService(
         {
             return Result<DocumentImportDto>.Failure(Error.FromDomainException(exception));
         }
+    }
+
+    private static void SyncObjectFromImportedData(Document document, string dataJson)
+    {
+        var sections = DocumentFields.Sections(dataJson);
+        if (!sections.TryGetValue("construction", out var construction)
+            || construction.ValueKind != JsonValueKind.Object)
+            return;
+
+        if (DocumentFields.TryGetPropertyIgnoreCase(construction, "Construction", out var wrapped)
+            && wrapped.ValueKind == JsonValueKind.Object)
+            construction = wrapped;
+
+        if (!DocumentFields.TryGet(construction, "ObjectDescription", out var objDesc)
+            || objDesc.ValueKind != JsonValueKind.Object)
+            return;
+
+        string? branchName = null;
+        JsonElement branchNode = default;
+
+        foreach (var candidate in new[] { "NonIndustrialObject", "IndustrialObject", "LinearObject" })
+        {
+            if (DocumentFields.TryGetPropertyIgnoreCase(objDesc, candidate, out var node)
+                && DocumentFields.HasAnyScalarValue(node))
+            {
+                branchName = candidate;
+                branchNode = node;
+                break;
+            }
+        }
+
+        if (branchName is null || ObjectDescriptionScope.ParseBranchKind(branchName) is not { } kind)
+            return;
+
+        var objName = DocumentFields.TryGetPropertyIgnoreCase(branchNode, "Name", out var nameNode) && nameNode.ValueKind == JsonValueKind.String
+            ? nameNode.GetString()?.Trim()
+            : null;
+
+        var workType = document.Object.WorkType;
+        if (DocumentFields.TryGetPropertyIgnoreCase(branchNode, "ConstructionType", out var ctNode))
+        {
+            var code = ctNode.ValueKind == JsonValueKind.String ? ctNode.GetString()?.Trim() : ctNode.GetRawText();
+            workType = code switch
+            {
+                "1" => WorkType.Construction,
+                "2" => WorkType.Reconstruction,
+                "3" => WorkType.MajorRepair,
+                "4" => WorkType.Demolition,
+                _ => workType,
+            };
+        }
+
+        string? regionCode = document.Object.RegionCode;
+        string? addressText = document.Object.AddressText;
+        if (DocumentFields.TryGetPropertyIgnoreCase(branchNode, "Address", out var addrNode)
+            && addrNode.ValueKind == JsonValueKind.Object)
+        {
+            if (DocumentFields.TryGetPropertyIgnoreCase(addrNode, "Region", out var regNode) && regNode.ValueKind == JsonValueKind.String)
+                regionCode = regNode.GetString()?.Trim();
+
+            var parts = new[] { "City", "Settlement", "Street", "Building" }
+                .Select(k => DocumentFields.TryGetPropertyIgnoreCase(addrNode, k, out var n) && n.ValueKind == JsonValueKind.String ? n.GetString()?.Trim() : null)
+                .Where(v => !string.IsNullOrWhiteSpace(v))
+                .ToArray();
+
+            if (parts.Length > 0)
+                addressText = string.Join(", ", parts);
+        }
+
+        document.Object.Change(
+            string.IsNullOrWhiteSpace(objName) ? document.Object.ObjectName : objName,
+            workType,
+            kind,
+            addressText,
+            regionCode,
+            document.Object.OktmoCode,
+            document.Object.OktmoName);
     }
 }

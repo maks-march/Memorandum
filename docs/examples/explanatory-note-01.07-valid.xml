@@ -1,0 +1,259 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Construction>
+  <Meta>
+    <Soft>
+      <Name>ГРАНД-Смета</Name>
+      <Version>2026.1</Version>
+    </Soft>
+    <File>
+      <Type>ПЗ</Type>
+      <Version>01.07</Version>
+    </File>
+  </Meta>
+  <ObjectDescription>
+    <NonIndustrialObject ElectronicBudgetObjectCode="123456789012345678">
+      <Name>Многоквартирный жилой дом со встроенными нежилыми помещениями (ЖК «Северный»)</Name>
+      <ConstructionType>1</ConstructionType>
+      <ConstructionDuration>24.5</ConstructionDuration>
+      <ConstructionDates>
+        <BeginDate>2026-07-01</BeginDate>
+        <EndDate>2028-07-15</EndDate>
+        <OperationDate>2028-09-01</OperationDate>
+      </ConstructionDates>
+      <Address>
+        <Country>Российская Федерация</Country>
+        <Region>66</Region>
+        <City>Екатеринбург</City>
+        <Street>ул. Ленина</Street>
+        <Building>50</Building>
+        <Coordinates>
+          <Latitude>56.8389</Latitude>
+          <Longitude>60.6057</Longitude>
+        </Coordinates>
+        <PriceZone>
+          <SubRegionCode>66-01</SubRegionCode>
+          <SubRegionName>Свердловская область (1 ценовая зона)</SubRegionName>
+        </PriceZone>
+        <TerritorySign>территория</TerritorySign>
+      </Address>
+      <Functions>
+        <FunctionsNote>Многоквартирный жилой дом со встроенными помещениями общественного назначения</FunctionsNote>
+        <FunctionsClass>01.01.001.001</FunctionsClass>
+      </Functions>
+      <FunctionsFeatures>
+        <Text>Здание состоит из двух жилых секций переменной этажности (12–16 этажей) с подземным паркингом.</Text>
+        <Text>На первом этаже размещены встроенные помещения общественного назначения.</Text>
+      </FunctionsFeatures>
+      <MainTEI>
+        <Name>Общая площадь здания</Name>
+        <Measure>м2</Measure>
+        <Value>14850.5</Value>
+        <UnitCost>92500.00</UnitCost>
+      </MainTEI>
+      <MainTEI>
+        <Name>Строительный объём</Name>
+        <Measure>м3</Measure>
+        <Value>52400</Value>
+        <UnitCost>26200.00</UnitCost>
+      </MainTEI>
+      <AdditionalTEI>
+        <Name>Площадь застройки</Name>
+        <Measure>м2</Measure>
+        <Value>1640</Value>
+        <UnitCost>12500.00</UnitCost>
+      </AdditionalTEI>
+      <ObjectParts>
+        <ObjectPart>
+          <ObjectName>Жилая секция № 1</ObjectName>
+          <ObjectAddress>
+            <Country>Российская Федерация</Country>
+            <Region>66</Region>
+            <City>Екатеринбург</City>
+            <Street>ул. Ленина</Street>
+            <Building>50/1</Building>
+            <TerritorySign>территория</TerritorySign>
+          </ObjectAddress>
+          <ObjectFunctions>
+            <FunctionsNote>Жилая 12-этажная секция</FunctionsNote>
+            <FunctionsClass>01.01.001.001</FunctionsClass>
+          </ObjectFunctions>
+          <TechnicalEconomicIndicators>
+            <MainTEI>
+              <Name>Общая площадь секции № 1</Name>
+              <Measure>м2</Measure>
+              <Value>6850.5</Value>
+              <UnitCost>91000.00</UnitCost>
+            </MainTEI>
+          </TechnicalEconomicIndicators>
+        </ObjectPart>
+        <ObjectPart>
+          <ObjectName>Жилая секция № 2</ObjectName>
+          <ObjectAddress>
+            <Country>Российская Федерация</Country>
+            <Region>66</Region>
+            <City>Екатеринбург</City>
+            <Street>ул. Ленина</Street>
+            <Building>50/2</Building>
+            <TerritorySign>территория</TerritorySign>
+          </ObjectAddress>
+          <ObjectFunctions>
+            <FunctionsNote>Жилая 16-этажная секция</FunctionsNote>
+            <FunctionsClass>01.01.001.001</FunctionsClass>
+          </ObjectFunctions>
+          <TechnicalEconomicIndicators>
+            <MainTEI>
+              <Name>Общая площадь секции № 2</Name>
+              <Measure>м2</Measure>
+              <Value>8000.0</Value>
+              <UnitCost>93800.00</UnitCost>
+            </MainTEI>
+          </TechnicalEconomicIndicators>
+        </ObjectPart>
+      </ObjectParts>
+      <Resources>
+        <Resource>
+          <Name>Электроэнергия</Name>
+          <Measure>кВт</Measure>
+          <Value>480</Value>
+        </Resource>
+        <Resource>
+          <Name>Холодная вода</Name>
+          <Measure>м3/сут</Measure>
+          <Value>95</Value>
+        </Resource>
+      </Resources>
+    </NonIndustrialObject>
+  </ObjectDescription>
+  <ProjectDocumentationContent>
+    <ProjectDocument>
+      <GUID>11111111-2222-4333-8444-555555555551</GUID>
+      <DocumentType>ПЗ</DocumentType>
+      <DocumentCode>ЖК-2026-01-ПЗ</DocumentCode>
+      <DocumentName>Пояснительная записка к сметной документации</DocumentName>
+      <File>
+        <FileName>explanatory-note-01.07.xml</FileName>
+        <FileFormat>xml</FileFormat>
+        <FileChecksum>0123456789abcdef0123456789abcdef</FileChecksum>
+      </File>
+    </ProjectDocument>
+    <ProjectDocument>
+      <GUID>11111111-2222-4333-8444-555555555552</GUID>
+      <DocumentType>ССРСС</DocumentType>
+      <DocumentCode>ЖК-2026-01-ССР</DocumentCode>
+      <DocumentName>Сводный сметный расчёт стоимости строительства</DocumentName>
+      <File>
+        <FileName>summary-estimate.gge</FileName>
+        <FileFormat>gge</FileFormat>
+        <FileChecksum>fedcba9876543210fedcba9876543210</FileChecksum>
+      </File>
+    </ProjectDocument>
+  </ProjectDocumentationContent>
+  <ExplanatoryNoteEstimate>
+    <FinanceSource>
+      <BudgetSource>
+        <BudgetLevel>Бюджет субъекта Российской Федерации</BudgetLevel>
+        <SourceRatio>100</SourceRatio>
+      </BudgetSource>
+      <FinanceComment>Финансирование в рамках региональной адресной инвестиционной программы.</FinanceComment>
+    </FinanceSource>
+    <Legal>
+      <Main>
+        <Name>ФСНБ-2022</Name>
+        <Type>ГСН</Type>
+        <Date>
+          <Year>2022</Year>
+          <Month>12</Month>
+          <Day>30</Day>
+        </Date>
+        <Num>1046</Num>
+        <Orders>Приказ Минстроя России № 1046/пр</Orders>
+      </Main>
+      <Metodology>
+        <Name>Методика определения сметной стоимости строительства</Name>
+        <Type>ГСН</Type>
+        <Date>
+          <Year>2020</Year>
+          <Month>8</Month>
+          <Day>4</Day>
+        </Date>
+        <Num>421</Num>
+        <Orders>Приказ Минстроя России № 421/пр</Orders>
+      </Metodology>
+      <Overheads>
+        <Name>Методика по разработке и применению нормативов накладных расходов</Name>
+        <Type>ГСН</Type>
+        <Date>
+          <Year>2020</Year>
+          <Month>12</Month>
+          <Day>21</Day>
+        </Date>
+        <Num>812</Num>
+        <Orders>Приказ Минстроя России № 812/пр</Orders>
+      </Overheads>
+      <Profits>
+        <Name>Методика по разработке и применению нормативов сметной прибыли</Name>
+        <Type>ГСН</Type>
+        <Date>
+          <Year>2020</Year>
+          <Month>12</Month>
+          <Day>11</Day>
+        </Date>
+        <Num>774</Num>
+        <Orders>Приказ Минстроя России № 774/пр</Orders>
+      </Profits>
+    </Legal>
+    <BasicPriceLevel>
+      <Year>2022</Year>
+      <Month>1</Month>
+      <Quarter>1</Quarter>
+      <Day>1</Day>
+      <CalculationMethod>Ресурсно-индексный</CalculationMethod>
+    </BasicPriceLevel>
+    <CurrentPriceLevel>
+      <Year>2026</Year>
+      <Month>12</Month>
+      <Quarter>4</Quarter>
+      <Day>24</Day>
+      <CalculationMethod>Ресурсно-индексный</CalculationMethod>
+    </CurrentPriceLevel>
+    <CostSummary>
+      <Total>
+        <BasicLevelPrice>1125000.00</BasicLevelPrice>
+        <CurrentLevelPrice>1373625.00</CurrentLevelPrice>
+      </Total>
+      <ConstructionWorks>
+        <BasicLevelPrice>780000.00</BasicLevelPrice>
+        <CurrentLevelPrice>951600.00</CurrentLevelPrice>
+      </ConstructionWorks>
+      <Equipment>
+        <BasicLevelPrice>120000.00</BasicLevelPrice>
+        <CurrentLevelPrice>146400.00</CurrentLevelPrice>
+      </Equipment>
+      <OtherCosts>
+        <BasicLevelPrice>37500.00</BasicLevelPrice>
+        <CurrentLevelPrice>46687.50</CurrentLevelPrice>
+      </OtherCosts>
+      <DesignAndSurveyWorks>
+        <BasicLevelPrice>25000.00</BasicLevelPrice>
+        <CurrentLevelPrice>31250.00</CurrentLevelPrice>
+      </DesignAndSurveyWorks>
+      <Vat>
+        <BasicLevelPrice>187500.00</BasicLevelPrice>
+        <CurrentLevelPrice>228937.50</CurrentLevelPrice>
+      </Vat>
+    </CostSummary>
+    <IsCorrection>false</IsCorrection>
+  </ExplanatoryNoteEstimate>
+  <Signatures>
+    <ComposeFIO>
+      <Name>Иванов Алексей Петрович</Name>
+      <Position>Главный инженер проекта</Position>
+      <RegistryNumber>П-001234</RegistryNumber>
+    </ComposeFIO>
+    <VerifyFIO>
+      <Name>Смирнова Елена Викторовна</Name>
+      <Position>Начальник сметного отдела</Position>
+    </VerifyFIO>
+  </Signatures>
+  <ExportDateTime>2026-12-24T12:00:00</ExportDateTime>
+</Construction>

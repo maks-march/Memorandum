@@ -111,7 +111,10 @@ public sealed class DocumentXmlService(
             && document.VerifiedDataVersion == document.DataVersion)
             return Result<DocumentXmlDto>.Success(Preview(document, checkedXml));
 
-        var validation = new DocumentXmlValidator(schemaSets).Validate(document.DataJson, document.SchemaVersion);
+        var validation = new DocumentXmlValidator(schemaSets).Validate(
+            document.DataJson,
+            document.SchemaVersion,
+            document.Object.ObjectKind);
 
         if (validation.Xml is not { Length: > 0 } xml)
             return Result<DocumentXmlDto>.Failure(

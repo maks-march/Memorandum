@@ -31,7 +31,7 @@ public sealed class SchemaVersionsApiTests : IClassFixture<ApiFixture>
     [Fact]
     public async Task Active_versions_come_first_by_default_flag()
     {
-        await SeedAsync();
+        await PrepareTestDataAsync();
 
         var session = await Session.StartAsync(Client);
         var email = $"schemas-{Guid.NewGuid():N}@example.ru";
@@ -54,7 +54,7 @@ public sealed class SchemaVersionsApiTests : IClassFixture<ApiFixture>
     [Fact]
     public async Task Disabled_version_is_not_offered()
     {
-        await SeedAsync();
+        await PrepareTestDataAsync();
 
         var session = await Session.StartAsync(Client);
         var email = $"schemas-{Guid.NewGuid():N}@example.ru";
@@ -67,8 +67,55 @@ public sealed class SchemaVersionsApiTests : IClassFixture<ApiFixture>
         Assert.DoesNotContain(versions!, version => version.Code == "01.04");
     }
 
+    [Fact]
+    public async Task Private_schema_is_hidden_from_member_but_visible_to_service_admin()
+    {
+        // [fix(backend-ci)] Код укорочен до 16 символов, чтобы укладываться в SchemaVersion.CodeMaxLength (20).
+        var code = $"priv-{Guid.NewGuid():N}"[..16];
+        var now = DateTime.UtcNow;
+        await using (var context = _fixture.NewContext())
+        {
+            var version = SchemaVersion.Register(DocumentKinds.Default, null, code, "Private", now, now, "test");
+            version.Describe(null, null, false, now, "test");
+            context.SchemaVersions.Add(version);
+            await context.SaveChangesAsync();
+        }
+
+        var member = await Session.StartAsync(Client);
+        var memberEmail = $"private-member-{Guid.NewGuid():N}@example.ru";
+        await member.RegisterAsync(memberEmail, "ООО Проверка");
+        await member.LoginAsync(memberEmail);
+
+        using var memberList = await member.GetAsync("/api/v1/schema-versions");
+        var listed = await memberList.Content.ReadFromJsonAsync<SchemaVersionHttpResponse[]>(Json);
+        Assert.DoesNotContain(listed!, item => item.Code == code);
+        using var memberFields = await member.GetAsync($"/api/v1/schema-versions/{code}/fields?kind={DocumentKinds.Default}");
+        Assert.Equal(HttpStatusCode.NotFound, memberFields.StatusCode);
+        using var memberManifest = await member.GetAsync($"/api/v1/schema-versions/{code}/manifest?kind={DocumentKinds.Default}");
+        Assert.Equal(HttpStatusCode.NotFound, memberManifest.StatusCode);
+
+        var admin = await Session.StartAsync(Client);
+        var adminEmail = $"private-admin-{Guid.NewGuid():N}@example.ru";
+        var adminId = await admin.RegisterAsync(adminEmail, "ООО Проверка");
+        await admin.LoginAsync(adminEmail);
+        await using (var context = _fixture.NewContext())
+        {
+            var user = await context.Users.SingleAsync(item => item.Id == adminId);
+            user.SetServiceAdmin(true, DateTime.UtcNow, "test");
+            await context.SaveChangesAsync();
+        }
+
+        using var adminList = await admin.GetAsync("/api/v1/schema-versions");
+        var adminVersions = await adminList.Content.ReadFromJsonAsync<SchemaVersionHttpResponse[]>(Json);
+        Assert.Contains(adminVersions!, item => item.Code == code);
+        using var adminFields = await admin.GetAsync($"/api/v1/schema-versions/{code}/fields?kind={DocumentKinds.Default}");
+        Assert.Equal(HttpStatusCode.OK, adminFields.StatusCode);
+        using var adminManifest = await admin.GetAsync($"/api/v1/schema-versions/{code}/manifest?kind={DocumentKinds.Default}");
+        Assert.Equal(HttpStatusCode.OK, adminManifest.StatusCode);
+    }
+
     /// <summary>Две активные версии и одна выключенная: коды уникальны на стенде.</summary>
-    private async Task SeedAsync()
+    private async Task PrepareTestDataAsync()
     {
         await using var context = _fixture.NewContext();
         var now = DateTime.UtcNow;

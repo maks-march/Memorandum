@@ -51,4 +51,9 @@ public interface ISchemaVersionRepository : IRepository<SchemaVersion>
     /// документа. Название вида — из версии, у встроенных видов — из домена.
     /// </summary>
     Task<IReadOnlyList<DocumentKindItem>> GetKindsAsync(CancellationToken cancellationToken = default);
+
+    // [fix(backend-schema-delete)] Очистка soft-deleted документов и их проверок (document_checks) перед
+    // удалением пустой версии схемы, иначе PostgreSQL падает с 500 по ON DELETE RESTRICT.
+    Task PurgeDeletedReferencesAsync(long schemaVersionId, CancellationToken cancellationToken = default) =>
+        Task.CompletedTask;
 }

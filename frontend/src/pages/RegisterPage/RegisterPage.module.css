@@ -95,7 +95,7 @@
 
 .subTabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   padding: 4px;
   margin-top: 2px;
   background-color: var(--color-bg-secondary);
@@ -110,9 +110,9 @@
   font-family: var(--font-sans);
   font-size: 12px;
   font-weight: 500;
+  line-height: 1.25;
   color: var(--color-text-secondary);
   cursor: pointer;
-  white-space: nowrap;
   transition: color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
 }
 

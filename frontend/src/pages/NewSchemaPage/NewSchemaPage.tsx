@@ -1,16 +1,31 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { uploadAdminSchemaVersion } from '@/api';
+import {
+  getDocumentKinds,
+  uploadAdminSchemaVersion,
+  type DocumentKindItem,
+} from '@/api';
 import styles from './NewSchemaPage.module.css';
+
+const DEFAULT_KIND: DocumentKindItem = {
+  code: 'explanatory-note',
+  title: 'Пояснительная записка',
+};
+const CUSTOM_KIND_VALUE = '__custom__';
 
 export const NewSchemaPage: React.FC = () => {
   const navigate = useNavigate();
   const todayIso = new Date().toISOString().slice(0, 10);
 
   const [code, setCode] = useState('');
+  const [kinds, setKinds] = useState<DocumentKindItem[]>([DEFAULT_KIND]);
+  const [selectedKind, setSelectedKind] = useState<string>(DEFAULT_KIND.code);
+  const [customKind, setCustomKind] = useState('');
+  const [customKindTitle, setCustomKindTitle] = useState('');
   const [publishedAt, setPublishedAt] = useState(todayIso);
   const [effectiveFrom, setEffectiveFrom] = useState(todayIso);
-  const [isPublic, setIsPublic] = useState(false);
+  const [isPublic, setIsPublic] = useState(true);
+  const [isDefault, setIsDefault] = useState(false);
   const [rootSection, setRootSection] = useState('');
   const [showRootInput, setShowRootInput] = useState(false);
 
@@ -21,12 +36,26 @@ export const NewSchemaPage: React.FC = () => {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const codeId = useId();
+  const kindId = useId();
+  const customKindId = useId();
+  const customKindTitleId = useId();
   const pubDateId = useId();
   const effDateId = useId();
   const rootId = useId();
 
   useEffect(() => {
     document.title = 'Добавление XML-схемы | Memorandum';
+    let active = true;
+    getDocumentKinds().then((res) => {
+      if (!active || !res.ok || res.data.length === 0) return;
+      const merged = res.data.some((k) => k.code === DEFAULT_KIND.code)
+        ? res.data
+        : [DEFAULT_KIND, ...res.data];
+      setKinds(merged);
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const acceptFile = (picked: File | null) => {
@@ -51,10 +80,21 @@ export const NewSchemaPage: React.FC = () => {
       setError('Укажите дату начала действия');
       return;
     }
+    if (selectedKind === CUSTOM_KIND_VALUE && !customKind.trim()) {
+      setError('Укажите код вида документа (латиницей, например, estimate-note)');
+      return;
+    }
     if (!file) {
       setError('Выберите XSD-файл схемы');
       return;
     }
+
+    const resolvedKind =
+      selectedKind === CUSTOM_KIND_VALUE ? customKind.trim() : selectedKind;
+    const resolvedKindTitle =
+      selectedKind === CUSTOM_KIND_VALUE
+        ? customKindTitle.trim() || undefined
+        : kinds.find((k) => k.code === selectedKind)?.title;
 
     setSubmitting(true);
     const res = await uploadAdminSchemaVersion({
@@ -64,6 +104,9 @@ export const NewSchemaPage: React.FC = () => {
       effectiveFrom,
       publishedAt: publishedAt || undefined,
       isPublic,
+      isDefault,
+      kind: resolvedKind,
+      kindTitle: resolvedKindTitle,
       rootSection: rootSection.trim() || undefined,
     });
     setSubmitting(false);
@@ -91,19 +134,72 @@ export const NewSchemaPage: React.FC = () => {
             </div>
           )}
 
-          <div className={styles.field}>
-            <label htmlFor={codeId} className={styles.label}>
-              Номер версии
-            </label>
-            <input
-              id={codeId}
-              type="text"
-              className={styles.input}
-              placeholder="01.08"
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-            />
+          <div className={styles.dateGrid}>
+            <div className={styles.field}>
+              <label htmlFor={codeId} className={styles.label}>
+                Номер версии
+              </label>
+              <input
+                id={codeId}
+                type="text"
+                className={styles.input}
+                placeholder="01.08"
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+              />
+            </div>
+
+            <div className={styles.field}>
+              <label htmlFor={kindId} className={styles.label}>
+                Вид документа
+              </label>
+              <select
+                id={kindId}
+                className={styles.select}
+                value={selectedKind}
+                onChange={(e) => setSelectedKind(e.target.value)}
+              >
+                {kinds.map((k) => (
+                  <option key={k.code} value={k.code}>
+                    {k.title}
+                  </option>
+                ))}
+                <option value={CUSTOM_KIND_VALUE}>Другой вид документа...</option>
+              </select>
+            </div>
           </div>
+
+          {selectedKind === CUSTOM_KIND_VALUE && (
+            <div className={styles.dateGrid}>
+              <div className={styles.field}>
+                <label htmlFor={customKindId} className={styles.label}>
+                  Код вида (латиницей)
+                </label>
+                <input
+                  id={customKindId}
+                  type="text"
+                  className={styles.input}
+                  placeholder="estimate-note"
+                  value={customKind}
+                  onChange={(e) => setCustomKind(e.target.value)}
+                />
+              </div>
+
+              <div className={styles.field}>
+                <label htmlFor={customKindTitleId} className={styles.label}>
+                  Название вида документа
+                </label>
+                <input
+                  id={customKindTitleId}
+                  type="text"
+                  className={styles.input}
+                  placeholder="Пояснительная записка к смете"
+                  value={customKindTitle}
+                  onChange={(e) => setCustomKindTitle(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
 
           <div className={styles.dateGrid}>
             <div className={styles.field}>
@@ -155,6 +251,15 @@ export const NewSchemaPage: React.FC = () => {
                 Для всех пользователей
               </button>
             </div>
+
+            <label className={styles.checkboxLabel}>
+              <input
+                type="checkbox"
+                checked={isDefault}
+                onChange={(e) => setIsDefault(e.target.checked)}
+              />
+              <span>Назначить версией по умолчанию</span>
+            </label>
           </div>
 
           {showRootInput && (

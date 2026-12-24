@@ -183,6 +183,26 @@ export async function confirmPasswordReset(params: {
   return res;
 }
 
+function clearSensitiveSessionStorage(): void {
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < sessionStorage.length; i += 1) {
+      const key = sessionStorage.key(i);
+      if (
+        key &&
+        (key === 'memorandum_org_invite_code' || key.startsWith('memorandum_draft_backup_'))
+      ) {
+        keysToRemove.push(key);
+      }
+    }
+    for (const key of keysToRemove) {
+      sessionStorage.removeItem(key);
+    }
+  } catch {
+    // sessionStorage недоступен — игнорируем
+  }
+}
+
 export async function logoutUser(): Promise<ApiResult<void>> {
   const res = await apiMutate<void>('/api/v1/auth/logout', {
     method: 'POST',
@@ -190,6 +210,7 @@ export async function logoutUser(): Promise<ApiResult<void>> {
   });
   clearCachedCsrfToken();
   clearCurrentUserCache();
+  clearSensitiveSessionStorage();
   return res;
 }
 

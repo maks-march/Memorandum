@@ -36,6 +36,10 @@ export interface FormField {
   group: string | null;
   xmlPath: string;
   sortOrder: number;
+  rules?: string | null;
+  min?: number | null;
+  max?: number | null;
+  maxLength?: number | null;
 }
 
 export interface FormSection {
@@ -52,6 +56,9 @@ export interface FormManifest {
   manifestSha256: string;
   sections: FormSection[];
   fields: FormField[];
+  repeatablePaths?: string[] | null;
+  defaultValues?: Record<string, string> | null;
+  choiceGroups?: Record<string, string[]> | null;
 }
 
 export interface DictionaryItem {
@@ -62,6 +69,11 @@ export interface DictionaryItem {
 
 const manifestCache = new Map<string, FormManifest>();
 const dictionaryCache = new Map<string, DictionaryItem[]>();
+
+export function clearSchemaCaches(): void {
+  manifestCache.clear();
+  dictionaryCache.clear();
+}
 
 export async function getSchemaVersions(
   kind?: string
@@ -90,9 +102,12 @@ export async function getFormManifest(
   const cached = manifestCache.get(cacheKey);
   if (cached) return { ok: true, data: cached };
 
-  const qs = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+  const params = new URLSearchParams();
+  if (kind) params.set('kind', kind);
+  // Сбрасываем старый HTTP-кеш (304 Not Modified) манифестов без repeatablePaths/defaultValues/choiceGroups.
+  params.set('v', '2');
   const result = await apiGet<FormManifest>(
-    `/api/v1/schema-versions/${encodeURIComponent(schemaCode)}/form-manifest${qs}`,
+    `/api/v1/schema-versions/${encodeURIComponent(schemaCode)}/form-manifest?${params.toString()}`,
     { timeoutMs: 20000 }
   );
   if (!result.ok) return result;
@@ -101,16 +116,22 @@ export async function getFormManifest(
   return result;
 }
 
-export async function getDictionary(code: string): Promise<ApiResult<DictionaryItem[]>> {
-  const cached = dictionaryCache.get(code);
+export async function getDictionary(
+  code: string,
+  schemaCode?: string
+): Promise<ApiResult<DictionaryItem[]>> {
+  const normalizedSchema = schemaCode?.trim() || '';
+  const cacheKey = `${normalizedSchema}::${code}`;
+  const cached = dictionaryCache.get(cacheKey);
   if (cached) return { ok: true, data: cached };
 
+  const qs = normalizedSchema ? `?schemaCode=${encodeURIComponent(normalizedSchema)}` : '';
   const result = await apiGet<DictionaryItem[] | PagedResponse<DictionaryItem>>(
-    `/api/v1/dictionaries/${encodeURIComponent(code)}`
+    `/api/v1/dictionaries/${encodeURIComponent(code)}${qs}`
   );
   if (!result.ok) return result;
 
   const items = unwrapPaged(result.data).items;
-  dictionaryCache.set(code, items);
+  dictionaryCache.set(cacheKey, items);
   return { ok: true, data: items };
 }

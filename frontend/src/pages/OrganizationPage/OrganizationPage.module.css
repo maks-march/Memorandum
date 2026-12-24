@@ -97,9 +97,9 @@
 
 .roleSelect {
   height: 36px;
-  line-height: 34px;
   min-width: 184px;
-  padding: 0 34px 0 14px;
+  max-width: 100%;
+  padding: 6px 34px 6px 14px;
   border: 1px solid var(--color-border);
   border-radius: 10px;
   background-color: var(--color-bg-primary);
@@ -108,8 +108,10 @@
   background-position: right 12px center;
   font-family: inherit;
   font-size: 14px;
+  line-height: 22px;
   color: var(--color-text-primary);
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .roleSelect:disabled {
@@ -170,14 +172,134 @@
   color: var(--color-text-secondary);
 }
 
-/* Карточка «Приглашение сотрудника» (строго по Figma Page 2) */
-.inviteCard {
+/* Карточка «Приглашение сотрудника» и «Реквизиты организации» */
+.bottomCards {
   margin-top: 28px;
-  max-width: 440px;
+  display: grid;
+  grid-template-columns: minmax(0, 420px) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.inviteCard {
   padding: 24px;
   background-color: var(--color-bg-primary);
   border: 1px solid var(--color-border);
   border-radius: 16px;
+}
+
+.orgDetailsCard {
+  padding: 24px;
+  background-color: var(--color-bg-primary);
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+}
+
+.orgForm {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.orgFormGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+
+.orgField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.orgFieldFull {
+  grid-column: 1 / -1;
+}
+
+.orgFieldLabel {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+.orgInput {
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background-color: var(--color-bg-primary);
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--color-text-primary);
+  box-sizing: border-box;
+}
+
+.orgInput:focus {
+  outline: none;
+  border-color: var(--color-primary);
+}
+
+.orgCheckboxRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--color-text-primary);
+  cursor: pointer;
+  width: fit-content;
+}
+
+.orgFormFooter {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.orgSavedNote {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-status-success);
+}
+
+.orgDetailsList {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 20px;
+}
+
+.orgDetailsItem {
+  min-width: 0;
+}
+
+.orgDetailsTerm {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  margin-bottom: 2px;
+}
+
+.orgDetailsValue {
+  margin: 0;
+  font-size: 14px;
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 960px) {
+  .bottomCards {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .orgFormGrid,
+  .orgDetailsList {
+    grid-template-columns: 1fr;
+  }
 }
 
 .inviteTitle {

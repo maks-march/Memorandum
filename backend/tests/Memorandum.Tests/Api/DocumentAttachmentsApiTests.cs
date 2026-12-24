@@ -71,6 +71,23 @@ public sealed class DocumentAttachmentsApiTests
     }
 
     [Fact]
+    public async Task Attachment_accepts_a_dynamic_section_declared_by_the_schema_manifest()
+    {
+        var (factory, session, documentId) = await SetupAsync("customsection", "98.01");
+        await using (factory)
+        {
+            using var uploaded = await UploadAsync(session, documentId, "note.pdf", "application/pdf", Pdf(), "customsection");
+            Assert.Equal(HttpStatusCode.Created, uploaded.StatusCode);
+            var dto = await uploaded.Content.ReadFromJsonAsync<DocumentAttachmentHttpResponse>(Json);
+            Assert.Equal("customsection", dto!.Section);
+
+            using var list = await session.GetAsync($"/api/v1/documents/{documentId}/attachments?section=customsection");
+            Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+            Assert.Single(await list.Content.ReadFromJsonAsync<DocumentAttachmentHttpResponse[]>(Json) ?? []);
+        }
+    }
+
+    [Fact]
     public async Task Repeated_upload_returns_same_attachment_and_keeps_one_record()
     {
         var (factory, session, documentId) = await SetupAsync();
@@ -206,7 +223,8 @@ public sealed class DocumentAttachmentsApiTests
     }
 
     /// <summary>Пользователь с организацией и документом в ней.</summary>
-    private static async Task<(MemorandumApiFactory Factory, Session Session, long DocumentId)> SetupAsync()
+    private static async Task<(MemorandumApiFactory Factory, Session Session, long DocumentId)> SetupAsync(
+        string sectionCode = "basis", string schemaCode = "01.07")
     {
         var storage = Path.Combine(Path.GetTempPath(), $"attachments-{Guid.NewGuid():N}");
         var factory = new MemorandumApiFactory
@@ -219,7 +237,8 @@ public sealed class DocumentAttachmentsApiTests
 
         // Клиент запускает приложение: до этого строка подключения стенда ещё не собрана.
         var session = await Session.StartAsync(factory.CreateClient());
-        await EnsureSchemaAsync(factory);
+        // [fix(backend-ci)] Исправлен порядок аргументов EnsureSchemaAsync(factory, sectionCode, schemaCode).
+        await EnsureSchemaAsync(factory, sectionCode, schemaCode);
         var email = $"attachments-{Guid.NewGuid():N}@example.ru";
         await session.RegisterAsync(email, "ООО «Вложения»");
         await session.LoginAsync(email);
@@ -239,7 +258,7 @@ public sealed class DocumentAttachmentsApiTests
 
         using var document = await session.PostAsync(
             $"/api/v1/projects/{projectId}/documents",
-            new { title = "Записка", schemaCode = "01.07" });
+            new { title = "Записка", schemaCode });
 
         var documentRaw = await document.Content.ReadAsStringAsync();
         Assert.True(document.StatusCode == HttpStatusCode.Created, $"Документ не создан: {documentRaw}");
@@ -253,27 +272,31 @@ public sealed class DocumentAttachmentsApiTests
     /// Комплект схем загружается админкой, а не сценарием документа, поэтому версия
     /// заводится в базе стенда. Вложениям XSD не нужен: файл не влияет на выгрузку.
     /// </remarks>
-    private static async Task EnsureSchemaAsync(MemorandumApiFactory factory)
+    private static async Task EnsureSchemaAsync(
+        MemorandumApiFactory factory, string sectionCode = "basis", string schemaCode = "01.07")
     {
         await using var context = factory.NewContext();
 
-        if (await context.SchemaVersions.AnyAsync(item => item.Code == "01.07"))
+        if (await context.SchemaVersions.AnyAsync(item => item.Code == schemaCode))
             return;
 
         var now = DateTime.UtcNow;
-        var schema = SchemaVersion.Register(DocumentKinds.Default, null, "01.07", "Редакция 01.07", now, now, "test");
+        var schema = SchemaVersion.Register(DocumentKinds.Default, null, schemaCode, $"Редакция {schemaCode}", now, now, "test");
 
         schema.Publish(
             new string('a', 64),
             [new SchemaFile(SchemaFileKind.Xsd, "01.07.xsd", "01.07.xsd", 100, new string('b', 64), null)],
             [
                 SchemaField.Define(
-                    "basis.documents.file", "basis", "Документ-основание", FieldKind.String,
+                    $"{sectionCode}.documents.file", sectionCode, "Документ-основание", FieldKind.String,
                     required: true, sortOrder: 1, xmlPath: "/Документ/Основание/Документ"),
             ],
             now,
             "test");
 
+        schema.MarkCompiled(
+            "01.07.xsd", null, schema.Fields.ToArray(), now, "test",
+            sections: [SchemaSection.Define(sectionCode, "Раздел теста", 1)]);
         context.SchemaVersions.Add(schema);
         await context.SaveChangesAsync();
     }
@@ -284,12 +307,13 @@ public sealed class DocumentAttachmentsApiTests
         long documentId,
         string fileName,
         string contentType,
-        byte[] content)
+        byte[] content,
+        string section = "basis")
     {
         var form = new MultipartFormDataContent
         {
-            { new StringContent("basis"), "section" },
-            { new StringContent("basis.documents.file"), "fieldId" },
+            { new StringContent(section), "section" },
+            { new StringContent($"{section}.documents.file"), "fieldId" },
             { new StringContent("0"), "rowIndex" },
         };
 
@@ -301,6 +325,6 @@ public sealed class DocumentAttachmentsApiTests
     }
 
     /// <summary>Файл с сигнатурой PDF: содержимое не важно, важны тип и хеш.</summary>
-    private static byte[] Pdf(int seed = 0) =>
-        [.. "%PDF-1.7\n"u8.ToArray(), .. Encoding.UTF8.GetBytes($"акт {seed}")];
+    private static byte[] Pdf(int marker = 0) =>
+        [.. "%PDF-1.7\n"u8.ToArray(), .. Encoding.UTF8.GetBytes($"акт {marker}")];
 }

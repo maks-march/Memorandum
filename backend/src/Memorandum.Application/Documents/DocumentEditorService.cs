@@ -262,6 +262,67 @@ public sealed class DocumentEditorService(
             DocumentStatusCodes.ToCode(version.Status)));
     }
 
+    public async Task<Result<IReadOnlyList<DocumentImportHistoryDto>>> GetImportsAsync(
+        long documentId, CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAsync(documentId, requireWrite: false, cancellationToken);
+        if (access.IsFailure) return Result<IReadOnlyList<DocumentImportHistoryDto>>.Failure(access.Error);
+        return Result<IReadOnlyList<DocumentImportHistoryDto>>.Success(access.Value.Document.Imports
+            .OrderByDescending(item => item.ImportedAt)
+            .Select(item => new DocumentImportHistoryDto(item.Id, item.FileName, item.DetectedSchemaCode,
+                item.ImportedFields, item.Status.ToString(), item.Warnings.Count, item.ImportedAt, item.UpdatedBy))
+            .ToArray());
+    }
+
+    public async Task<Result<DocumentImportOriginalDto>> GetImportOriginalAsync(
+        long documentId, long importId, CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAsync(documentId, requireWrite: false, cancellationToken);
+        if (access.IsFailure) return Result<DocumentImportOriginalDto>.Failure(access.Error);
+        var import = access.Value.Document.Imports.FirstOrDefault(item => item.Id == importId);
+        if (import is null) return Result<DocumentImportOriginalDto>.Failure(Error.NotFound("Импорт", importId));
+        if (import.OriginalFile is null) return Result<DocumentImportOriginalDto>.Failure(
+            Error.Business(ErrorCodes.StorageUnavailable, "Исходный файл импорта недоступен."));
+        return Result<DocumentImportOriginalDto>.Success(new DocumentImportOriginalDto(import.FileName, import.OriginalFile));
+    }
+
+    public async Task<Result<IReadOnlyList<DocumentVersionDiffDto>>> GetVersionDiffAsync(
+        long documentId, int from, int to, CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAsync(documentId, requireWrite: false, cancellationToken);
+        if (access.IsFailure) return Result<IReadOnlyList<DocumentVersionDiffDto>>.Failure(access.Error);
+        var document = access.Value.Document;
+        var left = document.Versions.FirstOrDefault(version => version.Number == from);
+        var right = document.Versions.FirstOrDefault(version => version.Number == to);
+        if (left is null || right is null)
+            return Result<IReadOnlyList<DocumentVersionDiffDto>>.Failure(Error.NotFound("Версия документа", left is null ? from : to));
+
+        var before = DocumentFields.Sections(left.DataJson);
+        var after = DocumentFields.Sections(right.DataJson);
+        var fields = document.SchemaVersion?.Fields ?? [];
+        var changes = new List<DocumentVersionDiffDto>();
+        foreach (var field in fields)
+        {
+            before.TryGetValue(field.Section, out var oldSection);
+            after.TryGetValue(field.Section, out var newSection);
+            var oldValue = RawValue(oldSection, field.Section, field.FieldId);
+            var newValue = RawValue(newSection, field.Section, field.FieldId);
+            if (string.Equals(oldValue, newValue, StringComparison.Ordinal)) continue;
+            var state = oldValue is null ? "added" : newValue is null ? "removed" : "changed";
+            changes.Add(new DocumentVersionDiffDto(field.FieldId, state, oldValue, newValue));
+        }
+        return Result<IReadOnlyList<DocumentVersionDiffDto>>.Success(changes);
+    }
+
+    private static string? RawValue(JsonElement? data, string section, string fieldId)
+    {
+        if (data is not { ValueKind: JsonValueKind.Object } value) return null;
+        foreach (var path in DocumentFields.FieldPaths(section, fieldId))
+            if (DocumentFields.TryGet(value, path, out var found) && DocumentFields.IsFilled(found))
+                return found.GetRawText();
+        return null;
+    }
+
     public async Task<Result<IReadOnlyList<DocumentCheckDto>>> GetChecksAsync(
         long documentId,
         CancellationToken cancellationToken = default)
@@ -442,13 +503,19 @@ public sealed class DocumentEditorService(
                 continue;
             }
 
-            var sectionFilled = fields.Count(field => DocumentFields.HasValue(data, code, field.FieldId));
-            var required = fields.Count(field => field.Required);
+            // [fix(form-validation)] Учитываем только поля активной ветки ObjectDescription,
+            // чтобы прогресс заполнения не занижался из-за невыбранных типов объекта.
+            var activeFields = fields
+                .Where(field => !ObjectDescriptionScope.IsInactiveBranch(field, document.Object.ObjectKind, data))
+                .ToArray();
+
+            var sectionFilled = activeFields.Count(field => DocumentFields.HasValue(data, code, field));
+            var required = activeFields.Count(field => field.Required);
 
             filled += sectionFilled;
-            total += fields.Count;
+            total += activeFields.Length;
 
-            sections.Add(new DocumentSectionCompletionDto(code, sectionFilled, fields.Count, required));
+            sections.Add(new DocumentSectionCompletionDto(code, sectionFilled, activeFields.Length, required));
         }
 
         var percent = total == 0 ? 0 : (int)Math.Round(filled * 100d / total, MidpointRounding.AwayFromZero);

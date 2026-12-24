@@ -17,8 +17,8 @@ namespace Memorandum.Tests;
 public class MemorandumApiFactory : WebApplicationFactory<Program>
 {
     /// <summary>
-    /// Своя база на каждый стенд: так тесты не делят состояние, а миграции на старте
-    /// проверяют ту же схему, что и прод. Удаляется вместе с фабрикой.
+    /// Своя база на каждый стенд: так тесты не делят состояние. Тестовая БД
+    /// подготавливается отдельно до запуска API и удаляется вместе с фабрикой.
     /// </summary>
     private PostgresTestDatabase? _ownDatabase;
 
@@ -48,13 +48,12 @@ public class MemorandumApiFactory : WebApplicationFactory<Program>
         ["Mock:Enabled"] = "true",
         ["PasswordReset:CodePepper"] = "test-pepper",
         ["Invitations:CodePepper"] = "test-pepper",
-        ["Redis:Configuration"] = "localhost:6379,abortConnect=false,connectTimeout=1000",
+        // [fix(backend-ci)] Учитываем переменную окружения REDIS (как в ci.yml и Docker-сети), иначе localhost:6379.
+        ["Redis:Configuration"] = $"{System.Environment.GetEnvironmentVariable("REDIS") ?? "localhost:6379"},abortConnect=false,connectTimeout=1000",
+        // API не изменяет содержимое базы при запуске.
         // Тесты не должны упираться в лимит: конкретные значения задаются в RateLimitTests.
         ["RateLimit:AuthPermitLimit"] = "1000",
         ["RateLimit:GlobalPermitLimit"] = "1000",
-        // В Development сиды включены по умолчанию; стенду они мешают: каждый тест
-        // создаёт своё состояние сам. Конкретные тесты включают их явно.
-        ["Seed:Enabled"] = "false",
     };
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -64,9 +63,15 @@ public class MemorandumApiFactory : WebApplicationFactory<Program>
         foreach (var (key, value) in Settings)
             builder.UseSetting(key, value);
 
-        // База создаётся один раз на фабрику: схему накатывает приложение на старте.
+        // Тестовая база создаётся и мигрируется отдельной инфраструктурой до запуска API.
         ConnectionString ??= (_ownDatabase ??= PostgresTestDatabase.CreateAsync().GetAwaiter().GetResult())
             .ConnectionString;
+
+        // [fix(backend-ci)] Передаём ConnectionStrings:Postgres в конфигурацию до вызова Program.Main/AddInfrastructure:
+        // после удаления appsettings.Development.json без этого падают все API-тесты в ResolveConnection.
+        // Если тест явно передал ключ (например пустую строку в EnvironmentGuardsTests), не перезаписываем его.
+        if (!Settings.ContainsKey("ConnectionStrings:Postgres"))
+            builder.UseSetting("ConnectionStrings:Postgres", ConnectionString);
 
         builder.ConfigureTestServices(services =>
         {

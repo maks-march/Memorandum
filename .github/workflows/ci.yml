@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [frontend]
+    branches: [frontend, frontend_fixes, schemas]
   pull_request:
   workflow_dispatch:
 
@@ -163,17 +163,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: shellcheck
-        run: |
-          docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable \
-            infra/prod-up.sh backend/migrations.sh
-
       - name: Подготовить .env
         run: cp infra/.env.example infra/.env
 
-      - name: compose config (все профили)
+      - name: compose config (dev/prod)
         run: |
-          docker compose -f infra/docker-compose.dev.yml config -q
+          docker compose --env-file infra/.env -f infra/docker-compose.dev.yml config -q
           docker compose -f infra/docker-compose.prod.yml --env-file infra/.env config -q
 
       - name: Сборка образов (без push)
@@ -182,18 +177,30 @@ jobs:
           docker build -f infra/web.Dockerfile -t memorandum-web:ci .
 
       # Проверяем артефакт: образ должен стартовать в прод-конфиге и отвечать.
-      # Postgres для этого не нужен — у сервиса api-ci миграции на старте
-      # выключены (Database__ApplyMigrationsOnStartup=false), иначе старт
-      # зависел бы от готовности базы.
+      # Postgres для этого не нужен: API не запускает миграции и не загружает dump при старте.
       - name: Запустить api-образ в прод-конфиге
         run: |
           set -eu
           docker rm -f api-ci >/dev/null 2>&1 || true
 
           # Без --rm: удалённый контейнер не отдаст логи, если упал на старте.
-          API_IMAGE=memorandum-api IMAGE_TAG=ci \
-            docker compose -f infra/docker-compose.prod.yml --env-file infra/.env \
-            run -d --no-deps --name api-ci --service-ports api-ci
+          docker run -d --name api-ci \
+            -p 18080:8080 \
+            --security-opt no-new-privileges:true \
+            -e ASPNETCORE_ENVIRONMENT=Production \
+            -e ASPNETCORE_URLS=http://0.0.0.0:8080 \
+            -e AllowedHosts=localhost \
+            -e Database__Provider=Postgres \
+            -e 'ConnectionStrings__Postgres=Host=db;Port=5432;Database=memorandum;Username=memorandum;Password=ci-password' \
+            -e Proxy__TrustedNetworks__0=172.28.0.0/16 \
+            -e PasswordReset__CodePepper=ci-pepper \
+            -e Invitations__CodePepper=ci-pepper \
+            -e Smtp__Host=localhost \
+            -e Smtp__Port=2525 \
+            -e Smtp__UseStartTls=false \
+            -e 'Smtp__From=CI <ci@example.test>' \
+            -e 'Redis__Configuration=redis:6379,password=ci-redis' \
+            memorandum-api:ci
 
       - name: api-ответ отвечает на health
         run: |
@@ -226,9 +233,21 @@ jobs:
       - name: api-образ без AllowedHosts падает (fail-fast на артефакте)
         run: |
           set -eu
-          if API_IMAGE=memorandum-api IMAGE_TAG=ci \
-             docker compose -f infra/docker-compose.prod.yml --env-file infra/.env \
-               run --rm --no-deps -e AllowedHosts="" api-ci; then
+          if docker run --rm \
+             -e ASPNETCORE_ENVIRONMENT=Production \
+             -e ASPNETCORE_URLS=http://0.0.0.0:8080 \
+             -e AllowedHosts="" \
+             -e Database__Provider=Postgres \
+             -e 'ConnectionStrings__Postgres=Host=db;Port=5432;Database=memorandum;Username=memorandum;Password=ci-password' \
+             -e Proxy__TrustedNetworks__0=172.28.0.0/16 \
+             -e PasswordReset__CodePepper=ci-pepper \
+             -e Invitations__CodePepper=ci-pepper \
+             -e Smtp__Host=localhost \
+             -e Smtp__Port=2525 \
+             -e Smtp__UseStartTls=false \
+             -e 'Smtp__From=CI <ci@example.test>' \
+             -e 'Redis__Configuration=redis:6379,password=ci-redis' \
+             memorandum-api:ci; then
             echo "контейнер стартовал без AllowedHosts — fail-fast не работает"
             exit 1
           fi
@@ -237,9 +256,21 @@ jobs:
       - name: api-образ без Smtp__From падает
         run: |
           set -eu
-          if API_IMAGE=memorandum-api IMAGE_TAG=ci \
-             docker compose -f infra/docker-compose.prod.yml --env-file infra/.env \
-               run --rm --no-deps -e Smtp__From="" api-ci; then
+          if docker run --rm \
+             -e ASPNETCORE_ENVIRONMENT=Production \
+             -e ASPNETCORE_URLS=http://0.0.0.0:8080 \
+             -e AllowedHosts=localhost \
+             -e Database__Provider=Postgres \
+             -e 'ConnectionStrings__Postgres=Host=db;Port=5432;Database=memorandum;Username=memorandum;Password=ci-password' \
+             -e Proxy__TrustedNetworks__0=172.28.0.0/16 \
+             -e PasswordReset__CodePepper=ci-pepper \
+             -e Invitations__CodePepper=ci-pepper \
+             -e Smtp__Host=localhost \
+             -e Smtp__Port=2525 \
+             -e Smtp__UseStartTls=false \
+             -e Smtp__From="" \
+             -e 'Redis__Configuration=redis:6379,password=ci-redis' \
+             memorandum-api:ci; then
             echo "контейнер стартовал без адреса отправителя — fail-fast не работает"
             exit 1
           fi
@@ -248,9 +279,21 @@ jobs:
       - name: api-образ без PasswordReset__CodePepper падает
         run: |
           set -eu
-          if API_IMAGE=memorandum-api IMAGE_TAG=ci \
-             docker compose -f infra/docker-compose.prod.yml --env-file infra/.env \
-               run --rm --no-deps -e PasswordReset__CodePepper="" api-ci; then
+          if docker run --rm \
+             -e ASPNETCORE_ENVIRONMENT=Production \
+             -e ASPNETCORE_URLS=http://0.0.0.0:8080 \
+             -e AllowedHosts=localhost \
+             -e Database__Provider=Postgres \
+             -e 'ConnectionStrings__Postgres=Host=db;Port=5432;Database=memorandum;Username=memorandum;Password=ci-password' \
+             -e Proxy__TrustedNetworks__0=172.28.0.0/16 \
+             -e PasswordReset__CodePepper="" \
+             -e Invitations__CodePepper=ci-pepper \
+             -e Smtp__Host=localhost \
+             -e Smtp__Port=2525 \
+             -e Smtp__UseStartTls=false \
+             -e 'Smtp__From=CI <ci@example.test>' \
+             -e 'Redis__Configuration=redis:6379,password=ci-redis' \
+             memorandum-api:ci; then
             echo "контейнер стартовал без соли кодов — fail-fast не работает"
             exit 1
           fi
@@ -260,8 +303,6 @@ jobs:
         if: always()
         run: |
           docker rm -f api-ci || true
-          docker compose -f infra/docker-compose.prod.yml --env-file infra/.env \
-            down -v --remove-orphans || true
 
       - name: nginx -t (HTTP-шаблон)
         run: |

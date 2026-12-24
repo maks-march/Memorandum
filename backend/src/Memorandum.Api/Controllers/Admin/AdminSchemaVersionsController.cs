@@ -38,7 +38,7 @@ public sealed class AdminSchemaVersionsController(
     /// <response code="401">Нет cookie или сессия отозвана.</response>
     /// <response code="403">Пользователь не администратор сервиса.</response>
     /// <response code="409">Версия опубликована.</response>
-    /// <response code="422">Файл не читается или схема не компилируется.</response>
+    /// <response code="422">Файл не читается, схема не компилируется или каталог содержит недопустимые данные.</response>
     [HttpPost]
     [RequireAntiforgeryToken]
     [Consumes("multipart/form-data")]
@@ -121,6 +121,24 @@ public sealed class AdminSchemaVersionsController(
             form.Kind,
             cancellationToken);
 
+        return result.IsSuccess
+            ? Ok(SchemaVersionDetailsHttpResponse.From(result.Value))
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>Явно назначить активную версию схемы версией по умолчанию для её вида.</summary>
+    [HttpPost("{code}/default")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<SchemaVersionDetailsHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> SetDefault(
+        string code, [FromQuery] string kind, CancellationToken cancellationToken)
+    {
+        var result = await versionService.SetDefaultAsync(code, kind, cancellationToken);
         return result.IsSuccess
             ? Ok(SchemaVersionDetailsHttpResponse.From(result.Value))
             : result.Error.ToProblem(this);

@@ -175,7 +175,7 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
             .Select(group => new { group.Key.Kind, group.Key.Code, Count = group.Count() })
             .ToListAsync(cancellationToken);
 
-        // Ключ тот же, что у сида: вид и код версии вместе адресуют версию.
+        // Вид и код версии вместе однозначно адресуют версию.
         return rows.ToDictionary(
             row => $"{row.Kind}:{row.Code}",
             row => row.Count,

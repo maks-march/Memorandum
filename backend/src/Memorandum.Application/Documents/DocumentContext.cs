@@ -15,17 +15,22 @@ namespace Memorandum.Application.Documents;
 internal sealed class DocumentContext
 {
     private readonly IReadOnlyDictionary<string, JsonElement> _sections;
+    private readonly IReadOnlyDictionary<string, Domain.Schemas.SchemaField> _fields;
 
     private DocumentContext(
         IReadOnlyDictionary<string, JsonElement> sections,
+        IReadOnlyDictionary<string, Domain.Schemas.SchemaField> fields,
         DocumentObjectSnapshot snapshot,
         IReadOnlyCollection<DocumentParticipant> participants,
-        IReadOnlyCollection<DocumentAttachment> attachments)
+        IReadOnlyCollection<DocumentAttachment> attachments,
+        Domain.Projects.ObjectKind? activeObjectKind)
     {
         _sections = sections;
+        _fields = fields;
         Snapshot = snapshot;
         Participants = participants;
         Attachments = attachments;
+        ActiveObjectKind = activeObjectKind;
     }
 
     public DocumentObjectSnapshot Snapshot { get; }
@@ -35,19 +40,54 @@ internal sealed class DocumentContext
     /// <summary>Вложения документа: по ним проверяется наличие файла у поля.</summary>
     public IReadOnlyCollection<DocumentAttachment> Attachments { get; }
 
-    public static DocumentContext Create(Document? document, string? dataJson)
+    // [fix(form-validation)] Активный тип объекта для фильтрации взаимоисключающих веток ObjectDescription.
+    public Domain.Projects.ObjectKind? ActiveObjectKind { get; }
+
+    internal IReadOnlyDictionary<string, JsonElement> SectionMap => _sections;
+
+    public static DocumentContext Create(
+        Document? document,
+        string? dataJson,
+        Domain.Schemas.SchemaVersion? schema = null,
+        Domain.Projects.ObjectKind? activeObjectKind = null)
     {
         var snapshot = document?.Object ?? DocumentObjectSnapshot.Empty;
         var participants = document?.Participants ?? [];
         var attachments = document?.Attachments ?? [];
+        var fields = (schema is null ? Array.Empty<Domain.Schemas.SchemaField>() : schema.Fields)
+            .ToDictionary(field => field.FieldId, StringComparer.OrdinalIgnoreCase);
 
-        return new DocumentContext(DocumentFields.Sections(dataJson), snapshot, participants, attachments);
+        return new DocumentContext(
+            DocumentFields.Sections(dataJson),
+            fields,
+            snapshot,
+            participants,
+            attachments,
+            activeObjectKind ?? document?.Object.ObjectKind);
     }
 
     /// <summary>Значение поля раздела: <c>tep.area</c> ищется и по короткому имени.</summary>
     public string? Text(string fieldId)
     {
         var dot = fieldId.IndexOf('.', StringComparison.Ordinal);
+        _fields.TryGetValue(fieldId, out var definition);
+        if (definition is null && dot > 0)
+        {
+            var requestedSection = fieldId[..dot];
+            var requestedField = fieldId[(dot + 1)..];
+            definition = _fields.Values.FirstOrDefault(field =>
+                string.Equals(field.Section, requestedSection, StringComparison.OrdinalIgnoreCase)
+                && (string.Equals(field.FieldId, requestedField, StringComparison.OrdinalIgnoreCase)
+                    || field.FieldId.EndsWith("." + requestedField, StringComparison.OrdinalIgnoreCase)));
+        }
+        if (definition is not null)
+        {
+            _sections.TryGetValue(definition.Section, out var schemaData);
+            return DocumentFields.TryGetText(schemaData, definition.Section, definition, out var schemaText)
+                ? schemaText
+                : null;
+        }
+
 
         if (dot <= 0 || dot == fieldId.Length - 1)
             return null;
@@ -73,15 +113,8 @@ internal sealed class DocumentContext
     /// <summary>Заполнено ли поле каталога: проверяется и полный, и короткий ключ.</summary>
     public bool HasValue(Domain.Schemas.SchemaField field)
     {
-        var section = DocumentSections.ParseCode(field.Section);
-
-        if (section is null)
-            return false;
-
-        var code = DocumentSections.ToCode(section.Value);
-        _sections.TryGetValue(code, out var data);
-
-        return DocumentFields.HasValue(data, code, field.FieldId);
+        _sections.TryGetValue(field.Section, out var data);
+        return DocumentFields.HasValue(data, field.Section, field);
     }
 
     /// <summary>Число из поля: сумма, граница диапазона.</summary>
@@ -136,30 +169,36 @@ internal sealed class DocumentContext
     }
 
     /// <summary>
-    /// Заполненные поля-справочники: правила проверяют их значения по словарю версии.
-    /// Ключ — идентификатор поля, значение — код из справочника.
+    /// [fix(form-validation)] Заполненные поля-справочники активных веток:
+    /// возвращают код словаря, путь XML и все заполненные значения (включая значения с пробелами и элементы массивов).
     /// </summary>
-    public IEnumerable<(string FieldId, string Value)> ReferenceValues()
+    public IEnumerable<(string Section, string FieldId, string DictionaryCode, string Value, string? XmlPath)> ReferenceValues()
     {
-        foreach (var (section, data) in _sections)
+        foreach (var field in _fields.Values.Where(field => !string.IsNullOrWhiteSpace(field.Dictionary)))
         {
-            if (data.ValueKind != JsonValueKind.Object)
+            _sections.TryGetValue(field.Section, out var data);
+            if (ObjectDescriptionScope.IsInactiveBranch(field, ActiveObjectKind, data))
                 continue;
 
-            foreach (var property in data.EnumerateObject())
+            if (!DocumentFields.TryGetValues(data, field.Section, field, out var values))
+                continue;
+
+            foreach (var value in values)
             {
-                if (property.Value.ValueKind != JsonValueKind.String)
-                    continue;
-
-                var value = property.Value.GetString();
-
-                if (!string.IsNullOrWhiteSpace(value) && LooksLikeCode(value))
-                    yield return ($"{section}.{property.Name}", value);
+                if (!string.IsNullOrWhiteSpace(value))
+                    yield return (field.Section, field.FieldId, field.Dictionary!.Trim(), value.Trim(), field.XmlPath);
             }
         }
     }
 
-    /// <summary>Код значения, а не произвольный текст: без пробелов, короткий.</summary>
-    private static bool LooksLikeCode(string value) =>
-        value.Length <= 64 && !value.Contains(' ', StringComparison.Ordinal);
+    /// <summary>Все поля каталога активных веток (для доменных правил вроде сроков строительства).</summary>
+    internal IEnumerable<Domain.Schemas.SchemaField> ActiveFields()
+    {
+        foreach (var field in _fields.Values)
+        {
+            _sections.TryGetValue(field.Section, out var data);
+            if (!ObjectDescriptionScope.IsInactiveBranch(field, ActiveObjectKind, data))
+                yield return field;
+        }
+    }
 }

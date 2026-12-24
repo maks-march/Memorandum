@@ -61,7 +61,7 @@ public sealed class ProjectsApiTests : IClassFixture<ApiFixture>
         var session = await Session.StartAsync(Client);
         var userId = await RegisterAndLoginAsync(session);
 
-        var projectId = await SeedProjectAsync(userId, "Жилой комплекс № 1", documents: 2);
+        var projectId = await CreateTestProjectAsync(userId, "Жилой комплекс № 1", documents: 2);
 
         using var response = await session.GetAsync("/api/v1/projects");
 
@@ -85,7 +85,7 @@ public sealed class ProjectsApiTests : IClassFixture<ApiFixture>
         var session = await Session.StartAsync(Client);
         var userId = await RegisterAndLoginAsync(session);
 
-        var projectId = await SeedProjectAsync(userId, "Реконструкция корпуса", documents: 1);
+        var projectId = await CreateTestProjectAsync(userId, "Реконструкция корпуса", documents: 1);
 
         using var response = await session.GetAsync($"/api/v1/projects/{projectId}");
 
@@ -105,7 +105,7 @@ public sealed class ProjectsApiTests : IClassFixture<ApiFixture>
         var session = await Session.StartAsync(Client);
         var userId = await RegisterAndLoginAsync(session);
 
-        var projectId = await SeedProjectAsync(userId, "Корпус № 2", documents: 3);
+        var projectId = await CreateTestProjectAsync(userId, "Корпус № 2", documents: 3);
 
         using var response = await session.GetAsync($"/api/v1/projects/{projectId}/documents/count");
 
@@ -122,7 +122,7 @@ public sealed class ProjectsApiTests : IClassFixture<ApiFixture>
     {
         var owner = await Session.StartAsync(Client);
         var ownerId = await RegisterAndLoginAsync(owner);
-        var projectId = await SeedProjectAsync(ownerId, "Чужой проект", documents: 0);
+        var projectId = await CreateTestProjectAsync(ownerId, "Чужой проект", documents: 0);
 
         var stranger = await Session.StartAsync(Client);
         await RegisterAndLoginAsync(stranger);
@@ -149,8 +149,8 @@ public sealed class ProjectsApiTests : IClassFixture<ApiFixture>
         var session = await Session.StartAsync(Client);
         var userId = await RegisterAndLoginAsync(session);
 
-        var active = await SeedProjectAsync(userId, "Активный", documents: 0);
-        var archived = await SeedProjectAsync(userId, "Архивный", documents: 0, archive: true);
+        var active = await CreateTestProjectAsync(userId, "Активный", documents: 0);
+        var archived = await CreateTestProjectAsync(userId, "Архивный", documents: 0, archive: true);
 
         using var all = await session.GetAsync("/api/v1/projects");
         using var onlyArchived = await session.GetAsync("/api/v1/projects?archived=true");
@@ -187,7 +187,7 @@ public sealed class ProjectsApiTests : IClassFixture<ApiFixture>
     }
 
     /// <summary>Проект и документы в нём: схема берётся действующая.</summary>
-    private async Task<long> SeedProjectAsync(
+    private async Task<long> CreateTestProjectAsync(
         long userId,
         string name,
         int documents,

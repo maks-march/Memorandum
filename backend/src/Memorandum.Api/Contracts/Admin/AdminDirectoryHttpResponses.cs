@@ -12,6 +12,7 @@ namespace Memorandum.Api.Contracts.Admin;
 /// <param name="PublishedAt">Когда опубликован комплект.</param>
 /// <param name="UploadedByName">Кто загрузил комплект.</param>
 /// <param name="IsActive">Версия доступна для новых документов.</param>
+/// <param name="IsDefault">Версия выбрана по умолчанию для своего вида.</param>
 /// <param name="IsPublic">Версия видна организациям.</param>
 /// <param name="RegistryCode">Код в реестре Минстроя.</param>
 /// <param name="IsRunnable">Комплект собран и каталог полей прочитан.</param>
@@ -27,6 +28,7 @@ public sealed record AdminSchemaVersionHttpResponse(
     DateTime? PublishedAt,
     string? UploadedByName,
     bool IsActive,
+    bool IsDefault,
     bool IsPublic,
     string? RegistryCode,
     bool IsRunnable,
@@ -44,6 +46,7 @@ public sealed record AdminSchemaVersionHttpResponse(
             dto.PublishedAt,
             dto.UploadedByName,
             dto.IsActive,
+            dto.IsDefault,
             dto.IsPublic,
             dto.RegistryCode,
             dto.IsRunnable,

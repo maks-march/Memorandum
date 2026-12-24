@@ -74,7 +74,8 @@ public sealed class AuthService(
                 saved.Error.Code == ErrorCodes.EmailDuplicate ? EmailDuplicate() : saved.Error);
         }
 
-        return Result<AuthUserDto>.Success(AuthUserDto.From(user, organization?.Name));
+        return Result<AuthUserDto>.Success(AuthUserDto.From(
+            user, organization, organization is null ? null : OrganizationRole.OrgAdmin));
     }
 
     public async Task<Result<AuthUserDto>> RegisterByInviteAsync(
@@ -159,7 +160,7 @@ public sealed class AuthService(
                 saved.Error.Code == ErrorCodes.EmailDuplicate ? EmailDuplicate() : saved.Error);
         }
 
-        return Result<AuthUserDto>.Success(AuthUserDto.From(user, invitedTo.Name));
+        return Result<AuthUserDto>.Success(AuthUserDto.From(user, invitedTo, invite.Role));
     }
 
     public async Task<Result<LoginOutcome>> LoginAsync(

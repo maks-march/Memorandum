@@ -27,6 +27,22 @@ public sealed class AdminDirectoryService(
     IUnitOfWork unitOfWork,
     TimeProvider timeProvider) : IAdminDirectoryService
 {
+    public async Task<Result<AdminStatsDto>> GetStatsAsync(CancellationToken cancellationToken = default)
+    {
+        var forbidden = await EnsureServiceAdminAsync(cancellationToken);
+        if (forbidden is not null) return Result<AdminStatsDto>.Failure(forbidden);
+
+        var organizationItems = await organizations.GetAdminListAsync(cancellationToken);
+        var userItems = await users.GetAdminListAsync(null, null, null, null, cancellationToken);
+        var schemaItems = await schemas.GetAllAsync(cancellationToken);
+        return Result<AdminStatsDto>.Success(new AdminStatsDto(
+            organizationItems.Count,
+            userItems.Count,
+            organizationItems.Sum(item => item.ProjectsCount),
+            organizationItems.Sum(item => item.DocumentsCount),
+            schemaItems.Count));
+    }
+
     public async Task<Result<IReadOnlyList<AdminSchemaVersionDto>>> GetSchemaVersionsAsync(
         CancellationToken cancellationToken = default)
     {
@@ -50,6 +66,7 @@ public sealed class AdminDirectoryService(
                 // «Загрузил» — автор публикации комплекта: у версии хранится имя, не id.
                 version.UpdatedBy,
                 version.IsActive,
+                version.IsDefault,
                 version.IsPublic,
                 version.RegistryCode,
                 version.PublishedAt is not null && version.CompileMessage is null && version.CompiledAt is not null,
@@ -295,9 +312,15 @@ public sealed class AdminDirectoryService(
             return Result.Failure(Error.FromDomainException(exception));
         }
 
-        schemas.Remove(version);
-
-        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+        // [fix(backend-schema-delete)] Выполняем очистку soft-deleted документов / document_checks и удаление схемы
+        // в одной транзакции: если активных документов 0, но ранее были проверки удалённых документов, DELETE
+        // больше не падает с HTTP 500 (23503 fk_document_checks_schema_versions / fk_documents_schema_versions).
+        var saved = await unitOfWork.ExecuteInTransactionAsync(async token =>
+        {
+            await schemas.PurgeDeletedReferencesAsync(version.Id, token);
+            schemas.Remove(version);
+            return await unitOfWork.TrySaveAsync(token);
+        }, cancellationToken);
 
         return saved.IsSuccess ? Result.Success() : Result.Failure(saved.Error);
     }

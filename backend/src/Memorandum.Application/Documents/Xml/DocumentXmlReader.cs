@@ -102,6 +102,9 @@ public static class DocumentXmlReader
         var warnings = new List<XmlReadWarning>();
         var imported = 0;
 
+        // [fix(form-validation)] Если поля каталога имеют совпадающие с XmlPath вложенные пути (XSD-схемы),
+        // читаем XML рекурсивно с сохранением массивов объектов для повторяющихся сложных блоков (MainTEI[], ObjectPart[], Resource[] и др.).
+        var fieldsWithPath = new List<SchemaField>();
         foreach (var field in schema.Fields.OrderBy(field => field.SortOrder))
         {
             if (string.IsNullOrWhiteSpace(field.XmlPath))
@@ -109,16 +112,55 @@ public static class DocumentXmlReader
                 warnings.Add(new XmlReadWarning(field.FieldId, "У поля нет пути в XML: значение не переносится."));
                 continue;
             }
+            fieldsWithPath.Add(field);
+        }
 
-            var node = Find(root, field.XmlPath);
+        var pathLookup = fieldsWithPath
+            .GroupBy(f => NormalizePathWithAttrs(f.XmlPath!), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
 
-            if (node is null || string.IsNullOrWhiteSpace(node.Value))
+        var treeFields = fieldsWithPath.Where(f => PathMatchesFieldId(f)).ToArray();
+        var handledFieldIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (treeFields.Length > 0)
+        {
+            var treeSections = treeFields
+                .Select(f => f.Section)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            foreach (var secCode in treeSections)
             {
-                // Пустое значение не переносим: содержимое должно остаться чистым.
-                continue;
-            }
+                var secFields = treeFields
+                    .Where(f => string.Equals(f.Section, secCode, StringComparison.OrdinalIgnoreCase))
+                    .ToDictionary(f => NormalizePathWithAttrs(f.XmlPath!), f => f, StringComparer.OrdinalIgnoreCase);
 
-            Add(sections, field, node.Value.Trim());
+                var built = ReadElementTree(root, "/" + root.Name.LocalName, secFields, ref imported, handledFieldIds);
+                if (built is Dictionary<string, object?> map && map.Count > 0)
+                {
+                    sections[secCode] = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        [root.Name.LocalName] = map,
+                    };
+                }
+            }
+        }
+
+        // Запасной проход для плоских каталогов (где FieldId не повторяет сегменты XmlPath).
+        foreach (var field in fieldsWithPath)
+        {
+            if (handledFieldIds.Contains(field.FieldId))
+                continue;
+
+            var values = FindAll(root, field.XmlPath!)
+                .Where(value => !string.IsNullOrWhiteSpace(value))
+                .Select(value => value.Trim())
+                .ToArray();
+
+            if (values.Length == 0)
+                continue;
+
+            Add(sections, field, values);
             imported++;
         }
 
@@ -129,6 +171,130 @@ public static class DocumentXmlReader
             warnings);
     }
 
+    private static string NormalizePathWithAttrs(string path) =>
+        "/" + string.Join('/', path.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
+    private static bool PathMatchesFieldId(SchemaField field)
+    {
+        var xmlSegs = field.XmlPath!.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (xmlSegs.Length < 2)
+            return false;
+
+        // [fix(form-validation)] Поля глубже 100 символов усекаются в SchemaFieldCatalog с суффиксом «~N»
+        // (например ObjectAddress.Territo~101), но их XmlPath совпадает с деревом XML — не допускаем,
+        // чтобы запасной плоский проход перезаписывал массивы повторяющихся блоков вроде ObjectPart[].
+        var canonicalDotted = string.Join('.', xmlSegs);
+        if (string.Equals(field.FieldId, canonicalDotted, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        var tilde = field.FieldId.IndexOf('~', StringComparison.Ordinal);
+        if (tilde > 0)
+        {
+            var prefix = field.FieldId[..tilde];
+            if (canonicalDotted.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        var idSegs = field.FieldId.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        if (idSegs.Length != xmlSegs.Length)
+            return false;
+
+        for (var i = 0; i < xmlSegs.Length; i++)
+        {
+            var x = xmlSegs[i].TrimStart('@');
+            var id = idSegs[i].TrimStart('@');
+            if (!string.Equals(x, id, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static object? ReadElementTree(
+        XElement element,
+        string currentPath,
+        IReadOnlyDictionary<string, SchemaField> fieldsByPath,
+        ref int imported,
+        HashSet<string> handledFieldIds)
+    {
+        var result = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var attr in element.Attributes())
+        {
+            if (attr.IsNamespaceDeclaration)
+                continue;
+            var attrPath = $"{currentPath}/@{attr.Name.LocalName}";
+            if (!fieldsByPath.TryGetValue(attrPath, out var attrField))
+                continue;
+
+            var text = attr.Value.Trim();
+            if (text.Length == 0)
+                continue;
+
+            result["@" + attr.Name.LocalName] = ConvertValue(text, attrField.Kind);
+            if (handledFieldIds.Add(attrField.FieldId))
+                imported++;
+        }
+
+        var childGroups = element.Elements()
+            .GroupBy(e => e.Name.LocalName, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var group in childGroups)
+        {
+            var childName = group.Key;
+            var childPath = $"{currentPath}/{childName}";
+            var items = group.ToArray();
+
+            if (fieldsByPath.TryGetValue(childPath, out var leafField) && !items.Any(e => e.HasElements))
+            {
+                var converted = items
+                    .Select(e => e.Value.Trim())
+                    .Where(v => v.Length > 0)
+                    .Select(v => ConvertValue(v, leafField.Kind))
+                    .ToArray();
+
+                if (converted.Length == 0)
+                    continue;
+
+                result[childName] = converted.Length > 1 ? converted : converted[0];
+                if (handledFieldIds.Add(leafField.FieldId))
+                    imported++;
+                continue;
+            }
+
+            var childPrefix = childPath + "/";
+            var hasDescendantFields = fieldsByPath.Keys.Any(k => k.StartsWith(childPrefix, StringComparison.OrdinalIgnoreCase));
+            if (!hasDescendantFields)
+                continue;
+
+            var nestedItems = new List<Dictionary<string, object?>>();
+            foreach (var childEl in items)
+            {
+                var nested = ReadElementTree(childEl, childPath, fieldsByPath, ref imported, handledFieldIds);
+                if (nested is Dictionary<string, object?> dict && dict.Count > 0)
+                    nestedItems.Add(dict);
+            }
+
+            if (nestedItems.Count == 0)
+                continue;
+
+            result[childName] = nestedItems.Count > 1 ? nestedItems : nestedItems[0];
+        }
+
+        return result;
+    }
+
+    private static object ConvertValue(string value, FieldKind kind) => kind switch
+    {
+        FieldKind.Number when decimal.TryParse(
+            value.Replace(" ", string.Empty).Replace(',', '.'),
+            System.Globalization.NumberStyles.Number,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out var number) => number,
+        FieldKind.Boolean when bool.TryParse(value, out var flag) => flag,
+        _ => value,
+    };
+
     /// <summary>
     /// Версии по пространству имён корня: у заключения и пояснительной записки оно может
     /// совпадать, поэтому вид сужает поиск, а неоднозначность возвращается вызывающему.
@@ -136,38 +302,92 @@ public static class DocumentXmlReader
     private static IReadOnlyList<SchemaReading> Match(
         IReadOnlyList<SchemaReading> schemas,
         XElement root,
-        string? kindHint) =>
-        schemas
-            .Where(schema =>
-                !string.IsNullOrWhiteSpace(schema.TargetNamespace)
-                && string.Equals(schema.TargetNamespace, root.Name.NamespaceName, StringComparison.Ordinal))
+        string? kindHint)
+    {
+        var candidates = schemas
             .Where(schema => string.IsNullOrWhiteSpace(kindHint)
                              || string.Equals(schema.Kind, kindHint, StringComparison.OrdinalIgnoreCase))
             .ToArray();
 
-    /// <summary>Узел по пути каталога: имена сравниваются без учёта регистра и пространства имён.</summary>
-    private static XElement? Find(XElement root, string xmlPath)
-    {
-        var current = root;
-
-        // Путь каталога: «/Документ/ТЭП/Площадь»; корень уже проверен по версии схемы.
-        foreach (var segment in Segments(xmlPath))
+        // 1) Root QName local name is the strongest stable discriminator, including
+        // official no-targetNamespace schema packages.
+        var byRoot = candidates.Where(schema => string.Equals(
+            RootName(schema), root.Name.LocalName, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (byRoot.Length == 1) return byRoot;
+        if (byRoot.Length > 1)
         {
-            current = current.Elements().FirstOrDefault(
-                element => string.Equals(element.Name.LocalName, segment, StringComparison.OrdinalIgnoreCase));
-
-            if (current is null)
-                return null;
+            var sameNamespace = byRoot.Where(schema => string.Equals(
+                schema.TargetNamespace ?? string.Empty, root.Name.NamespaceName, StringComparison.Ordinal)).ToArray();
+            if (sameNamespace.Length > 0) byRoot = sameNamespace;
         }
 
-        return current;
+        // 2) A non-empty targetNamespace is a useful discriminator. An empty
+        // namespace is not evidence of a version: many legacy XSDs omit it, so
+        // matching it blindly makes an unsupported XML look ambiguous.
+        if (!string.IsNullOrEmpty(root.Name.NamespaceName))
+        {
+            var byNamespace = candidates.Where(schema => string.Equals(
+                schema.TargetNamespace, root.Name.NamespaceName, StringComparison.Ordinal)).ToArray();
+            if (byNamespace.Length > 0) return byNamespace;
+        }
+
+        // 3) Fallback for renamed roots: require at least half the catalog paths.
+        var paths = ElementPaths(root).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var thresholdMatches = candidates.Select(schema => new
+        {
+            Schema = schema,
+            Count = schema.Fields.Count(field => field.XmlPath is { Length: > 0 } path
+                && paths.Contains(NormalizePath(path))),
+        }).Where(item => item.Schema.Fields.Count > 0
+                         && item.Count * 2 >= item.Schema.Fields.Count)
+          .ToArray();
+        if (thresholdMatches.Length == 0) return [];
+        var max = thresholdMatches.Max(item => item.Count);
+        return thresholdMatches.Where(item => item.Count == max).Select(item => item.Schema).ToArray();
+    }
+
+    private static string RootName(SchemaReading schema) =>
+        schema.Fields.Select(field => field.XmlPath).FirstOrDefault(path => !string.IsNullOrWhiteSpace(path))
+            ?.Split('/', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
+
+    private static string NormalizePath(string path) =>
+        "/" + string.Join('/', path.Split('/', StringSplitOptions.RemoveEmptyEntries).Select(segment => segment.TrimStart('@')));
+
+    private static IEnumerable<string> ElementPaths(XElement root)
+    {
+        foreach (var element in root.DescendantsAndSelf())
+        {
+            var path = "/" + string.Join('/', element.AncestorsAndSelf().Reverse().Select(node => node.Name.LocalName));
+            yield return path;
+            foreach (var attribute in element.Attributes())
+                yield return path + "/@" + attribute.Name.LocalName;
+        }
+    }
+
+    /// <summary>Все узлы по пути, включая атрибуты и повторяющиеся одноимённые элементы.</summary>
+    private static IReadOnlyList<string> FindAll(XElement root, string xmlPath)
+    {
+        var segments = xmlPath.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (segments.Length == 0) return [];
+        IEnumerable<XElement> current = [root];
+        foreach (var segment in segments.Skip(1))
+        {
+            if (segment.StartsWith('@'))
+                return current.SelectMany(element => element.Attributes()
+                    .Where(attribute => string.Equals(attribute.Name.LocalName, segment[1..], StringComparison.OrdinalIgnoreCase))
+                    .Select(attribute => attribute.Value)).ToArray();
+
+            current = current.SelectMany(element => element.Elements()
+                .Where(child => string.Equals(child.Name.LocalName, segment, StringComparison.OrdinalIgnoreCase)));
+        }
+        return current.Select(element => element.Value).ToArray();
     }
 
     /// <summary>Значение поля в раздел: раздел задаётся каталогом, а не путём в XML.</summary>
     private static void Add(
         Dictionary<string, Dictionary<string, object?>> sections,
         SchemaField field,
-        string value)
+        IReadOnlyList<string> values)
     {
         if (!sections.TryGetValue(field.Section, out var section))
         {
@@ -175,8 +395,7 @@ public static class DocumentXmlReader
             sections[field.Section] = section;
         }
 
-        // Числа и флаги кладутся как есть: приведение к типу — дело формы, а не импорта.
-        section[ShortName(field.FieldId)] = field.Kind switch
+        object ConvertValue(string value) => field.Kind switch
         {
             FieldKind.Number when decimal.TryParse(
                 value.Replace(" ", string.Empty).Replace(',', '.'),
@@ -186,20 +405,25 @@ public static class DocumentXmlReader
             FieldKind.Boolean when bool.TryParse(value, out var flag) => flag,
             _ => value,
         };
+
+        var converted = values.Select(ConvertValue).ToArray();
+        object value = converted.Length > 1 ? converted : converted[0];
+        SetNested(section, field.FieldId.Split('.', StringSplitOptions.RemoveEmptyEntries), value);
     }
 
-    /// <summary>Сегменты пути без корня: «/Документ/ТЭП/Площадь» → ТЭП, Площадь.</summary>
-    private static IReadOnlyList<string> Segments(string xmlPath) =>
-        xmlPath
-            .Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Skip(1)
-            .ToArray();
-
-    /// <summary>Короткое имя поля внутри раздела: «tep.area» → <c>area</c>.</summary>
-    private static string ShortName(string fieldId)
+    private static void SetNested(Dictionary<string, object?> target, string[] path, object value)
     {
-        var dot = fieldId.IndexOf('.', StringComparison.Ordinal);
-
-        return dot > 0 && dot < fieldId.Length - 1 ? fieldId[(dot + 1)..] : fieldId;
+        if (path.Length == 0) return;
+        var current = target;
+        for (var index = 0; index < path.Length - 1; index++)
+        {
+            if (!current.TryGetValue(path[index], out var child) || child is not Dictionary<string, object?> nested)
+            {
+                nested = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+                current[path[index]] = nested;
+            }
+            current = nested;
+        }
+        current[path[^1]] = value;
     }
 }

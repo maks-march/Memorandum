@@ -69,8 +69,57 @@ export async function ensureCsrfToken(forceRefresh = false): Promise<string | nu
   return csrfRefreshPromise;
 }
 
+const MAX_ERROR_TEXT_LENGTH = 360;
+
+/**
+ * Очищает текст ошибки от сырого стектрейса ASP.NET Core / CLR и HTML-страниц,
+ * оставляя понятное сообщение для пользователя.
+ */
+export function sanitizeServerError(raw: string | undefined | null, status?: number): string {
+  const fallback = status ? `Ошибка сервера (HTTP ${status})` : 'Ошибка сервера';
+  if (!raw) return fallback;
+
+  let text = raw.trim();
+  if (!text) return fallback;
+
+  if (/^<!doctype\s+html|^<html\b/i.test(text)) {
+    return fallback;
+  }
+
+  // Перехватываем внутренние ошибки СУБД / EF Core (не светим имена классов CLR и SQL-ограничения пользователю)
+  if (/violates foreign key constraint|\b23503\b/i.test(text)) {
+    return 'Операция невозможна: на запись ссылаются связанные данные.';
+  }
+  if (/^(?:Microsoft\.EntityFrameworkCore\.DbUpdateException|Npgsql\.PostgresException)\b/i.test(text)) {
+    return status ? `Ошибка базы данных на сервере (HTTP ${status})` : 'Ошибка базы данных на сервере';
+  }
+
+  // Отрезаем стектрейс C# / JS (многострочный или в одну строку: " at Namespace.Type.Method(")
+  text = text.replace(/\r?\n\s*at\s+[\s\S]*$/i, '').trim();
+  const inlineStackIdx = text.search(/\s+at\s+[A-Z][\w.`+<>\[\]]+\.[A-Za-z_][\w.`+<>\[\]]*\s*\(/);
+  if (inlineStackIdx > 0) {
+    text = text.slice(0, inlineStackIdx).trim();
+  }
+
+  // Берём первую содержательную строку, если сервер вернул многострочный дамп
+  let firstLine = text.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? '';
+  if (!firstLine) return fallback;
+
+  // Снимаем префикс типа CLR-исключения ("Memorandum.Domain.Common.ValidationException: ...")
+  const exceptionPrefix = firstLine.match(/^(?:[A-Za-z_][\w]*\.)+[A-Za-z_][\w]*Exception:\s*(.+)$/);
+  if (exceptionPrefix?.[1]) {
+    firstLine = exceptionPrefix[1].trim();
+  }
+
+  if (firstLine.length > MAX_ERROR_TEXT_LENGTH) {
+    return `${firstLine.slice(0, MAX_ERROR_TEXT_LENGTH - 1).trimEnd()}…`;
+  }
+  return firstLine;
+}
+
 function extractProblemError(problem: ProblemDetails, status: number): ApiFailure {
   const code = problem.code || problem.errorCode;
+  const cleanDetail = problem.detail ? sanitizeServerError(problem.detail, status) : undefined;
   if (problem.errors) {
     const firstMsg = Object.values(problem.errors).flat()[0];
     if (firstMsg) {
@@ -78,8 +127,8 @@ function extractProblemError(problem: ProblemDetails, status: number): ApiFailur
         ok: false,
         status,
         code,
-        detail: problem.detail,
-        error: firstMsg,
+        detail: cleanDetail,
+        error: sanitizeServerError(firstMsg, status),
         fieldErrors: problem.errors,
         problem,
       };
@@ -89,8 +138,8 @@ function extractProblemError(problem: ProblemDetails, status: number): ApiFailur
     ok: false,
     status,
     code,
-    detail: problem.detail,
-    error: problem.detail || problem.title || `Ошибка сервера (HTTP ${status})`,
+    detail: cleanDetail,
+    error: sanitizeServerError(problem.detail || problem.title, status),
     problem,
   };
 }
@@ -101,6 +150,16 @@ export async function parseErrorResponse(res: Response): Promise<ApiFailure> {
     try {
       const problem = (await res.json()) as ProblemDetails;
       return extractProblemError(problem, res.status);
+    } catch {
+      // Fallback below
+    }
+  } else if (contentType.includes('text/plain')) {
+    try {
+      const rawText = await res.text();
+      if (rawText.trim()) {
+        const clean = sanitizeServerError(rawText, res.status);
+        return { ok: false, status: res.status, error: clean };
+      }
     } catch {
       // Fallback below
     }

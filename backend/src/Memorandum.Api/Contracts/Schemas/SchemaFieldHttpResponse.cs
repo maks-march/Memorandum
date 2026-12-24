@@ -12,6 +12,11 @@ namespace Memorandum.Api.Contracts.Schemas;
 /// <param name="Group">Группа полей внутри раздела.</param>
 /// <param name="XmlPath">Куда значение попадает в XML.</param>
 /// <param name="SortOrder">Порядок поля в разделе.</param>
+/// <param name="Min">Нижняя граница числового поля.</param>
+/// <param name="Max">Верхняя граница числового поля.</param>
+/// <param name="MaxLength">Максимальная длина строки.</param>
+/// <param name="Rules">Условные правила поля из манифеста.</param>
+// [fix(form-validation)] Пробрасываем Min, Max, MaxLength и Rules на клиент для валидации диапазонов (координаты, годы, длины).
 public sealed record SchemaFieldHttpResponse(
     string FieldId,
     string Section,
@@ -23,7 +28,11 @@ public sealed record SchemaFieldHttpResponse(
     string? Hint,
     string? Group,
     string? XmlPath,
-    int SortOrder)
+    int SortOrder,
+    decimal? Min = null,
+    decimal? Max = null,
+    int? MaxLength = null,
+    string? Rules = null)
 {
     public static SchemaFieldHttpResponse From(
         Memorandum.Application.Schemas.SchemaFieldDto dto) =>
@@ -38,7 +47,11 @@ public sealed record SchemaFieldHttpResponse(
             dto.Hint,
             dto.Group,
             dto.XmlPath,
-            dto.SortOrder);
+            dto.SortOrder,
+            dto.Min,
+            dto.Max,
+            dto.MaxLength,
+            dto.Rules);
 
     /// <summary>Моковый каталог полей.</summary>
     public static SchemaFieldHttpResponse Mock(string fieldId = "objectName", string section = "object") =>
