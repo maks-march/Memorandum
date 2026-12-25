@@ -770,4 +770,47 @@ public sealed class FormValidationAndXsdFixTests
         Assert.Contains(ruleIssues, i => i.Code == DocumentIssueCodes.MutuallyExclusive);
         Assert.Contains(ruleIssues, i => i.Code == DocumentIssueCodes.CrossField && i.Message.Contains("dup.pdf"));
     }
+
+    // [fix(form-validation)] Проверяем, что длинная подпись ветки xs:choice обрезается по границе слова, а не посередине слова.
+    [Fact]
+    public void Choice_branch_label_truncates_on_word_boundary()
+    {
+        const string xsd = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:element name="Root">
+                <xs:complexType>
+                  <xs:choice>
+                    <xs:sequence>
+                      <xs:element name="A" type="xs:string">
+                        <xs:annotation>
+                          <xs:documentation>Категория пожарной и взрывопожарной опасности</xs:documentation>
+                        </xs:annotation>
+                      </xs:element>
+                      <xs:element name="B" type="xs:string" />
+                      <xs:element name="C" type="xs:string" />
+                    </xs:sequence>
+                    <xs:element name="Parts" type="xs:string">
+                      <xs:annotation>
+                        <xs:documentation>Очень длинное описание второй ветки выбора которое явно превышает лимит символов для подписи</xs:documentation>
+                      </xs:annotation>
+                    </xs:element>
+                  </xs:choice>
+                </xs:complexType>
+              </xs:element>
+            </xs:schema>
+            """;
+
+        var bytes = Encoding.UTF8.GetBytes(xsd);
+        var schema = SchemaVersion.Register(DocumentKinds.Default, null, "01.98", "Word boundary", TestHelpers.Now, TestHelpers.Now);
+        schema.ReplacePackage(
+            [new Memorandum.Domain.Schemas.SchemaPackageFile(SchemaFileKind.Xsd, "test.xsd", "application/xml", bytes, TestHelpers.Now)],
+            TestHelpers.Now);
+        var compiled = CompiledSchema.Compile(schema)!;
+
+        var group = Assert.Single(compiled.ChoiceSpecs);
+        Assert.Equal("Категория пожарной и взрывопожарной опасности (+2)", group.Branches[0].Label);
+        Assert.EndsWith("…", group.Branches[1].Label);
+        Assert.DoesNotContain("символо…", group.Branches[1].Label);
+    }
 }

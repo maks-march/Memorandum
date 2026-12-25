@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   deleteDocumentAttachment,
@@ -7,6 +7,7 @@ import {
   getDocumentDetails,
   getFormManifest,
   saveDocumentSection,
+  updateDocument,
   updateDocumentObject,
   uploadDocumentAttachment,
   validateDocumentSection,
@@ -29,6 +30,7 @@ import {
   findChoiceSpecForNode,
   findFieldGroupAncestorKeys,
   formatChoiceBranchLabel,
+  formatChoiceBranchTooltip,
   groupNodeHasErrors,
   humanizeGroupSegment,
   isFieldRepeatableLeaf,
@@ -147,9 +149,11 @@ const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
   // Универсальный xs:choice по спецификации схемы (без хардкода имён веток).
   // Если choice совпадает с доменным типом объекта (ObjectKind) и верхний блок выбора типа объекта показан,
   // дублирующий переключатель внутри карточки не рендерится — ветка управляется полем «Тип объекта *».
+  // Виртуальные контейнеры (например обёртка «Технико-экономические показатели (ТЭП)»)
+  // наследуют storagePath родителя для доступа к данным, но не должны дублировать его xs:choice.
   const nodeChoiceSpec = useMemo(
-    () => findChoiceSpecForNode(sectionCode, node.storagePath, choiceSpecs),
-    [sectionCode, node.storagePath, choiceSpecs]
+    () => (node.virtualGroup ? null : findChoiceSpecForNode(sectionCode, node.storagePath, choiceSpecs)),
+    [node.virtualGroup, sectionCode, node.storagePath, choiceSpecs]
   );
   const showGenericChoiceBar = Boolean(
     nodeChoiceSpec &&
@@ -372,6 +376,7 @@ const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
                 role="radio"
                 aria-checked={active}
                 disabled={readOnly}
+                title={formatChoiceBranchTooltip(branch)}
                 className={`${styles.choicePill} ${active ? styles.choicePillActive : ''}`}
                 onClick={() => handleSelectChoiceBranch(branch.id)}
               >
@@ -597,6 +602,8 @@ export const DocumentEditorPage: React.FC = () => {
   const [sectionData, setSectionData] = useState<Record<string, SectionValues>>({});
   const [objectInfo, setObjectInfo] = useState<DocumentObjectInfo | null>(null);
   const [participants, setParticipants] = useState<DocumentParticipant[]>([]);
+  const [docTitle, setDocTitle] = useState('');
+  const [titleError, setTitleError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({});
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
@@ -610,11 +617,17 @@ export const DocumentEditorPage: React.FC = () => {
 
   const dirtySectionsRef = useRef<Set<string>>(new Set());
   const objectDirtyRef = useRef(false);
+  const titleDirtyRef = useRef(false);
+  const docTitleRef = useRef('');
+  const detailsRef = useRef<DocumentDetails | null>(null);
   const objectInfoRef = useRef<DocumentObjectInfo | null>(null);
   const sectionDataRef = useRef<Record<string, SectionValues>>({});
   const autosaveTimerRef = useRef<number | null>(null);
   const inFlightFlushRef = useRef<Promise<boolean> | null>(null);
   const mountedRef = useRef(true);
+
+  const titleInputId = useId();
+  const titleErrorId = useId();
 
   useEffect(() => {
     sectionDataRef.current = sectionData;
@@ -625,8 +638,19 @@ export const DocumentEditorPage: React.FC = () => {
   }, [objectInfo]);
 
   useEffect(() => {
-    document.title = 'Редактор пояснительной записки | Memorandum';
-  }, []);
+    docTitleRef.current = docTitle;
+  }, [docTitle]);
+
+  useEffect(() => {
+    detailsRef.current = details;
+  }, [details]);
+
+  useEffect(() => {
+    const activeTitle = docTitle.trim() || details?.document.title;
+    document.title = activeTitle
+      ? `${activeTitle} — Редактор | Memorandum`
+      : 'Редактор пояснительной записки | Memorandum';
+  }, [docTitle, details?.document.title]);
 
   // Загрузка карточки документа, манифеста формы, вложений и последних ошибок проверки
   useEffect(() => {
@@ -652,6 +676,9 @@ export const DocumentEditorPage: React.FC = () => {
 
       const docDetails = detailsRes.data;
       setDetails(docDetails);
+      setDocTitle(docDetails.document.title);
+      titleDirtyRef.current = false;
+      setTitleError(null);
       setObjectInfo(docDetails.object);
       setParticipants(docDetails.participants ?? []);
 
@@ -907,11 +934,41 @@ export const DocumentEditorPage: React.FC = () => {
 
     const dirtyCodes = Array.from(dirtySectionsRef.current);
     const hasObjectChanges = objectDirtyRef.current && objectInfoRef.current !== null;
-    if (dirtyCodes.length === 0 && !hasObjectChanges) return true;
+    const hasTitleChanges = titleDirtyRef.current;
+    if (dirtyCodes.length === 0 && !hasObjectChanges && !hasTitleChanges) return true;
 
     const runFlush = async (): Promise<boolean> => {
       setSaveStatus('saving');
       setError(null);
+
+      if (hasTitleChanges) {
+        const trimmedTitle = docTitleRef.current.trim();
+        if (!trimmedTitle) {
+          setTitleError('Введите название документа');
+          setSaveStatus('error');
+          return false;
+        }
+        if (trimmedTitle === detailsRef.current?.document.title) {
+          titleDirtyRef.current = false;
+          setTitleError(null);
+        } else {
+          const titleRes = await updateDocument(documentId, { title: trimmedTitle });
+          if (!mountedRef.current) return false;
+          if (!titleRes.ok) {
+            if (titleRes.status === 401) {
+              navigate('/login');
+              return false;
+            }
+            setTitleError(titleRes.error);
+            setSaveStatus('error');
+            return false;
+          }
+          titleDirtyRef.current = false;
+          setTitleError(null);
+          setDetails(titleRes.data);
+          setDocTitle(titleRes.data.document.title);
+        }
+      }
 
       if (hasObjectChanges && objectInfoRef.current) {
         const objRes = await updateDocumentObject(documentId, objectInfoRef.current);
@@ -1063,6 +1120,30 @@ export const DocumentEditorPage: React.FC = () => {
     [readOnly, scheduleAutosave]
   );
 
+  const handleDocTitleChange = useCallback(
+    (nextTitle: string) => {
+      if (readOnly) return;
+      setDocTitle(nextTitle);
+      titleDirtyRef.current = true;
+      if (titleError) setTitleError(null);
+      setSaveStatus('dirty');
+      scheduleAutosave();
+    },
+    [readOnly, titleError, scheduleAutosave]
+  );
+
+  const handleDocTitleBlur = useCallback(async () => {
+    if (readOnly || !titleDirtyRef.current) return;
+    if (!docTitleRef.current.trim()) {
+      setTitleError('Введите название документа');
+      return;
+    }
+    if (autosaveTimerRef.current !== null) {
+      window.clearTimeout(autosaveTimerRef.current);
+    }
+    await flushDirtySections();
+  }, [readOnly, flushDirtySections]);
+
   const handleUploadAttachment = useCallback(
     async (sectionCode: string, fieldId: string, file: File) => {
       setError(null);
@@ -1187,7 +1268,7 @@ export const DocumentEditorPage: React.FC = () => {
         </Link>
         <span aria-hidden="true">/</span>
         <span className={styles.breadcrumbCurrent}>
-          {doc?.title || `Документ #${documentId}`}
+          {docTitle.trim() || doc?.title || `Документ #${documentId}`}
         </span>
       </nav>
 
@@ -1241,6 +1322,43 @@ export const DocumentEditorPage: React.FC = () => {
       {error && (
         <div role="alert" className={styles.errorBanner}>
           {error}
+        </div>
+      )}
+
+      {!loading && doc && (
+        <div className={styles.docMetaCard}>
+          <div className={styles.docTitleField}>
+            <label htmlFor={titleInputId} className={styles.docTitleLabel}>
+              Название документа<span aria-hidden="true">*</span>
+            </label>
+            <input
+              id={titleInputId}
+              name="documentTitle"
+              type="text"
+              maxLength={200}
+              required
+              disabled={readOnly}
+              aria-invalid={Boolean(titleError)}
+              aria-describedby={titleError ? titleErrorId : undefined}
+              className={`${styles.docTitleInput} ${titleError ? styles.docTitleInputError : ''}`}
+              placeholder="Введите название документа"
+              value={docTitle}
+              onChange={(e) => handleDocTitleChange(e.target.value)}
+              onBlur={() => void handleDocTitleBlur()}
+            />
+            {titleError && (
+              <span id={titleErrorId} className={styles.docTitleError} role="alert">
+                {titleError}
+              </span>
+            )}
+          </div>
+
+          {doc.schemaCode && (
+            <div className={styles.docMetaSchema}>
+              <span className={styles.docMetaSchemaLabel}>Версия схемы</span>
+              <span className={styles.docMetaSchemaValue}>{doc.schemaCode}</span>
+            </div>
+          )}
         </div>
       )}
 

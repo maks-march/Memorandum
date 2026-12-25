@@ -49,11 +49,18 @@
 /* Заголовок и правая группа кнопок */
 .headerRow {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 24px;
   flex-wrap: wrap;
+}
+
+.headerTitleGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
 }
 
 .title {
@@ -63,6 +70,15 @@
   color: var(--color-text-primary);
   letter-spacing: -0.02em;
   line-height: 1.2;
+}
+
+.projectSubtitle {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 .headerActions {

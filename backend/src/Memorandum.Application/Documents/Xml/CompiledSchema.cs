@@ -388,7 +388,7 @@ public sealed class CompiledSchema
         if (!string.IsNullOrWhiteSpace(seqDoc))
             return seqDoc;
 
-        var first = elements.Count > 0 ? ConciseDocumentation(elements[0], maxLength: 42) : null;
+        var first = elements.Count > 0 ? ConciseDocumentation(elements[0], maxLength: 52) : null;
         if (!string.IsNullOrWhiteSpace(first))
             return elements.Count > 1 ? $"{first} (+{elements.Count - 1})" : first;
 
@@ -413,7 +413,12 @@ public sealed class CompiledSchema
             if (first.Length > maxLength && comma > 10 && comma <= maxLength)
                 first = first[..comma].Trim();
             if (first.Length > maxLength)
-                first = first[..(maxLength - 1)].TrimEnd() + "…";
+            {
+                // [fix(form-validation)] Обрезаем длинную подпись ветки по границе слова, без обрыва слова посередине.
+                var slice = first[..(maxLength - 1)];
+                var lastSpace = slice.LastIndexOf(' ');
+                first = (lastSpace > maxLength / 2 ? slice[..lastSpace] : slice).TrimEnd(',', ';', ':', ' ') + "…";
+            }
             return first;
         }
 

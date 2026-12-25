@@ -192,6 +192,48 @@ public sealed class XmlSecurityApiTests
         }
     }
 
+    // [fix(import-schema-title)] Проверяем явную передачу title и schemaCode при импорте XML (успех и неизвестная схема).
+    [Fact]
+    public async Task Import_accepts_custom_title_and_explicit_schema_code()
+    {
+        using var factory = new MemorandumApiFactory();
+        var (session, projectId) = await SetupAsync(factory);
+
+        const string validXml = $"""
+            <?xml version="1.0" encoding="utf-8"?>
+            <Документ xmlns="{Namespace}">
+              <ТЭП><Площадь>1250.5</Площадь></ТЭП>
+            </Документ>
+            """;
+
+        var customTitle = "ПЗ Импортированная с новым именем";
+        using var form = Form(Encoding.UTF8.GetBytes(validXml), "raw_upload_name.xml");
+        form.Add(new StringContent(customTitle), "title");
+        form.Add(new StringContent("01.20"), "schemaCode");
+
+        using var okResponse = await session.PostAsync($"/api/v1/projects/{projectId}/documents/import", (HttpContent)form);
+        var okRaw = await okResponse.Content.ReadAsStringAsync();
+        Assert.True(okResponse.StatusCode == HttpStatusCode.Created, okRaw);
+
+        var imported = JsonSerializer.Deserialize<DocumentImportResultHttpResponse>(okRaw, Json)!;
+        Assert.Equal("01.20", imported.DetectedSchemaCode);
+
+        using var docResponse = await session.GetAsync($"/api/v1/documents/{imported.DocumentId}");
+        var docRaw = await docResponse.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.OK, docResponse.StatusCode);
+        Assert.Contains(customTitle, docRaw);
+
+        // Неизвестная версия схемы в schemaCode отклоняется с 422 IMPORT_UNKNOWN_VERSION.
+        using var badForm = Form(Encoding.UTF8.GetBytes(validXml), "raw_upload_name_2.xml");
+        badForm.Add(new StringContent("Другой документ"), "title");
+        badForm.Add(new StringContent("99.99"), "schemaCode");
+
+        using var badResponse = await session.PostAsync($"/api/v1/projects/{projectId}/documents/import", (HttpContent)badForm);
+        var badRaw = await badResponse.Content.ReadAsStringAsync();
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, badResponse.StatusCode);
+        Assert.Contains("IMPORT_UNKNOWN_VERSION", badRaw);
+    }
+
     private static async Task<(Session Session, long ProjectId)> SetupAsync(MemorandumApiFactory factory)
     {
         // Клиент запускает приложение: до этого строка подключения стенда ещё не собрана.

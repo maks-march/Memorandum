@@ -130,6 +130,87 @@
   font-size: 14px;
 }
 
+.docMetaCard {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 20px;
+  padding: 16px 20px;
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  background-color: var(--color-bg-primary);
+  flex-wrap: wrap;
+}
+
+.docTitleField {
+  flex: 1 1 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.docTitleLabel {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+.docTitleInput {
+  width: 100%;
+  height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background-color: var(--color-bg-primary);
+  color: var(--color-text-primary);
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 500;
+  transition: border-color 0.15s ease-out, box-shadow 0.15s ease-out;
+}
+
+.docTitleInput:focus {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.14);
+}
+
+.docTitleInput:disabled {
+  background-color: var(--color-bg-secondary);
+  color: var(--color-text-secondary);
+  cursor: default;
+}
+
+.docTitleInputError {
+  border-color: var(--color-status-error);
+}
+
+.docTitleError {
+  font-size: 12px;
+  color: var(--color-status-error);
+}
+
+.docMetaSchema {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.docMetaSchemaLabel {
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+
+.docMetaSchemaValue {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
 .loadingText {
   font-size: 14px;
   color: var(--color-text-secondary);
@@ -761,8 +842,8 @@
 }
 
 .choicePill {
-  height: 30px;
-  padding: 0 14px;
+  min-height: 30px;
+  padding: 5px 14px;
   border: 1px solid var(--color-border);
   border-radius: 9999px;
   background-color: var(--color-bg-primary);
@@ -770,6 +851,8 @@
   font-family: inherit;
   font-size: 13px;
   font-weight: 500;
+  line-height: 1.3;
+  text-align: left;
   cursor: pointer;
 }
 

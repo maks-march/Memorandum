@@ -125,6 +125,20 @@ const FIELDS: FormField[] = [
     sortOrder: 3,
   }),
   makeField({
+    fieldId: 'Construction.ObjectDescription.NonIndustrialObject.MainTEI.Name',
+    label: 'Наименование основного ТЭП',
+    group: 'Construction.ObjectDescription.NonIndustrialObject.MainTEI',
+    xmlPath: '/Construction/ObjectDescription/NonIndustrialObject/MainTEI/Name',
+    sortOrder: 3.1,
+  }),
+  makeField({
+    fieldId: 'Construction.ObjectDescription.NonIndustrialObject.AdditionalTEI.Name',
+    label: 'Наименование доп. ТЭП',
+    group: 'Construction.ObjectDescription.NonIndustrialObject.AdditionalTEI',
+    xmlPath: '/Construction/ObjectDescription/NonIndustrialObject/AdditionalTEI/Name',
+    sortOrder: 3.2,
+  }),
+  makeField({
     fieldId: 'Construction.ObjectDescription.NonIndustrialObject.FireDangerCategory',
     label: 'Категория пожарной опасности',
     group: 'Construction.ObjectDescription.NonIndustrialObject',
@@ -181,10 +195,38 @@ describe('DocumentEditorPage generic XSD choice & spec behavior', () => {
   beforeEach(() => {
     clearSchemaCaches();
     vi.stubGlobal('fetch', fetchMock);
-    fetchMock.mockImplementation(async (input) => {
+    fetchMock.mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.includes('/api/v1/auth/csrf')) return jsonResponse({ token: 'csrf-token' });
       if (url.includes('/api/v1/documents/1/attachments')) return jsonResponse([]);
       if (url.includes('/api/v1/documents/1/checks')) return jsonResponse([]);
+      if (url.includes('/api/v1/documents/1') && method === 'PATCH' && !url.includes('/object')) {
+        const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as { title?: string }) : {};
+        return jsonResponse({
+          document: {
+            id: 1,
+            projectId: 1,
+            projectName: 'ЖК Северный',
+            title: body.title ?? 'ПЗ №1',
+            schemaCode: '01.07',
+            kind: 'explanatory-note',
+            status: 'draft',
+            updatedAt: '2026-12-24T12:05:00Z',
+          },
+          object: {
+            objectName: 'Жилой дом',
+            workType: 'Construction',
+            objectKind: 'NonIndustrial',
+            addressText: 'г. Екатеринбург',
+            regionCode: '66',
+            oktmoCode: '65701000',
+            oktmoName: 'Екатеринбург',
+          },
+          participants: [],
+          sections: [],
+        });
+      }
       if (url.includes('/api/v1/documents/1')) {
         return jsonResponse({
           document: {
@@ -258,6 +300,20 @@ describe('DocumentEditorPage generic XSD choice & spec behavior', () => {
     const sectionEl = document.getElementById('section-construction')!;
     const form = within(sectionEl);
 
+    // Редактируемое поле «Название документа» отображается и сохраняет новое имя через PATCH /api/v1/documents/1
+    const titleInput = document.querySelector<HTMLInputElement>('input[name="documentTitle"]');
+    expect(titleInput).not.toBeNull();
+    expect(titleInput!.value).toBe('ПЗ №1');
+    await user.clear(titleInput!);
+    await user.type(titleInput!, 'ПЗ Корпус 2 (обновлённая)');
+    await user.tab();
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('/api/v1/documents/1'),
+        expect.objectContaining({ method: 'PATCH' })
+      );
+    });
+
     // Нет захардкоженного дублирующего переключателя «Ветка описания объекта:»
     expect(form.queryByText(/Ветка описания объекта/i)).not.toBeInTheDocument();
 
@@ -273,6 +329,11 @@ describe('DocumentEditorPage generic XSD choice & spec behavior', () => {
     // Возвращаем «Непроизводственный» и раскрываем блок
     await user.click(form.getByLabelText('Непроизводственный'));
     await user.click(form.getByRole('button', { name: /Непроизводственный объект/i }));
+
+    // Регрессия: виртуальная обёртка «Технико-экономические показатели (ТЭП)» НЕ должна дублировать
+    // переключатель «Вариант заполнения» родителя NonIndustrialObject (должен быть строго 1 переключатель).
+    await user.click(form.getByRole('button', { name: /Технико-экономические показатели/i }));
+    expect(form.getAllByRole('radio', { name: 'Части объекта' })).toHaveLength(1);
 
     // Внутри «Адрес»: «Страна» — однострочный <input>, а не <textarea>; неверный Region даёт мгновенную pattern-ошибку
     await user.click(form.getByRole('button', { name: /^Адрес/i }));
@@ -291,8 +352,10 @@ describe('DocumentEditorPage generic XSD choice & spec behavior', () => {
     expect(partsRadio).toHaveAttribute('aria-checked', 'true');
     await user.click(form.getByRole('button', { name: /Части объекта/i }));
     await user.click(form.getByRole('button', { name: /Часть объекта/i }));
-    await user.click(form.getByRole('button', { name: /Технико-экономические показатели/i }));
-    await user.click(form.getByRole('button', { name: /Основные ТЭП/i }));
+    const teiButtons = form.getAllByRole('button', { name: /Технико-экономические показатели/i });
+    await user.click(teiButtons[teiButtons.length - 1]);
+    const mainTeiButtons = form.getAllByRole('button', { name: /Основные ТЭП/i });
+    await user.click(mainTeiButtons[mainTeiButtons.length - 1]);
     expect(form.getByDisplayValue('Общая площадь секции 1')).toBeInTheDocument();
 
     // Универсальный xs:choice Owner (Российская / Иностранная организация)

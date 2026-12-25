@@ -129,11 +129,13 @@ public sealed class ProjectDocumentsController(
             content = stream.ToArray();
         }
 
+        // [fix(import-schema-title)] Передаём опциональный schemaCode из формы импорта, если пользователь выбрал схему явно.
         var result = await importService.ImportAsync(
             projectId,
             new ImportFile(Path.GetFileName(form.File.FileName), content),
             form.Title,
             form.Kind ?? kind,
+            form.SchemaCode,
             cancellationToken);
 
         return result.IsSuccess

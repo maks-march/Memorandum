@@ -1,7 +1,12 @@
 // frontend/src/pages/ImportDocumentPage/ImportDocumentPage.tsx
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { importDocumentXml, type ImportWarningItem } from '@/api';
+import {
+  getSchemaVersions,
+  importDocumentXml,
+  type ImportWarningItem,
+  type SchemaVersionItem,
+} from '@/api';
 import { useDashboardUser } from '@/components/layout/DashboardLayout/DashboardLayout';
 import { useProjectTitle } from '@/pages/DocumentsPage/documentHelpers';
 import styles from './ImportDocumentPage.module.css';
@@ -11,7 +16,7 @@ type LocationState = {
 } | null;
 
 type ImportViewState =
-  | { status: 'idle' }
+  | { status: 'form' }
   | { status: 'uploading'; fileName: string }
   | {
       status: 'error';
@@ -23,10 +28,22 @@ type ImportViewState =
   | {
       status: 'success';
       fileName: string;
+      documentTitle: string;
       documentId: number;
       detectedSchema: string;
+      importedFields: number;
       warnings: ImportWarningItem[];
     };
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} Б`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КБ`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} МБ`;
+}
+
+function stripXmlExtension(fileName: string): string {
+  return fileName.replace(/\.xml$/i, '').trim();
+}
 
 /**
  * Извлекает код версии XML-схемы из начала файла только для отображения в ошибке,
@@ -49,10 +66,10 @@ async function extractSchemaHintFromXml(file: File): Promise<string | undefined>
 }
 
 /**
- * Страница «Импорт XML» (строго по 3 макетам Figma):
- * 1. До импорта: пунктирная зона перетаскивания + кнопка «Выбрать файл»
- * 2. Неподходящая версия / ошибка: карточка с именем файла, красной версией, описанием и кнопкой «Загрузить другой файл»
- * 3. Подходящая версия: карточка с именем файла, зеленой версией, статусом переноса и кнопками «Открыть в редакторе» / «Отмена»
+ * Страница «Импорт XML»:
+ * 1. Форма импорта: название документа, выбор версии XML-схемы и зона выбора/перетаскивания файла
+ * 2. Ошибка / несоответствие схеме: карточка с деталями и возвратом к форме
+ * 3. Успех: карточка с итоговым названием, версией схемы, предупреждениями и переходом в редактор
  */
 export const ImportDocumentPage: React.FC = () => {
   const { projectId: projectIdParam } = useParams<{ projectId: string }>();
@@ -68,17 +85,29 @@ export const ImportDocumentPage: React.FC = () => {
     locationState?.projectName
   );
 
-  const [viewState, setViewState] = useState<ImportViewState>({ status: 'idle' });
+  const [docTitle, setDocTitle] = useState('');
+  const [titleEditedManually, setTitleEditedManually] = useState(false);
+  const [schemas, setSchemas] = useState<SchemaVersionItem[]>([]);
+  const [schemasLoading, setSchemasLoading] = useState(true);
+  const [selectedSchemaKey, setSelectedSchemaKey] = useState('');
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const [viewState, setViewState] = useState<ImportViewState>({ status: 'form' });
   const [isDragOver, setIsDragOver] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const selectFileBtnRef = useRef<HTMLButtonElement | null>(null);
   const dragDepthRef = useRef(0);
 
-  React.useEffect(() => {
+  const titleInputId = useId();
+  const formErrorId = useId();
+
+  useEffect(() => {
     document.title = 'Импорт XML | Memorandum';
   }, []);
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (isViewer) {
       const target =
         !Number.isNaN(numericProjectId) && numericProjectId > 0
@@ -88,67 +117,54 @@ export const ImportDocumentPage: React.FC = () => {
     }
   }, [isViewer, navigate, numericProjectId]);
 
+  useEffect(() => {
+    let isMounted = true;
+    getSchemaVersions().then((res) => {
+      if (!isMounted) return;
+      setSchemasLoading(false);
+
+      if (res.ok) {
+        setSchemas(res.data);
+        const defaultSchema = res.data.find((s) => s.isDefault) ?? res.data[0];
+        if (defaultSchema) {
+          setSelectedSchemaKey(`${defaultSchema.kind ?? ''}::${defaultSchema.code}`);
+        }
+      } else {
+        setFormError(res.error);
+      }
+    });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
   const projectDocsUrl =
     !Number.isNaN(numericProjectId) && numericProjectId > 0
       ? `/projects/${numericProjectId}/documents`
       : '/documents';
 
-  const processFile = async (file: File) => {
-    if (Number.isNaN(numericProjectId)) {
-      setViewState({
-        status: 'error',
-        fileName: file.name,
-        title: 'Некорректный идентификатор проекта',
-      });
-      return;
-    }
-
+  const handleSelectFile = (file: File) => {
+    setFormError(null);
     if (!file.name.toLowerCase().endsWith('.xml')) {
-      setViewState({
-        status: 'error',
-        fileName: file.name,
-        title: 'Неподдерживаемый формат файла',
-        detail: 'Загрузите файл пояснительной записки в формате XML (.xml).',
-      });
+      setFormError('Загрузите файл пояснительной записки в формате XML (.xml).');
       return;
     }
 
-    setViewState({ status: 'uploading', fileName: file.name });
-
-    const res = await importDocumentXml(numericProjectId, file);
-
-    if (res.ok) {
-      setViewState({
-        status: 'success',
-        fileName: file.name,
-        documentId: res.data.documentId,
-        detectedSchema: res.data.detectedSchema,
-        warnings: res.data.warnings,
-      });
-      return;
+    setSelectedFile(file);
+    if (!titleEditedManually || !docTitle.trim()) {
+      setDocTitle(stripXmlExtension(file.name));
     }
-
-    const schemaHint = res.detectedSchema || (await extractSchemaHintFromXml(file));
-    const isUnsupportedVersion =
-      res.status === 415 || res.code === 'IMPORT_UNKNOWN_VERSION';
-
-    setViewState({
-      status: 'error',
-      fileName: file.name,
-      detectedSchema: schemaHint,
-      title: isUnsupportedVersion ? 'Версия схемы не поддерживается' : res.error,
-      detail:
-        isUnsupportedVersion
-          ? 'Загрузите документ версии 01.06 или 01.07.'
-          : res.detail,
-    });
+    if (viewState.status !== 'form') {
+      setViewState({ status: 'form' });
+    }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (file) {
-      void processFile(file);
+      handleSelectFile(file);
     }
   };
 
@@ -177,13 +193,74 @@ export const ImportDocumentPage: React.FC = () => {
 
     const file = e.dataTransfer.files?.[0];
     if (file) {
-      void processFile(file);
+      handleSelectFile(file);
     }
   };
 
-  const handleReset = () => {
-    setViewState({ status: 'idle' });
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setFormError(null);
+
+    if (Number.isNaN(numericProjectId)) {
+      setFormError('Некорректный идентификатор проекта.');
+      return;
+    }
+
+    if (!selectedFile) {
+      setFormError('Выберите XML-файл для импорта.');
+      selectFileBtnRef.current?.focus();
+      return;
+    }
+
+    const selectedSchema = schemas.find(
+      (s) => `${s.kind ?? ''}::${s.code}` === selectedSchemaKey
+    );
+    if (schemas.length > 0 && !selectedSchema) {
+      setFormError('Выберите версию XML-схемы.');
+      return;
+    }
+
+    const finalTitle = docTitle.trim() || stripXmlExtension(selectedFile.name);
+    setViewState({ status: 'uploading', fileName: selectedFile.name });
+
+    const res = await importDocumentXml(numericProjectId, selectedFile, {
+      title: finalTitle || undefined,
+      schemaCode: selectedSchema?.code,
+      kind: selectedSchema?.kind,
+    });
+
+    if (res.ok) {
+      setViewState({
+        status: 'success',
+        fileName: selectedFile.name,
+        documentTitle: finalTitle || selectedFile.name,
+        documentId: res.data.documentId,
+        detectedSchema: res.data.detectedSchema || selectedSchema?.code || '',
+        importedFields: res.data.importedFields,
+        warnings: res.data.warnings,
+      });
+      return;
+    }
+
+    const schemaHint = res.detectedSchema || (await extractSchemaHintFromXml(selectedFile));
+    const isUnsupportedVersion =
+      res.status === 415 || res.code === 'IMPORT_UNKNOWN_VERSION';
+
+    setViewState({
+      status: 'error',
+      fileName: selectedFile.name,
+      detectedSchema: schemaHint,
+      title: isUnsupportedVersion ? 'Версия схемы не подходит для этого файла' : res.error,
+      detail: res.detail || (isUnsupportedVersion ? 'Проверьте выбранную версию XML-схемы или загрузите другой файл.' : undefined),
+    });
   };
+
+  const handleReset = () => {
+    setFormError(null);
+    setViewState({ status: 'form' });
+  };
+
+  const isUploading = viewState.status === 'uploading';
 
   return (
     <div className={styles.container}>
@@ -212,25 +289,145 @@ export const ImportDocumentPage: React.FC = () => {
         onChange={handleFileChange}
       />
 
-      {(viewState.status === 'idle' || viewState.status === 'uploading') && (
-        <div
-          className={`${styles.dropzone} ${isDragOver ? styles.dropzoneActive : ''}`}
-          onDragEnter={handleDragEnter}
-          onDragOver={handleDragOver}
-          onDragLeave={handleDragLeave}
-          onDrop={handleDrop}
-        >
-          <p className={styles.dropzoneText}>
-            Выберите XML-файл на компьютере или перетащите в это окно
-          </p>
-          <button
-            type="button"
-            className={styles.primaryPillButton}
-            disabled={viewState.status === 'uploading'}
-            onClick={() => fileInputRef.current?.click()}
-          >
-            {viewState.status === 'uploading' ? 'Загрузка файла...' : 'Выбрать файл'}
-          </button>
+      {(viewState.status === 'form' || viewState.status === 'uploading') && (
+        <div className={styles.formCard}>
+          <form className={styles.form} onSubmit={handleSubmit} noValidate>
+            {formError && (
+              <div id={formErrorId} role="alert" className={styles.formErrorMessage}>
+                {formError}
+              </div>
+            )}
+
+            <div className={styles.field}>
+              <label className={styles.label} htmlFor={titleInputId}>
+                Название документа
+              </label>
+              <input
+                id={titleInputId}
+                name="title"
+                type="text"
+                maxLength={200}
+                disabled={isUploading}
+                aria-describedby={formError ? formErrorId : undefined}
+                className={styles.input}
+                placeholder="По умолчанию — имя выбранного файла"
+                value={docTitle}
+                onChange={(e) => {
+                  setDocTitle(e.target.value);
+                  setTitleEditedManually(e.target.value.trim().length > 0);
+                  if (formError) setFormError(null);
+                }}
+              />
+            </div>
+
+            <fieldset className={styles.fieldset} disabled={isUploading}>
+              <legend className={styles.legend}>Версия XML-схемы</legend>
+
+              {schemasLoading ? (
+                <div className={styles.schemaLoading}>Загрузка доступных версий схем...</div>
+              ) : schemas.length === 0 ? (
+                <div className={styles.schemaLoading}>Нет доступных версий XML-схем</div>
+              ) : (
+                <div className={styles.radioList}>
+                  {schemas.map((schema) => {
+                    const itemKey = `${schema.kind ?? ''}::${schema.code}`;
+                    const isSelected = selectedSchemaKey === itemKey;
+                    const radioId = `import-schema-${schema.kind ?? 'default'}-${schema.code}`;
+                    const kindSuffix =
+                      schema.kindTitle && schema.kind && schema.kind !== 'explanatory-note'
+                        ? ` (${schema.kindTitle})`
+                        : '';
+                    const labelText = schema.isDefault
+                      ? `${schema.code}${kindSuffix} - актуальная`
+                      : `${schema.code}${kindSuffix}`;
+
+                    return (
+                      <label
+                        key={itemKey}
+                        htmlFor={radioId}
+                        className={isSelected ? styles.radioCardActive : styles.radioCard}
+                      >
+                        <input
+                          id={radioId}
+                          type="radio"
+                          name="schemaCode"
+                          value={itemKey}
+                          checked={isSelected}
+                          onChange={() => {
+                            setSelectedSchemaKey(itemKey);
+                            if (formError) setFormError(null);
+                          }}
+                          className={styles.radioInput}
+                        />
+                        <span className={styles.radioText}>{labelText}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </fieldset>
+
+            <div className={styles.field}>
+              <span className={styles.label}>XML-файл</span>
+              <div
+                className={`${styles.dropzone} ${isDragOver ? styles.dropzoneActive : ''} ${selectedFile ? styles.dropzoneSelected : ''}`}
+                onDragEnter={handleDragEnter}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+              >
+                {selectedFile ? (
+                  <>
+                    <div className={styles.selectedFileInfo}>
+                      <span className={styles.selectedFileName}>{selectedFile.name}</span>
+                      <span className={styles.selectedFileSize}>{formatFileSize(selectedFile.size)}</span>
+                    </div>
+                    <button
+                      ref={selectFileBtnRef}
+                      type="button"
+                      className={styles.secondaryPillButton}
+                      disabled={isUploading}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      Заменить файл
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p className={styles.dropzoneText}>
+                      Выберите XML-файл на компьютере или перетащите в это окно
+                    </p>
+                    <button
+                      ref={selectFileBtnRef}
+                      type="button"
+                      className={styles.secondaryPillButton}
+                      disabled={isUploading}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      Выбрать файл
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className={styles.formActions}>
+              <Link
+                to={projectDocsUrl}
+                state={{ projectName: projectTitle }}
+                className={styles.secondaryPillButton}
+              >
+                Отмена
+              </Link>
+              <button
+                type="submit"
+                className={styles.primaryPillButton}
+                disabled={isUploading}
+              >
+                {isUploading ? 'Импорт файла...' : 'Импортировать'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -256,7 +453,7 @@ export const ImportDocumentPage: React.FC = () => {
               className={styles.secondaryPillButton}
               onClick={handleReset}
             >
-              Загрузить другой файл
+              Изменить параметры или файл
             </button>
           </div>
         </div>
@@ -265,7 +462,10 @@ export const ImportDocumentPage: React.FC = () => {
       {viewState.status === 'success' && (
         <div className={styles.resultCard} role="status">
           <div className={styles.resultHeader}>
-            <span className={styles.fileName}>{viewState.fileName}</span>
+            <div className={styles.successHeaderTitles}>
+              <span className={styles.successDocTitle}>{viewState.documentTitle}</span>
+              <span className={styles.fileName}>{viewState.fileName}</span>
+            </div>
             {viewState.detectedSchema && (
               <span className={styles.versionSuccess}>
                 Версия {viewState.detectedSchema}
@@ -273,7 +473,9 @@ export const ImportDocumentPage: React.FC = () => {
             )}
           </div>
 
-          <p className={styles.successText}>Все данные перенесены в формы</p>
+          <p className={styles.successText}>
+            Перенесено полей: {viewState.importedFields}. Документ готов к редактированию.
+          </p>
 
           {viewState.warnings.length > 0 && (
             <ul className={styles.warningsList}>
@@ -305,7 +507,7 @@ export const ImportDocumentPage: React.FC = () => {
               state={{ projectName: projectTitle }}
               className={styles.secondaryPillButton}
             >
-              Отмена
+              К документам проекта
             </Link>
           </div>
         </div>

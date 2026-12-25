@@ -130,6 +130,13 @@ export function formatChoiceBranchLabel(branch: FormChoiceBranchSpec): string {
   return branch.elements.map((el) => humanizeGroupSegment(el)).join(' / ');
 }
 
+/** Полная подсказка по элементам ветки xs:choice (для атрибута title). */
+export function formatChoiceBranchTooltip(branch: FormChoiceBranchSpec): string {
+  const parts = branch.elements.map((el) => humanizeGroupSegment(el));
+  if (parts.length > 1) return parts.join(', ');
+  return branch.label?.trim() || parts[0] || '';
+}
+
 /** Вычисляет активную ветку одиночного xs:choice по заполненным данным JSON-контейнера. */
 export function resolveActiveChoiceBranchId(
   spec: FormChoiceGroupSpec,
@@ -523,7 +530,9 @@ const KNOWN_XML_GROUP_TITLES: Record<string, string> = {
   additionaltei: 'Дополнительные ТЭП',
   objectparts: 'Части объекта',
   objectpart: 'Часть объекта',
+  firedangercategory: 'Категория пожарной опасности',
   peoplepermanentstay: 'Постоянное пребывание людей',
+  responsibilitylevel: 'Уровень ответственности',
   resources: 'Ресурсы',
   resource: 'Ресурс',
   projectdocumentationcontent: 'Состав проектной документации',
