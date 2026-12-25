@@ -50,10 +50,164 @@
   line-height: 1.2;
 }
 
+/* Карточка формы импорта — стилистика согласована с «Создание пояснительной записки» */
+.formCard {
+  background-color: #FFFFFF;
+  border: 1px solid #E5E5EA;
+  border-radius: 12px;
+  padding: 28px 32px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-primary);
+}
+
+.input {
+  width: 100%;
+  height: 42px;
+  padding: 0 14px;
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--color-text-primary);
+  background-color: #FFFFFF;
+  border: 1px solid #D2D2D7;
+  border-radius: 8px;
+  transition: border-color 0.15s ease-out, box-shadow 0.15s ease-out;
+}
+
+.input::placeholder {
+  color: #8E8E93;
+}
+
+.input:focus {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.15);
+}
+
+.input:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
+.fieldset {
+  margin: 0;
+  padding: 0;
+  border: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-primary);
+}
+
+.radioList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.radioCard,
+.radioCardActive {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  cursor: pointer;
+  background-color: #FFFFFF;
+  transition: border-color 0.15s ease-out, background-color 0.15s ease-out;
+}
+
+.radioCard {
+  border: 1px solid #D2D2D7;
+}
+
+.radioCard:hover {
+  background-color: #FAFAFC;
+}
+
+.radioCardActive {
+  border: 1.5px solid var(--color-primary);
+}
+
+.radioInput {
+  -webkit-appearance: none;
+  appearance: none;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border-radius: 50%;
+  border: 1.5px solid #C7C7CC;
+  background-color: #FFFFFF;
+  cursor: pointer;
+  transition: border-color 0.15s ease-out, border-width 0.15s ease-out;
+}
+
+.radioInput:checked {
+  border: 5px solid var(--color-primary);
+  background-color: #FFFFFF;
+}
+
+.radioInput:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.radioText {
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--color-text-secondary);
+}
+
+.radioCardActive .radioText {
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.schemaLoading {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  padding: 10px 0;
+}
+
+.formErrorMessage {
+  font-size: 13px;
+  color: var(--color-status-error);
+  padding: 10px 14px;
+  background-color: #FFF5F5;
+  border: 1px solid #FFD1D5;
+  border-radius: 8px;
+}
+
 /* Состояние 1: Область загрузки до импорта (пунктирная рамка по макету Figma) */
 .dropzone {
-  min-height: 210px;
-  padding: 40px 24px;
+  min-height: 168px;
+  padding: 28px 24px;
   background-color: #FFFFFF;
   border: 1.5px dashed #D2D2D7;
   border-radius: 12px;
@@ -61,7 +215,7 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 20px;
+  gap: 16px;
   text-align: center;
   transition: border-color 0.15s ease-out, background-color 0.15s ease-out;
 }
@@ -69,6 +223,54 @@
 .dropzoneActive {
   border-color: var(--color-primary);
   background-color: #F5F9FF;
+}
+
+.dropzoneSelected {
+  border-style: solid;
+  border-color: var(--color-primary);
+  background-color: #F8FBFF;
+}
+
+.selectedFileInfo {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.selectedFileName {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  word-break: break-word;
+}
+
+.selectedFileSize {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.formActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding-top: 4px;
+  flex-wrap: wrap;
+}
+
+.successHeaderTitles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.successDocTitle {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  word-break: break-word;
 }
 
 .dropzoneText {
@@ -208,12 +410,13 @@
 }
 
 @media (max-width: 640px) {
+  .formCard,
   .resultCard {
     padding: 20px 16px;
   }
 
   .dropzone {
-    padding: 28px 16px;
+    padding: 24px 16px;
   }
 
   .resultHeader {
@@ -222,6 +425,7 @@
     gap: 8px;
   }
 
+  .formActions,
   .cardActions {
     flex-direction: column;
     width: 100%;

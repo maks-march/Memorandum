@@ -31,13 +31,15 @@ public sealed record ImportFile(string? FileName, byte[] Content);
 public interface IDocumentImportService
 {
     /// <summary>
-    /// Импорт: вид документа берётся из файла (пространство имён корня), а если он
-    /// подходит нескольким видам — из <paramref name="kind"/>.
+    /// Импорт: вид и версия схемы берутся из <paramref name="schemaCode"/>/<paramref name="kind"/>
+    /// при явном выборе, либо определяются автоматически по XML.
     /// </summary>
+    // [fix(import-schema-title)] Добавлен опциональный параметр schemaCode (по умолчанию null для обратной совместимости).
     Task<Result<DocumentImportDto>> ImportAsync(
         long projectId,
         ImportFile file,
         string? title,
         string? kind = null,
+        string? schemaCode = null,
         CancellationToken cancellationToken = default);
 }

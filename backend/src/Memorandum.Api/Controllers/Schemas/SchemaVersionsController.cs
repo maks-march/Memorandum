@@ -151,11 +151,14 @@ public sealed class SchemaVersionsController(
 
         var manifest = FormManifestHttpResponse.From(result.Value);
         var rawEtag = manifest.ManifestSha256 ?? manifest.Version;
-        // [fix(form-validation)] Добавляем суффикс «-v2» к ETag при наличии XSD-метаданных
-        // (repeatablePaths / defaultValues / choiceGroups), чтобы старые кеши клиентов без этих полей
+        // [fix(form-validation)] Добавляем суффикс «-v3» к ETag при наличии XSD-метаданных
+        // (repeatablePaths / choiceSpecs / patterns), чтобы старые кеши клиентов без этих полей
         // получили 200 вместо 304 Not Modified.
-        var etag = rawEtag is { Length: > 0 } && manifest.RepeatablePaths is { Count: > 0 }
-            ? $"{rawEtag}-v2"
+        var hasXsdMeta = manifest.RepeatablePaths is { Count: > 0 }
+                         || manifest.ChoiceSpecs is { Count: > 0 }
+                         || manifest.Patterns is { Count: > 0 };
+        var etag = rawEtag is { Length: > 0 } && hasXsdMeta
+            ? $"{rawEtag}-v3"
             : rawEtag;
 
         // ETag — хеш манифеста: он меняется только вместе с каталогом полей,

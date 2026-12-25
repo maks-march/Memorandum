@@ -508,4 +508,309 @@ public sealed class FormValidationAndXsdFixTests
         Assert.True(revalidated.IsBuilt, revalidated.Error);
         Assert.Empty(revalidated.Issues);
     }
+
+    [Fact]
+    public void Generic_choice_specs_mixed_content_deep_groups_and_spec_rules_work_without_hardcoding()
+    {
+        const string extendedXsd = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:simpleType name="string500">
+                <xs:restriction base="xs:normalizedString">
+                  <xs:maxLength value="500" />
+                </xs:restriction>
+              </xs:simpleType>
+              <xs:simpleType name="tEmail">
+                <xs:restriction base="xs:normalizedString" />
+              </xs:simpleType>
+              <xs:simpleType name="tGUID">
+                <xs:restriction base="xs:string">
+                  <xs:pattern value="[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}" />
+                </xs:restriction>
+              </xs:simpleType>
+              <xs:complexType name="tTextBlockWithLinks" mixed="true">
+                <xs:sequence>
+                  <xs:element name="GUID" type="tGUID" minOccurs="0" maxOccurs="unbounded" />
+                </xs:sequence>
+              </xs:complexType>
+              <xs:complexType name="tCell" mixed="true">
+                <xs:sequence>
+                  <xs:element name="GUID" type="tGUID" minOccurs="0" maxOccurs="unbounded" />
+                </xs:sequence>
+                <xs:attribute name="align" use="optional">
+                  <xs:simpleType>
+                    <xs:restriction base="xs:string">
+                      <xs:enumeration value="left" />
+                      <xs:enumeration value="right" />
+                    </xs:restriction>
+                  </xs:simpleType>
+                </xs:attribute>
+              </xs:complexType>
+              <xs:element name="Construction">
+                <xs:complexType>
+                  <xs:sequence>
+                    <xs:element name="DeepContainer" minOccurs="0">
+                      <xs:complexType>
+                        <xs:sequence>
+                          <xs:element name="VeryLongIntermediateSegmentNameForTestingTruncation">
+                            <xs:complexType>
+                              <xs:sequence>
+                                <xs:element name="TechnicalEconomicIndicatorsSegmentName">
+                                  <xs:complexType>
+                                    <xs:sequence>
+                                      <xs:element name="Country" type="string500" minOccurs="0" />
+                                      <xs:element name="Email" type="tEmail" minOccurs="0" />
+                                      <xs:element name="Num" type="xs:positiveInteger" minOccurs="0" />
+                                      <xs:element name="SourceRatio" type="xs:double" minOccurs="0" />
+                                    </xs:sequence>
+                                  </xs:complexType>
+                                </xs:element>
+                              </xs:sequence>
+                            </xs:complexType>
+                          </xs:element>
+                        </xs:sequence>
+                      </xs:complexType>
+                    </xs:element>
+                    <xs:element name="FinanceSource" minOccurs="0">
+                      <xs:complexType>
+                        <xs:choice maxOccurs="unbounded">
+                          <xs:element name="BudgetSource" minOccurs="1">
+                            <xs:annotation><xs:documentation>Бюджетное финансирование</xs:documentation></xs:annotation>
+                            <xs:complexType>
+                              <xs:sequence>
+                                <xs:element name="SourceRatio" type="xs:double" />
+                              </xs:sequence>
+                            </xs:complexType>
+                          </xs:element>
+                          <xs:element name="PrivateSource" minOccurs="1">
+                            <xs:annotation><xs:documentation>Внебюджетное финансирование</xs:documentation></xs:annotation>
+                            <xs:complexType>
+                              <xs:sequence>
+                                <xs:element name="SourceRatio" type="xs:double" />
+                              </xs:sequence>
+                            </xs:complexType>
+                          </xs:element>
+                        </xs:choice>
+                      </xs:complexType>
+                    </xs:element>
+                    <xs:element name="Owner" minOccurs="0">
+                      <xs:complexType>
+                        <xs:choice>
+                          <xs:element name="Organization">
+                            <xs:annotation><xs:documentation>Российское юридическое лицо</xs:documentation></xs:annotation>
+                            <xs:complexType>
+                              <xs:sequence>
+                                <xs:element name="FullName" type="xs:string" />
+                              </xs:sequence>
+                            </xs:complexType>
+                          </xs:element>
+                          <xs:element name="ForeignOrganization">
+                            <xs:annotation><xs:documentation>Иностранное юридическое лицо</xs:documentation></xs:annotation>
+                            <xs:complexType>
+                              <xs:sequence>
+                                <xs:element name="OrgFullName" type="xs:string" />
+                              </xs:sequence>
+                            </xs:complexType>
+                          </xs:element>
+                        </xs:choice>
+                      </xs:complexType>
+                    </xs:element>
+                    <xs:element name="ProjectDocument" minOccurs="0" maxOccurs="unbounded">
+                      <xs:complexType>
+                        <xs:sequence>
+                          <xs:element name="File">
+                            <xs:complexType>
+                              <xs:sequence>
+                                <xs:element name="FileName" type="xs:string" />
+                              </xs:sequence>
+                            </xs:complexType>
+                          </xs:element>
+                        </xs:sequence>
+                      </xs:complexType>
+                    </xs:element>
+                    <xs:element name="DesignerNote" minOccurs="0">
+                      <xs:complexType>
+                        <xs:sequence>
+                          <xs:element name="Text" type="tTextBlockWithLinks" minOccurs="0" maxOccurs="unbounded" />
+                          <xs:element name="Cell" type="tCell" minOccurs="0" maxOccurs="unbounded" />
+                        </xs:sequence>
+                      </xs:complexType>
+                    </xs:element>
+                  </xs:sequence>
+                </xs:complexType>
+              </xs:element>
+            </xs:schema>
+            """;
+
+        var bytes = Encoding.UTF8.GetBytes(extendedXsd);
+        var archive = SchemaPackage.Read(bytes, "ExplanatoryNoteEstimate-4_01.xsd", null);
+        Assert.True(archive.IsValid, archive.CompileError);
+
+        // 1. Глубокие поля с parentFieldId > 100 НЕ отбрасываются; string500 -> String; tEmail -> format="email"; positiveInteger -> min=1; SourceRatio -> 0..100.
+        var country = Assert.Single(archive.Fields, f => f.XmlPath!.EndsWith("/Country", StringComparison.Ordinal));
+        Assert.Equal(FieldKind.String, country.Kind);
+        Assert.Equal(500, country.MaxLength);
+        Assert.True(country.Group!.Length <= SchemaField.GroupMaxLength);
+
+        var email = Assert.Single(archive.Fields, f => f.XmlPath!.EndsWith("/Email", StringComparison.Ordinal));
+        Assert.Equal("email", email.Format);
+
+        var num = Assert.Single(archive.Fields, f => f.XmlPath!.EndsWith("/Num", StringComparison.Ordinal));
+        Assert.Equal(1m, num.Min);
+
+        var ratio = Assert.Single(archive.Fields, f => f.XmlPath!.EndsWith("/TechnicalEconomicIndicatorsSegmentName/SourceRatio", StringComparison.Ordinal));
+        Assert.Equal(0m, ratio.Min);
+        Assert.Equal(100m, ratio.Max);
+
+        // 2. mixed="true" элементы получают поля #text.
+        Assert.Contains(archive.Fields, f => f.XmlPath == "/Construction/DesignerNote/Text/#text" && f.Kind == FieldKind.Text);
+        Assert.Contains(archive.Fields, f => f.XmlPath == "/Construction/DesignerNote/Cell/#text" && f.Kind == FieldKind.Text);
+
+        var schema = SchemaVersion
+            .Register(DocumentKinds.Default, null, "01.99", "Редакция 01.99", TestHelpers.Now, TestHelpers.Now)
+            .WithId(99);
+        schema.ReplacePackage(
+            [new Memorandum.Domain.Schemas.SchemaPackageFile(SchemaFileKind.Xsd, "ExplanatoryNoteEstimate-4_01.xsd", "application/xml", bytes, TestHelpers.Now)],
+            TestHelpers.Now);
+        schema.Publish(
+            archive.PackageHash,
+            [new SchemaFile(SchemaFileKind.Xsd, "ExplanatoryNoteEstimate-4_01.xsd", "ExplanatoryNoteEstimate-4_01.xsd", bytes.Length, archive.PackageHash, null)],
+            archive.Fields.ToArray(),
+            TestHelpers.Now);
+        schema.MarkCompiled("ExplanatoryNoteEstimate-4_01.xsd", archive.TargetNamespace, archive.Fields.ToArray(), TestHelpers.Now, sections: archive.Sections);
+
+        var compiled = CompiledSchema.Compile(schema)!;
+
+        // 3. Повторяемый xs:choice (FinanceSource) помечает свои дочерние ветки в RepeatablePaths,
+        // а ChoiceSpecs хранит и повторяемый, и одиночный choice с подписями из XSD.
+        Assert.Contains("/Construction/FinanceSource/BudgetSource", compiled.RepeatablePaths);
+        Assert.Contains("/Construction/FinanceSource/PrivateSource", compiled.RepeatablePaths);
+        var ownerChoice = Assert.Single(compiled.ChoiceSpecs, g => g.ParentPath == "/Construction/Owner");
+        Assert.False(ownerChoice.Repeatable);
+        Assert.Equal(2, ownerChoice.Branches.Count);
+        Assert.Contains("Российское юридическое лицо", ownerChoice.Branches[0].Label);
+
+        // 4. Сборка XML добавляет xmlns:xsi и xsi:noNamespaceSchemaLocation, сохраняет mixed-текст + GUID + @align
+        // и проходит XSD + round-trip DocumentXmlReader.
+        const string validData = """
+            {
+              "construction": {
+                "FinanceSource": {
+                  "BudgetSource": [{ "SourceRatio": 70 }],
+                  "PrivateSource": [{ "SourceRatio": 30 }]
+                },
+                "Owner": {
+                  "Organization": { "FullName": "ООО Строй" }
+                },
+                "ProjectDocument": [
+                  { "File": { "FileName": "smeta-1.pdf" } },
+                  { "File": { "FileName": "smeta-2.pdf" } }
+                ],
+                "DesignerNote": {
+                  "Text": [{ "#text": "Пояснение к расчёту.", "GUID": "11111111-1111-4111-8111-111111111111" }],
+                  "Cell": [{ "@align": "right", "#text": "951.60" }]
+                }
+              }
+            }
+            """;
+
+        var xml = DocumentXmlBuilder.BuildString(validData, schema, compiled);
+        var root = XDocument.Parse(xml).Root!;
+        XNamespace xsi = "http://www.w3.org/2001/XMLSchema-instance";
+        Assert.Equal("ExplanatoryNoteEstimate-4_01.xsd", root.Attribute(xsi + "noNamespaceSchemaLocation")?.Value);
+        Assert.Contains("Пояснение к расчёту.", root.Element("DesignerNote")!.Element("Text")!.Value);
+        Assert.Equal("right", root.Element("DesignerNote")!.Element("Cell")!.Attribute("align")?.Value);
+        Assert.Equal("951.60", root.Element("DesignerNote")!.Element("Cell")!.Value);
+
+        var xsdCheck = XmlValidator.Validate(validData, schema);
+        Assert.True(xsdCheck.IsBuilt, xsdCheck.Error);
+        Assert.Empty(xsdCheck.Issues);
+
+        var readBack = DocumentXmlReader.Read(
+            Encoding.UTF8.GetBytes(xml),
+            [new SchemaReading(schema.Code, schema.TargetNamespace, schema.Fields.ToArray(), schema.Kind)]);
+        Assert.True(readBack.IsValid, readBack.Error);
+        var revalidated = XmlValidator.Validate(readBack.DataJson, schema);
+        Assert.True(revalidated.IsBuilt, revalidated.Error);
+        Assert.Empty(revalidated.Issues);
+
+        // 5. Универсальный контур правил ловит конфликт обеих веток Owner (xs:choice) и дубликаты FileName,
+        // а контур полей ловит невалидный email и SourceRatio > 100.
+        const string invalidData = """
+            {
+              "construction": {
+                "DeepContainer": {
+                  "VeryLongIntermediateSegmentNameForTestingTruncation": {
+                    "TechnicalEconomicIndicatorsSegmentName": {
+                      "Email": "not-an-email",
+                      "Num": 0,
+                      "SourceRatio": 150
+                    }
+                  }
+                },
+                "Owner": {
+                  "Organization": { "FullName": "ООО Строй" },
+                  "ForeignOrganization": { "OrgFullName": "Foreign LLC" }
+                },
+                "ProjectDocument": [
+                  { "File": { "FileName": "dup.pdf" } },
+                  { "File": { "FileName": "dup.pdf" } }
+                ]
+              }
+            }
+            """;
+
+        var fieldIssues = DocumentCheckRules.Inspect(invalidData, schema, only: null, activeObjectKind: null, compiled: compiled);
+        Assert.Contains(fieldIssues, i => i.Code == DocumentIssueCodes.FormatInvalid && i.XmlPath!.EndsWith("/Email", StringComparison.Ordinal));
+        Assert.Contains(fieldIssues, i => i.Code == DocumentIssueCodes.ValueOutOfRange && i.XmlPath!.EndsWith("/Num", StringComparison.Ordinal));
+        Assert.Contains(fieldIssues, i => i.Code == DocumentIssueCodes.ValueOutOfRange && i.XmlPath!.EndsWith("/SourceRatio", StringComparison.Ordinal));
+
+        var ctx = DocumentContext.Create(null, invalidData, schema, compiled);
+        var ruleIssues = DocumentRuleSet.Inspect(ctx, schema, (IReadOnlyDictionary<string, IReadOnlySet<string>>?)null, compiled).ToArray();
+        Assert.Contains(ruleIssues, i => i.Code == DocumentIssueCodes.MutuallyExclusive);
+        Assert.Contains(ruleIssues, i => i.Code == DocumentIssueCodes.CrossField && i.Message.Contains("dup.pdf"));
+    }
+
+    // [fix(form-validation)] Проверяем, что длинная подпись ветки xs:choice обрезается по границе слова, а не посередине слова.
+    [Fact]
+    public void Choice_branch_label_truncates_on_word_boundary()
+    {
+        const string xsd = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:element name="Root">
+                <xs:complexType>
+                  <xs:choice>
+                    <xs:sequence>
+                      <xs:element name="A" type="xs:string">
+                        <xs:annotation>
+                          <xs:documentation>Категория пожарной и взрывопожарной опасности</xs:documentation>
+                        </xs:annotation>
+                      </xs:element>
+                      <xs:element name="B" type="xs:string" />
+                      <xs:element name="C" type="xs:string" />
+                    </xs:sequence>
+                    <xs:element name="Parts" type="xs:string">
+                      <xs:annotation>
+                        <xs:documentation>Очень длинное описание второй ветки выбора которое явно превышает лимит символов для подписи</xs:documentation>
+                      </xs:annotation>
+                    </xs:element>
+                  </xs:choice>
+                </xs:complexType>
+              </xs:element>
+            </xs:schema>
+            """;
+
+        var bytes = Encoding.UTF8.GetBytes(xsd);
+        var schema = SchemaVersion.Register(DocumentKinds.Default, null, "01.98", "Word boundary", TestHelpers.Now, TestHelpers.Now);
+        schema.ReplacePackage(
+            [new Memorandum.Domain.Schemas.SchemaPackageFile(SchemaFileKind.Xsd, "test.xsd", "application/xml", bytes, TestHelpers.Now)],
+            TestHelpers.Now);
+        var compiled = CompiledSchema.Compile(schema)!;
+
+        var group = Assert.Single(compiled.ChoiceSpecs);
+        Assert.Equal("Категория пожарной и взрывопожарной опасности (+2)", group.Branches[0].Label);
+        Assert.EndsWith("…", group.Branches[1].Label);
+        Assert.DoesNotContain("символо…", group.Branches[1].Label);
+    }
 }

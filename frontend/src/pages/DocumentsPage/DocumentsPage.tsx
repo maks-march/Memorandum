@@ -288,8 +288,11 @@ export const DocumentsPage: React.FC = () => {
   const columnCount = isProjectView ? 6 : 7;
 
   useEffect(() => {
-    document.title = `${pageTitle} | Memorandum`;
-  }, [pageTitle]);
+    document.title =
+      isProjectView && projectTitle
+        ? `${projectTitle} — ${pageTitle} | Memorandum`
+        : `${pageTitle} | Memorandum`;
+  }, [isProjectView, projectTitle, pageTitle]);
 
   return (
     <div className={styles.container}>
@@ -304,9 +307,14 @@ export const DocumentsPage: React.FC = () => {
       )}
 
       <div className={styles.headerRow}>
-        <h1 id={titleId} className={styles.title}>
-          {pageTitle}
-        </h1>
+        <div className={styles.headerTitleGroup}>
+          <h1 id={titleId} className={styles.title}>
+            {pageTitle}
+          </h1>
+          {isProjectView && projectTitle && (
+            <p className={styles.projectSubtitle}>{projectTitle}</p>
+          )}
+        </div>
 
         {isProjectView && !isViewer && (
           <div className={styles.headerActions}>

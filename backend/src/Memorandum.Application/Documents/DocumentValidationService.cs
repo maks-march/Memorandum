@@ -86,7 +86,8 @@ public sealed class DocumentValidationService(
 
         var schema = document.SchemaVersion;
         var contours = request.EffectiveContours;
-        var context = DocumentContext.Create(document, document.DataJson, schema);
+        var compiled = schemaSets.Get(schema);
+        var context = DocumentContext.Create(document, document.DataJson, schema, compiled);
         var issues = new List<DocumentCheckIssue>();
         string? lastXml = null;
 
@@ -101,7 +102,6 @@ public sealed class DocumentValidationService(
                 $"Раздел «{sectionCode}» не объявлен в версии схемы {schema?.Code ?? "—"}."));
 
         var partial = sectionCode is { Length: > 0 };
-        var compiled = schemaSets.Get(schema);
         var activeObjectKind = document.Object.ObjectKind;
 
         if (request.Includes(DocumentContour.Fields))
@@ -257,10 +257,10 @@ internal static class DocumentCheckRules
                 continue;
             }
 
-            // [fix(form-validation)] Фильтруем неактивные ветки xs:choice (ObjectDescription:
-            // NonIndustrialObject / IndustrialObject / LinearObject), чтобы не проверять чужие типы объектов.
+            // [fix(form-validation)] Универсально фильтруем неактивные ветки одиночных xs:choice
+            // (по CompiledSchema.ChoiceSpecs и ObjectKind), чтобы не проверять чужие варианты.
             var activeFields = fields
-                .Where(field => !ObjectDescriptionScope.IsInactiveBranch(field, activeObjectKind, data))
+                .Where(field => !ObjectDescriptionScope.IsInactiveBranch(field, activeObjectKind, data, compiled, code))
                 .ToArray();
 
             foreach (var field in activeFields)
@@ -270,7 +270,7 @@ internal static class DocumentCheckRules
             // (Coordinates, PriceZone, ObjectPart, Resource, AdditionalTEI, ExplanatoryNoteEstimate и др.)
             // и обязательные поля в каждом элементе повторяющихся массивов.
             if (compiled is not null && data.ValueKind == JsonValueKind.Object)
-                issues.AddRange(CheckCompositeAndRepeatableIntegrity(data, code, activeFields, compiled));
+                issues.AddRange(CheckCompositeAndRepeatableIntegrity(data, code, activeFields, compiled, activeObjectKind));
         }
 
         if (catalogFields == 0 && only is null)
@@ -385,7 +385,8 @@ internal static class DocumentCheckRules
         JsonElement sectionData,
         string sectionCode,
         IReadOnlyList<SchemaField> activeFields,
-        CompiledSchema compiled)
+        CompiledSchema compiled,
+        ObjectKind? activeObjectKind)
     {
         var fieldByXmlPath = activeFields
             .Where(f => !string.IsNullOrWhiteSpace(f.XmlPath))
@@ -396,13 +397,8 @@ internal static class DocumentCheckRules
 
         foreach (var (parentXmlPath, reqChildNames) in compiled.RequiredChildren)
         {
-            if (ObjectDescriptionScope.BranchOfPath(parentXmlPath) is { } branch)
-            {
-                // Неактивные ветки уже отфильтрованы: проверяем только если есть поля в activeFields.
-                if (!activeFields.Any(f => f.XmlPath is { Length: > 0 } xp
-                                           && xp.StartsWith(parentXmlPath + "/", StringComparison.OrdinalIgnoreCase)))
-                    continue;
-            }
+            if (ObjectDescriptionScope.IsInactivePath(parentXmlPath, compiled, activeObjectKind, sectionData, sectionCode))
+                continue;
 
             var containerDotPath = parentXmlPath.Trim('/').Replace('/', '.');
             var instances = DocumentFields.GetContainerInstances(sectionData, sectionCode, containerDotPath);
@@ -496,15 +492,32 @@ internal static class DocumentCheckRules
         var max = field.Max;
         var canonical = DocumentFields.CanonicalFieldId(field);
         var leaf = canonical.Contains('.') ? canonical[(canonical.LastIndexOf('.') + 1)..] : canonical;
-        if (string.Equals(leaf, "Latitude", StringComparison.OrdinalIgnoreCase))
+        switch (leaf.ToLowerInvariant())
         {
-            min ??= -90m;
-            max ??= 90m;
-        }
-        else if (string.Equals(leaf, "Longitude", StringComparison.OrdinalIgnoreCase))
-        {
-            min ??= -180m;
-            max ??= 180m;
+            case "latitude":
+                min ??= -90m;
+                max ??= 90m;
+                break;
+            case "longitude":
+                min ??= -180m;
+                max ??= 180m;
+                break;
+            case "sourceratio":
+                min ??= 0m;
+                max ??= 100m;
+                break;
+            case "month":
+                min ??= 1m;
+                max ??= 12m;
+                break;
+            case "day":
+                min ??= 1m;
+                max ??= 31m;
+                break;
+            case "year":
+                min ??= 1900m;
+                max ??= 2100m;
+                break;
         }
         return (min, max);
     }
@@ -542,6 +555,7 @@ internal static class DocumentCheckRules
             "digits" => value.All(char.IsAsciiDigit),
             "inn" => Guard.Inn().IsMatch(value),
             "snils" => Guard.Snils().IsMatch(value),
+            "email" => IsValidEmail(value),
             "date" or "datetime" => DateTime.TryParse(
                 value,
                 CultureInfo.InvariantCulture,
@@ -549,6 +563,21 @@ internal static class DocumentCheckRules
                 out _),
             _ => true,
         };
+
+    private static bool IsValidEmail(string value)
+    {
+        var trimmed = value.Trim();
+        if (trimmed.Length < 5 || trimmed.Any(char.IsWhiteSpace))
+            return false;
+
+        var at = trimmed.IndexOf('@');
+        if (at <= 0 || at != trimmed.LastIndexOf('@') || at == trimmed.Length - 1)
+            return false;
+
+        var domain = trimmed[(at + 1)..];
+        var dot = domain.LastIndexOf('.');
+        return dot > 0 && dot < domain.Length - 1;
+    }
 
     private static string Normalize(string value) =>
         value.Trim().ToLowerInvariant().Replace("_", string.Empty).Replace("-", string.Empty);

@@ -299,6 +299,19 @@ public sealed class SchemaVersionService(
                 StringComparer.OrdinalIgnoreCase)
             : null;
 
+        // [fix(form-validation)] Передаём полные спецификации xs:choice (с подписями веток из XSD) и XSD-шаблоны pattern.
+        IReadOnlyList<FormChoiceGroupDto>? choiceSpecs = compiled?.ChoiceSpecs.Count > 0
+            ? compiled.ChoiceSpecs.Select(spec => new FormChoiceGroupDto(
+                spec.ParentPath,
+                spec.Repeatable,
+                spec.Required,
+                spec.Branches.Select(b => new FormChoiceBranchDto(b.Id, b.Label, b.Elements)).ToArray())).ToArray()
+            : null;
+
+        IReadOnlyDictionary<string, string>? patterns = compiled?.Patterns.Count > 0
+            ? new Dictionary<string, string>(compiled.Patterns, StringComparer.OrdinalIgnoreCase)
+            : null;
+
         // ETag манифеста — хеш manifest.json; без манифеста остаётся хеш комплекта.
         return Result<FormManifestDto>.Success(
             new FormManifestDto(
@@ -310,7 +323,9 @@ public sealed class SchemaVersionService(
                 fields,
                 repeatablePaths,
                 defaultValues,
-                choiceGroups));
+                choiceGroups,
+                choiceSpecs,
+                patterns));
     }
 
     /// <summary>

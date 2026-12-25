@@ -25,7 +25,10 @@ public static class DocumentXmlBuilder
     /// Версия правил сериализации: растёт при любом изменении выгрузки, чтобы
     /// сохранённый артефакт можно было отличить от собранного по новым правилам.
     /// </summary>
-    public const int SerializerVersion = 2;
+    // [fix(form-validation)] Версия 3: добавлена поддержка mixed="true" (#text) и атрибутов xsi:noNamespaceSchemaLocation.
+    public const int SerializerVersion = 3;
+
+    private static readonly XNamespace XsiNamespace = "http://www.w3.org/2001/XMLSchema-instance";
 
     /// <summary>XML документа: значения из разделов, разложенные по путям каталога.</summary>
     public static XDocument Build(
@@ -56,12 +59,19 @@ public static class DocumentXmlBuilder
         if (rootName.Length == 0)
             rootName = "Документ";
 
-        // Атрибутов в корне нет: комплект Минстроя их не объявляет, а лишний атрибут —
-        // ошибка XSD. Версия схемы уходит в заголовки ответа и в артефакт.
+        // [fix(form-validation)] По спецификации Минстроя (раздел 7.48 PDF) корневой элемент схемы без targetNamespace
+        // должен указывать xmlns:xsi и xsi:noNamespaceSchemaLocation на имя XSD-файла.
         var root = new XElement(Name(rootName, schema.TargetNamespace));
+        if (string.IsNullOrWhiteSpace(schema.TargetNamespace)
+            && !string.IsNullOrWhiteSpace(schema.EntryPoint)
+            && schema.EntryPoint.EndsWith(".xsd", StringComparison.OrdinalIgnoreCase))
+        {
+            root.SetAttributeValue(XNamespace.Xmlns + "xsi", XsiNamespace.NamespaceName);
+            root.SetAttributeValue(XsiNamespace + "noNamespaceSchemaLocation", schema.EntryPoint.Trim());
+        }
 
-        // [fix(form-validation)] Отфильтровываем неактивные ветки xs:choice (ObjectDescription:
-        // NonIndustrialObject / IndustrialObject / LinearObject), чтобы не сериализовать чужой тип объекта.
+        // [fix(form-validation)] Универсально отфильтровываем неактивные ветки одиночных xs:choice
+        // по CompiledSchema.ChoiceSpecs (и ObjectKind), чтобы не сериализовать чужой вариант.
         var activeFields = schema.Fields
             .OrderBy(field => field.SortOrder)
             .Where(field =>
@@ -72,7 +82,7 @@ public static class DocumentXmlBuilder
                 if (segs.Length < 2 || !string.Equals(segs[0], rootName, StringComparison.Ordinal))
                     return false;
                 sections.TryGetValue(field.Section, out var secData);
-                return !ObjectDescriptionScope.IsInactiveBranch(field, objectKind, secData);
+                return !ObjectDescriptionScope.IsInactiveBranch(field, objectKind, secData, compiled, field.Section);
             })
             .ToArray();
 
@@ -141,10 +151,11 @@ public static class DocumentXmlBuilder
         return new XDocument(new XDeclaration("1.0", "utf-8", null), root);
     }
 
-    private sealed class XmlSpecNode(string xmlName, bool isAttribute = false)
+    private sealed class XmlSpecNode(string xmlName, bool isAttribute = false, bool isTextContent = false)
     {
         public string XmlName { get; } = xmlName;
         public bool IsAttribute { get; } = isAttribute;
+        public bool IsTextContent { get; } = isTextContent;
         public SchemaField? LeafField { get; set; }
         public Dictionary<string, XmlSpecNode> Children { get; } = new(StringComparer.OrdinalIgnoreCase);
     }
@@ -162,11 +173,12 @@ public static class DocumentXmlBuilder
             {
                 var seg = segments[i];
                 var isAttr = seg.StartsWith('@');
+                var isText = string.Equals(seg, "#text", StringComparison.Ordinal);
                 var key = seg;
 
                 if (!current.Children.TryGetValue(key, out var next))
                 {
-                    next = new XmlSpecNode(isAttr ? seg[1..] : seg, isAttr);
+                    next = new XmlSpecNode(isAttr ? seg[1..] : seg, isAttr, isText);
                     current.Children[key] = next;
                 }
 
@@ -262,6 +274,8 @@ public static class DocumentXmlBuilder
                 var normalized = Normalize(raw, field.Kind, field.Format, field.XmlPath);
                 if (spec.IsAttribute)
                     parentXml.SetAttributeValue(spec.XmlName, normalized);
+                else if (spec.IsTextContent)
+                    parentXml.AddFirst(new XText(normalized));
                 else
                     parentXml.Add(new XElement(Name(spec.XmlName, targetNamespace), normalized));
             }
@@ -278,6 +292,8 @@ public static class DocumentXmlBuilder
         var norm = Normalize(text, field.Kind, field.Format, field.XmlPath);
         if (spec.IsAttribute)
             parentXml.SetAttributeValue(spec.XmlName, norm);
+        else if (spec.IsTextContent)
+            parentXml.AddFirst(new XText(norm));
         else
             parentXml.Add(new XElement(Name(spec.XmlName, targetNamespace), norm));
     }
@@ -354,7 +370,12 @@ public static class DocumentXmlBuilder
 
             if (!ordered.Select(item => item.Child).SequenceEqual(children))
             {
+                // [fix(form-validation)] Сохраняем текстовые узлы mixed="true" элементов при переупорядочивании дочерних XElement.
+                var nonElementNodes = element.Nodes().Where(node => node is not XElement).ToArray();
                 element.RemoveNodes();
+
+                foreach (var nonElement in nonElementNodes)
+                    element.Add(nonElement);
 
                 foreach (var item in ordered)
                     element.Add(item.Child);
@@ -390,6 +411,12 @@ public static class DocumentXmlBuilder
         if (leafSegment.StartsWith('@'))
         {
             current.SetAttributeValue(leafSegment[1..], value);
+            return;
+        }
+
+        if (string.Equals(leafSegment, "#text", StringComparison.Ordinal))
+        {
+            current.AddFirst(new XText(value));
             return;
         }
 

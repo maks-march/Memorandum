@@ -219,9 +219,10 @@ public static class DocumentXmlReader
     {
         var result = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
 
+        var xsiNamespace = XNamespace.Get("http://www.w3.org/2001/XMLSchema-instance");
         foreach (var attr in element.Attributes())
         {
-            if (attr.IsNamespaceDeclaration)
+            if (attr.IsNamespaceDeclaration || attr.Name.Namespace == xsiNamespace)
                 continue;
             var attrPath = $"{currentPath}/@{attr.Name.LocalName}";
             if (!fieldsByPath.TryGetValue(attrPath, out var attrField))
@@ -233,6 +234,16 @@ public static class DocumentXmlReader
 
             result["@" + attr.Name.LocalName] = ConvertValue(text, attrField.Kind);
             if (handledFieldIds.Add(attrField.FieldId))
+                imported++;
+        }
+
+        // [fix(form-validation)] Поддержка mixed="true" и simpleContent с атрибутами (#text):
+        // читаем прямой текст элемента отдельно от дочерних узлов (например, Text + GUID или Cell + @align + GUID).
+        var directText = string.Concat(element.Nodes().OfType<XText>().Select(t => t.Value)).Trim();
+        if (directText.Length > 0 && fieldsByPath.TryGetValue($"{currentPath}/#text", out var mixedField))
+        {
+            result["#text"] = ConvertValue(directText, mixedField.Kind);
+            if (handledFieldIds.Add(mixedField.FieldId))
                 imported++;
         }
 

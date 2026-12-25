@@ -33,6 +33,7 @@ public sealed class DocumentImportService(
         ImportFile file,
         string? title,
         string? kind = null,
+        string? schemaCode = null,
         CancellationToken cancellationToken = default)
     {
         if (currentUser.Id is not { } userId)
@@ -67,7 +68,33 @@ public sealed class DocumentImportService(
                     $"Файл импорта больше {MaxFileBytes / (1024 * 1024)} МБ или пуст."));
 
         // Разбор без сети и без сущностей: чужой XML не должен читать файлы сервера.
-        var readings = (await schemas.GetActiveAsync(cancellationToken: cancellationToken))
+        var activeSchemas = await schemas.GetActiveAsync(cancellationToken: cancellationToken);
+        SchemaVersion? explicitSchema = null;
+
+        // [fix(import-schema-title)] При явном выборе версии схемы на форме импорта ограничиваем разбор этой версией.
+        if (!string.IsNullOrWhiteSpace(schemaCode))
+        {
+            var requestedCode = schemaCode.Trim();
+            var matched = activeSchemas
+                .Where(version => string.Equals(version.Code, requestedCode, StringComparison.OrdinalIgnoreCase)
+                    && (string.IsNullOrWhiteSpace(kind)
+                        || string.Equals(version.Kind, kind, StringComparison.OrdinalIgnoreCase)))
+                .ToArray();
+
+            if (matched.Length == 0)
+                return Result<DocumentImportDto>.Failure(Error.Business(
+                    ErrorCodes.ImportUnknownVersion,
+                    $"Выбранная версия схемы «{requestedCode}» не найдена или отключена."));
+
+            if (matched.Length > 1)
+                return Result<DocumentImportDto>.Failure(Error.Business(
+                    ErrorCodes.ImportUnknownVersion,
+                    $"Версия схемы «{requestedCode}» относится к нескольким видам документов: укажите вид документа."));
+
+            explicitSchema = matched[0];
+        }
+
+        var readings = (explicitSchema is not null ? [explicitSchema] : activeSchemas)
             .Select(version => new SchemaReading(
                 version.Code,
                 version.TargetNamespace,
@@ -75,20 +102,27 @@ public sealed class DocumentImportService(
                 version.Kind))
             .ToArray();
 
-        var read = DocumentXmlReader.Read(file.Content, readings, kind);
+        var read = DocumentXmlReader.Read(file.Content, readings, explicitSchema?.Kind ?? kind);
 
         if (!read.IsValid)
+        {
+            var errorMessage = explicitSchema is not null && read.UnknownVersion
+                ? $"Загруженный XML не соответствует выбранной версии схемы «{explicitSchema.Code}»."
+                : read.Error!;
             return Result<DocumentImportDto>.Failure(Error.Business(
                 read.UnknownVersion ? ErrorCodes.ImportUnknownVersion : ErrorCodes.InvalidXml,
-                read.Error!));
+                errorMessage));
+        }
 
         // Вид уже выяснен разбором: код версии без него неоднозначен.
-        var kindOfSchema = readings
+        // Важно: GetActiveAsync возвращает AsNoTracking, поэтому для Document.Create всегда загружаем отслеживаемую сущность через GetByCodeAsync.
+        var kindOfSchema = explicitSchema?.Kind ?? readings
             .First(reading => string.Equals(reading.Code, read.DetectedSchemaCode, StringComparison.Ordinal)).Kind;
+        var resolvedCode = explicitSchema?.Code ?? read.DetectedSchemaCode!;
 
         var schema = await schemas.GetByCodeAsync(
             kindOfSchema,
-            read.DetectedSchemaCode!,
+            resolvedCode,
             cancellationToken);
 
         if (schema is null)
@@ -166,21 +200,22 @@ public sealed class DocumentImportService(
             || objDesc.ValueKind != JsonValueKind.Object)
             return;
 
-        string? branchName = null;
+        // [fix(form-validation)] Определяем тип объекта по дочернему узлу ObjectDescription через ObjectDescriptionScope.ParseBranchKind без хардкода списка веток.
+        ObjectKind? detectedKind = null;
         JsonElement branchNode = default;
 
-        foreach (var candidate in new[] { "NonIndustrialObject", "IndustrialObject", "LinearObject" })
+        foreach (var prop in objDesc.EnumerateObject())
         {
-            if (DocumentFields.TryGetPropertyIgnoreCase(objDesc, candidate, out var node)
-                && DocumentFields.HasAnyScalarValue(node))
+            if (ObjectDescriptionScope.ParseBranchKind(prop.Name) is { } parsedKind
+                && DocumentFields.HasAnyScalarValue(prop.Value))
             {
-                branchName = candidate;
-                branchNode = node;
+                detectedKind = parsedKind;
+                branchNode = prop.Value;
                 break;
             }
         }
 
-        if (branchName is null || ObjectDescriptionScope.ParseBranchKind(branchName) is not { } kind)
+        if (detectedKind is not { } kind)
             return;
 
         var objName = DocumentFields.TryGetPropertyIgnoreCase(branchNode, "Name", out var nameNode) && nameNode.ValueKind == JsonValueKind.String

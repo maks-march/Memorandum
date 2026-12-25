@@ -16,6 +16,11 @@ public sealed class DocumentImportForm
     /// <summary>Вид документа, если по файлу его определить нельзя (совпали пространства имён).</summary>
     [FromForm(Name = "kind")]
     public string? Kind { get; init; }
+
+    // [fix(import-schema-title)] Опциональный код версии XML-схемы, выбранный пользователем на форме импорта.
+    /// <summary>Код версии схемы для разбора; если не указан — определяется автоматически по XML.</summary>
+    [FromForm(Name = "schemaCode")]
+    public string? SchemaCode { get; init; }
 }
 
 /// <summary>Итог импорта XML.</summary>

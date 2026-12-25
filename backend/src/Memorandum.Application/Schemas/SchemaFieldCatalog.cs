@@ -31,8 +31,11 @@ internal sealed record SchemaCatalogResult(
 /// </remarks>
 internal static class SchemaFieldCatalog
 {
-    /// <summary>Предел строки, после которого поле показывается многострочным.</summary>
-    private const int TextLength = 300;
+    /// <summary>
+    /// [fix(form-validation)] Предел строки, после которого поле показывается многострочным:
+    /// поднят до 501, чтобы поля string500 (Country «Страна», DocumentName и др.) оставались однострочными.
+    /// </summary>
+    private const int TextLength = 501;
 
     /// <summary>Заголовок раздела, если в схеме нет <c>xs:documentation</c>.</summary>
     private const string DefaultSectionTitle = "Данные документа";
@@ -211,6 +214,20 @@ internal static class SchemaFieldCatalog
                 // Сложный элемент — не поле: значения несут его потомки и атрибуты.
                 var children = new List<string>(names) { name };
 
+                // [fix(form-validation)] Для mixed="true" (tTextBlockWithLinks, tCell) и simpleContent с атрибутами (tSRO)
+                // добавляем текстовое поле содержимого элемента (#text), иначе в форме некуда ввести текст абзаца/ячейки.
+                if (complex.IsMixed || complex.ContentType == XmlSchemaContentType.TextOnly)
+                {
+                    MixedTextField(
+                        element,
+                        complex,
+                        $"{path}/#text",
+                        fieldId,
+                        [.. children, "#text"],
+                        section,
+                        required: false);
+                }
+
                 foreach (var attribute in complex.AttributeUses.Values.OfType<XmlSchemaAttribute>())
                 {
                     // [fix(form-validation)] Используем NameOf(attribute): у ref-атрибутов attribute.Name == null, имя живёт в QualifiedName.Name.
@@ -227,11 +244,12 @@ internal static class SchemaFieldCatalog
                         isRequired && attribute.Use == XmlSchemaUse.Required);
                 }
 
-                // [fix(form-validation)] Ветки многовариантного xs:choice (кроме ObjectDescription, где ветку выбирает objectKind)
-                // не должны помечать все альтернативы одновременно обязательными.
-                var isObjectChoiceParent = string.Equals(name, "ObjectDescription", StringComparison.OrdinalIgnoreCase);
-                foreach (var (child, inMultiChoice) in ChildrenWithChoice(complex))
-                    Walk(child, path, fieldId, children, section, depth + 1, inMultiChoice && !isObjectChoiceParent ? false : isRequired);
+                // [fix(form-validation)] Универсальная обработка xs:choice без хардкода имён элементов:
+                // в повторяющемся xs:choice (maxOccurs > 1, например FinanceSource/DesignerNote) ветки не могут быть
+                // все одновременно обязательными; в одиночном xs:choice обязательность сохраняется внутри каждой ветки,
+                // а на уровне проверки/сборки неактивные ветки отфильтровываются обобщённым SchemaChoiceResolver.
+                foreach (var (child, inRepeatableChoice) in ChildrenWithChoice(complex))
+                    Walk(child, path, fieldId, children, section, depth + 1, inRepeatableChoice ? false : isRequired);
 
                 return;
             }
@@ -299,10 +317,61 @@ internal static class SchemaFieldCatalog
                     dictionary: dictionary,
                     format: FormatOf(type, name),
                     hint: hint is { Length: > 0 } ? Trim(hint, SchemaField.HintMaxLength) : null,
-                    group: parentFieldId.Length > 0 ? Trim(parentFieldId) : null,
+                    // [fix(form-validation)] Усекаем Group строго до GroupMaxLength (100), а не LabelMaxLength (300),
+                    // иначе глубокие поля (ObjectPart/TechnicalEconomicIndicators, ForeignOrganization/Address) молча отбрасывались DomainException.
+                    group: parentFieldId.Length > 0 ? Trim(parentFieldId, SchemaField.GroupMaxLength) : null,
                     xmlPath: path,
                     min: min,
                     max: max,
+                    maxLength: limit));
+            }
+            catch (DomainException exception)
+            {
+                Warn($"Поле «{Trim(path)}» не сохранено: {exception.Message}");
+            }
+        }
+
+        /// <summary>
+        /// [fix(form-validation)] Текстовое содержимое mixed="true" или simpleContent-элемента (#text).
+        /// </summary>
+        public void MixedTextField(
+            XmlSchemaElement element,
+            XmlSchemaComplexType complex,
+            string path,
+            string parentFieldId,
+            IReadOnlyList<string> names,
+            string section,
+            bool required)
+        {
+            if (path.Length > SchemaPackage.MaxPathLength)
+                return;
+
+            if (_fields.Count >= SchemaPackage.MaxFields)
+                return;
+
+            var name = NameOf(element);
+            var baseType = complex.BaseXmlSchemaType;
+            var limit = Limit(baseType);
+            var label = Trim(Label(element) ?? Humanize(name));
+            var fieldId = Unique(string.Join('.', names));
+            var kind = complex.IsMixed
+                ? FieldKind.Text
+                : KindOf(baseType, isReference: false, limit);
+            var hint = BuildHint(baseType, name);
+
+            try
+            {
+                _fields.Add(SchemaField.Define(
+                    fieldId,
+                    section,
+                    label,
+                    kind,
+                    required,
+                    _fields.Count + 1,
+                    format: FormatOf(baseType, name),
+                    hint: hint is { Length: > 0 } ? Trim(hint, SchemaField.HintMaxLength) : null,
+                    group: parentFieldId.Length > 0 ? Trim(parentFieldId, SchemaField.GroupMaxLength) : null,
+                    xmlPath: path,
                     maxLength: limit));
             }
             catch (DomainException exception)
@@ -398,28 +467,30 @@ internal static class SchemaFieldCatalog
         }
     }
 
-    /// <summary>Потомки сложного типа с признаком вхождения в многовариантный xs:choice.</summary>
-    private static IEnumerable<(XmlSchemaElement Element, bool InMultiChoice)> ChildrenWithChoice(XmlSchemaComplexType type) =>
+    /// <summary>Потомки сложного типа с признаком вхождения в повторяющийся многовариантный xs:choice (maxOccurs &gt; 1).</summary>
+    private static IEnumerable<(XmlSchemaElement Element, bool InRepeatableChoice)> ChildrenWithChoice(XmlSchemaComplexType type) =>
         type.ContentTypeParticle is null
             ? Enumerable.Empty<(XmlSchemaElement, bool)>()
-            : ElementsWithChoice(type.ContentTypeParticle, inMultiChoice: false);
+            : ElementsWithChoice(type.ContentTypeParticle, inRepeatableChoice: false);
 
-    private static IEnumerable<(XmlSchemaElement Element, bool InMultiChoice)> ElementsWithChoice(
+    private static IEnumerable<(XmlSchemaElement Element, bool InRepeatableChoice)> ElementsWithChoice(
         XmlSchemaParticle particle,
-        bool inMultiChoice)
+        bool inRepeatableChoice)
     {
         switch (particle)
         {
             case XmlSchemaElement element:
-                yield return (element, inMultiChoice);
+                yield return (element, inRepeatableChoice);
                 break;
 
             case XmlSchemaChoice choice:
             {
-                var multi = choice.Items.Count > 1;
+                var repeatable = choice.Items.Count > 1
+                    && (choice.MaxOccurs > 1
+                        || string.Equals(choice.MaxOccursString, "unbounded", StringComparison.OrdinalIgnoreCase));
                 foreach (var item in choice.Items.OfType<XmlSchemaParticle>())
                 {
-                    foreach (var pair in ElementsWithChoice(item, inMultiChoice || multi))
+                    foreach (var pair in ElementsWithChoice(item, inRepeatableChoice || repeatable))
                         yield return pair;
                 }
                 break;
@@ -428,7 +499,7 @@ internal static class SchemaFieldCatalog
             case XmlSchemaGroupBase group:
                 foreach (var item in group.Items.OfType<XmlSchemaParticle>())
                 {
-                    foreach (var pair in ElementsWithChoice(item, inMultiChoice))
+                    foreach (var pair in ElementsWithChoice(item, inRepeatableChoice))
                         yield return pair;
                 }
                 break;
@@ -470,10 +541,15 @@ internal static class SchemaFieldCatalog
         && ((annotated is XmlSchemaElement element && !string.IsNullOrWhiteSpace(element.DefaultValue))
             || label.Contains("версии схемы", StringComparison.OrdinalIgnoreCase));
 
+    // [fix(form-validation)] Дефолтные диапазоны по спецификации Минстроя (координаты, доля финансирования %, дата TDate).
     private static decimal? DefaultMinFor(string name) => name.ToLowerInvariant() switch
     {
         "latitude" => -90m,
         "longitude" => -180m,
+        "sourceratio" => 0m,
+        "month" => 1m,
+        "day" => 1m,
+        "year" => 1900m,
         _ => null,
     };
 
@@ -481,6 +557,10 @@ internal static class SchemaFieldCatalog
     {
         "latitude" => 90m,
         "longitude" => 180m,
+        "sourceratio" => 100m,
+        "month" => 12m,
+        "day" => 31m,
+        "year" => 2100m,
         _ => null,
     };
 
@@ -502,8 +582,24 @@ internal static class SchemaFieldCatalog
                 ? "Код классификатора (например, 01.01.001)"
                 : $"{baseHint} (формат 01.01.001)";
 
+        if (string.Equals(typeName, "tElectronicBudgetObjectCode", StringComparison.OrdinalIgnoreCase))
+            return string.IsNullOrWhiteSpace(baseHint)
+                ? "18 цифр (код объекта в системе «Электронный бюджет»)"
+                : $"{baseHint} (18 цифр)";
+
+        if (string.Equals(typeName, "tOrgINN", StringComparison.OrdinalIgnoreCase))
+            return "10 цифр (ИНН организации)";
+
+        if (string.Equals(typeName, "tOrgKPP", StringComparison.OrdinalIgnoreCase))
+            return "9 цифр (КПП организации)";
+
         if (string.Equals(name, "FileChecksum", StringComparison.OrdinalIgnoreCase))
             return "Контрольная сумма файла — 32 hex-символа (MD5)";
+
+        if (string.Equals(name, "SourceRatio", StringComparison.OrdinalIgnoreCase))
+            return string.IsNullOrWhiteSpace(baseHint)
+                ? "Доля финансирования в процентах (от 0 до 100)"
+                : $"{baseHint} (от 0 до 100%)";
 
         return baseHint;
     }
@@ -655,7 +751,7 @@ internal static class SchemaFieldCatalog
         return null;
     }
 
-    /// <summary>Граница числа: <c>xs:minInclusive</c> и <c>xs:maxInclusive</c> по цепочке.</summary>
+    /// <summary>Граница числа: <c>xs:minInclusive</c>/<c>xs:maxInclusive</c> по цепочке и встроенные XSD-границы.</summary>
     private static decimal? Bound(XmlSchemaType? type, bool inclusive)
     {
         foreach (var restriction in Restrictions(type))
@@ -667,6 +763,17 @@ internal static class SchemaFieldCatalog
             if (value is not null
                 && decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out var bound))
                 return bound;
+        }
+
+        // [fix(form-validation)] Встроенные нижние границы XSD-типов (positiveInteger >= 1, unsigned* >= 0).
+        if (inclusive)
+        {
+            return BuiltIn(type).ToLowerInvariant() switch
+            {
+                "positiveinteger" => 1m,
+                "nonnegativeinteger" or "unsignedlong" or "unsignedint" or "unsignedshort" or "unsignedbyte" => 0m,
+                _ => null,
+            };
         }
 
         return null;
@@ -768,6 +875,13 @@ internal static class SchemaFieldCatalog
         if (normalized.EndsWith("inn", StringComparison.Ordinal)
             || normalized.EndsWith("инн", StringComparison.Ordinal))
             return "inn";
+
+        // [fix(form-validation)] Поддержка формата email (tEmail и поля электронной почты).
+        var typeName = type?.QualifiedName.Name ?? string.Empty;
+        if (string.Equals(typeName, "tEmail", StringComparison.OrdinalIgnoreCase)
+            || normalized.Contains("email", StringComparison.Ordinal)
+            || normalized.Contains("элпочт", StringComparison.Ordinal))
+            return "email";
 
         return null;
     }

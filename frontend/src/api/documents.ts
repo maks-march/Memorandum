@@ -291,6 +291,18 @@ export async function getDocumentDetails(documentId: number): Promise<ApiResult<
   return { ok: true, data: mapDetails(result.data) };
 }
 
+export async function updateDocument(
+  documentId: number,
+  patch: { title?: string; responsibleUserId?: number | null }
+): Promise<ApiResult<DocumentDetails>> {
+  const res = await apiMutate<BackendDocumentDetailsDto>(
+    `/api/v1/documents/${documentId}`,
+    { method: 'PATCH', jsonBody: patch }
+  );
+  if (!res.ok) return res;
+  return { ok: true, data: mapDetails(res.data) };
+}
+
 export async function createDocument(
   projectId: number,
   input: { title: string; schemaCode: string; kind?: string }
@@ -322,14 +334,24 @@ export async function createDocument(
   };
 }
 
+export interface ImportDocumentOptions {
+  title?: string;
+  schemaCode?: string;
+  kind?: string;
+}
+
 export async function importDocumentXml(
   projectId: number,
   file: File,
-  title?: string
+  options?: string | ImportDocumentOptions
 ): Promise<{ ok: true; data: ImportDocumentResult } | ImportDocumentError> {
+  const opts: ImportDocumentOptions =
+    typeof options === 'string' ? { title: options } : (options ?? {});
   const formData = new FormData();
   formData.append('file', file);
-  if (title?.trim()) formData.append('title', title.trim());
+  if (opts.title?.trim()) formData.append('title', opts.title.trim());
+  if (opts.schemaCode?.trim()) formData.append('schemaCode', opts.schemaCode.trim());
+  if (opts.kind?.trim()) formData.append('kind', opts.kind.trim());
 
   const res = await apiMutate<BackendImportDto>(
     `/api/v1/projects/${projectId}/documents/import`,

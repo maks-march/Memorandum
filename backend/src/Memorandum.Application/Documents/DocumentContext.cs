@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Memorandum.Application.Documents.Xml;
 using Memorandum.Domain.Documents;
 
 namespace Memorandum.Application.Documents;
@@ -16,6 +17,7 @@ internal sealed class DocumentContext
 {
     private readonly IReadOnlyDictionary<string, JsonElement> _sections;
     private readonly IReadOnlyDictionary<string, Domain.Schemas.SchemaField> _fields;
+    private readonly CompiledSchema? _compiled;
 
     private DocumentContext(
         IReadOnlyDictionary<string, JsonElement> sections,
@@ -23,7 +25,8 @@ internal sealed class DocumentContext
         DocumentObjectSnapshot snapshot,
         IReadOnlyCollection<DocumentParticipant> participants,
         IReadOnlyCollection<DocumentAttachment> attachments,
-        Domain.Projects.ObjectKind? activeObjectKind)
+        Domain.Projects.ObjectKind? activeObjectKind,
+        CompiledSchema? compiled)
     {
         _sections = sections;
         _fields = fields;
@@ -31,6 +34,7 @@ internal sealed class DocumentContext
         Participants = participants;
         Attachments = attachments;
         ActiveObjectKind = activeObjectKind;
+        _compiled = compiled;
     }
 
     public DocumentObjectSnapshot Snapshot { get; }
@@ -49,6 +53,7 @@ internal sealed class DocumentContext
         Document? document,
         string? dataJson,
         Domain.Schemas.SchemaVersion? schema = null,
+        CompiledSchema? compiled = null,
         Domain.Projects.ObjectKind? activeObjectKind = null)
     {
         var snapshot = document?.Object ?? DocumentObjectSnapshot.Empty;
@@ -63,8 +68,17 @@ internal sealed class DocumentContext
             snapshot,
             participants,
             attachments,
-            activeObjectKind ?? document?.Object.ObjectKind);
+            activeObjectKind ?? document?.Object.ObjectKind,
+            compiled);
     }
+
+    /// <summary>Перегрузка совместимости для тестов, передающих activeObjectKind четвёртым аргументом.</summary>
+    public static DocumentContext Create(
+        Document? document,
+        string? dataJson,
+        Domain.Schemas.SchemaVersion? schema,
+        Domain.Projects.ObjectKind? activeObjectKind) =>
+        Create(document, dataJson, schema, compiled: null, activeObjectKind: activeObjectKind);
 
     /// <summary>Значение поля раздела: <c>tep.area</c> ищется и по короткому имени.</summary>
     public string? Text(string fieldId)
@@ -115,6 +129,20 @@ internal sealed class DocumentContext
     {
         _sections.TryGetValue(field.Section, out var data);
         return DocumentFields.HasValue(data, field.Section, field);
+    }
+
+    /// <summary>[fix(form-validation)] Все заполненные значения поля (включая элементы повторяемых массивов).</summary>
+    public IReadOnlyList<string> Values(Domain.Schemas.SchemaField field)
+    {
+        _sections.TryGetValue(field.Section, out var data);
+        return DocumentFields.TryGetValues(data, field.Section, field, out var values) ? values : [];
+    }
+
+    /// <summary>[fix(form-validation)] Все JSON-экземпляры контейнера по точечному пути (для универсальных правил xs:choice).</summary>
+    public IReadOnlyList<JsonElement> GetContainerInstances(string sectionCode, string containerDotPath)
+    {
+        _sections.TryGetValue(sectionCode, out var data);
+        return DocumentFields.GetContainerInstances(data, sectionCode, containerDotPath);
     }
 
     /// <summary>Число из поля: сумма, граница диапазона.</summary>
@@ -177,7 +205,7 @@ internal sealed class DocumentContext
         foreach (var field in _fields.Values.Where(field => !string.IsNullOrWhiteSpace(field.Dictionary)))
         {
             _sections.TryGetValue(field.Section, out var data);
-            if (ObjectDescriptionScope.IsInactiveBranch(field, ActiveObjectKind, data))
+            if (ObjectDescriptionScope.IsInactiveBranch(field, ActiveObjectKind, data, _compiled, field.Section))
                 continue;
 
             if (!DocumentFields.TryGetValues(data, field.Section, field, out var values))
@@ -197,7 +225,7 @@ internal sealed class DocumentContext
         foreach (var field in _fields.Values)
         {
             _sections.TryGetValue(field.Section, out var data);
-            if (!ObjectDescriptionScope.IsInactiveBranch(field, ActiveObjectKind, data))
+            if (!ObjectDescriptionScope.IsInactiveBranch(field, ActiveObjectKind, data, _compiled, field.Section))
                 yield return field;
         }
     }
