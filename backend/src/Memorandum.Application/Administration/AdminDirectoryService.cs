@@ -1,5 +1,6 @@
 using Memorandum.Application.Abstractions;
 using Memorandum.Application.Common;
+using Memorandum.Application.Documents.Xml;
 using Memorandum.Domain.Admin;
 using Memorandum.Domain.Common;
 using Memorandum.Domain.Documents;
@@ -25,7 +26,8 @@ public sealed class AdminDirectoryService(
     IAdminLogRepository logs,
     ICurrentUser currentUser,
     IUnitOfWork unitOfWork,
-    TimeProvider timeProvider) : IAdminDirectoryService
+    TimeProvider timeProvider,
+    SchemaSetCache? schemaSets = null) : IAdminDirectoryService
 {
     public async Task<Result<AdminStatsDto>> GetStatsAsync(CancellationToken cancellationToken = default)
     {
@@ -149,7 +151,9 @@ public sealed class AdminDirectoryService(
 
     public async Task<Result> RemoveMemberAsync(long userId, CancellationToken cancellationToken = default)
     {
-        Guard.PositiveId(userId, "Сотрудник");
+        // [fix(audit-2026-12-26)] Возвращаем 404 вместо 500 при userId <= 0.
+        if (userId <= 0)
+            return Result.Failure(Error.NotFound("Сотрудник организации", userId));
 
         var forbidden = await EnsureServiceAdminAsync(cancellationToken);
 
@@ -230,7 +234,9 @@ public sealed class AdminDirectoryService(
         bool isActive,
         CancellationToken cancellationToken = default)
     {
-        Guard.PositiveId(userId, "Пользователь");
+        // [fix(audit-2026-12-26)] Возвращаем 404 вместо 500 при userId <= 0.
+        if (userId <= 0)
+            return Result<AdminUserDto>.Failure(Error.NotFound("Пользователь", userId));
 
         var forbidden = await EnsureServiceAdminAsync(cancellationToken);
 
@@ -312,17 +318,31 @@ public sealed class AdminDirectoryService(
             return Result.Failure(Error.FromDomainException(exception));
         }
 
-        // [fix(backend-schema-delete)] Выполняем очистку soft-deleted документов / document_checks и удаление схемы
-        // в одной транзакции: если активных документов 0, но ранее были проверки удалённых документов, DELETE
-        // больше не падает с HTTP 500 (23503 fk_document_checks_schema_versions / fk_documents_schema_versions).
-        var saved = await unitOfWork.ExecuteInTransactionAsync(async token =>
-        {
-            await schemas.PurgeDeletedReferencesAsync(version.Id, token);
-            schemas.Remove(version);
-            return await unitOfWork.TrySaveAsync(token);
-        }, cancellationToken);
+        // [fix(audit-2026-12-26)] Нельзя удалять схему, если у активных документов остались проверки/XML-артефакты по ней.
+        if (await schemas.HasActiveDocumentChecksAsync(version.Id, cancellationToken))
+            return Result.Failure(Error.Business(
+                ErrorCodes.SchemaInUse,
+                $"По версии {version.Code} есть сохранённые проверки активных документов: удаление запрещено."));
 
-        return saved.IsSuccess ? Result.Success() : Result.Failure(saved.Error);
+        // [fix(backend-schema-delete)] + [fix(audit-2026-12-26)] Выполняем очистку soft-deleted ссылок и удаление схемы
+        // атомарно: используем SaveChangesAsync внутри ExecuteInTransactionAsync, чтобы при сбое откатывалась вся транзакция.
+        try
+        {
+            await unitOfWork.ExecuteInTransactionAsync(async token =>
+            {
+                await schemas.PurgeDeletedReferencesAsync(version.Id, token);
+                schemas.Remove(version);
+                await unitOfWork.SaveChangesAsync(token);
+                return true;
+            }, cancellationToken);
+        }
+        catch (DomainException exception)
+        {
+            return Result.Failure(Error.FromDomainException(exception));
+        }
+
+        schemaSets?.Invalidate(version.Code);
+        return Result.Success();
     }
 
     public async Task<Result<AdminPageDto<AdminAuditEntryDto>>> GetAuditAsync(

@@ -105,6 +105,42 @@ describe('Domain API adapters & formatters', () => {
     expect(form.get('effectiveTo')).toBe('2027-01-15T00:00:00Z');
   });
 
+  it('createProject разворачивает ответ ProjectDetailsHttpResponse ({ project, documents }) и возвращает реальный id', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(
+        {
+          project: {
+            id: 77,
+            name: 'ЖК Тестовый',
+            objectName: 'Жилой дом',
+            workType: 'Construction',
+            objectKind: 'NonIndustrial',
+            addressText: 'г. Москва',
+            isArchived: false,
+            documentsCount: 0,
+            createdAt: '2026-12-26T10:00:00Z',
+          },
+          documents: { total: 0, draft: 0, verified: 0, hasErrors: 0, archived: 0 },
+        },
+        201
+      )
+    );
+
+    const res = await createProject({
+      name: 'ЖК Тестовый',
+      objectName: 'Жилой дом',
+      addressText: 'г. Москва',
+      workType: 'Строительство',
+    });
+
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.data.id).toBe(77);
+      expect(res.data.name).toBe('ЖК Тестовый');
+      expect(res.data.workType).toBe('Строительство');
+    }
+  });
+
   it('formatDateRu и formatFileSizeRu форматируют значения по-русски', () => {
     expect(formatDateRu('2026-06-11T00:00:00Z')).toMatch(/11\.06\.2026/);
     expect(formatDateRu(null)).toBe('—');

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   archiveDocument,
@@ -9,6 +9,7 @@ import {
   type DocumentItem,
   type DocumentStatus,
 } from '@/api';
+import { useDashboardUser } from '@/components/layout/DashboardLayout/DashboardLayout';
 import { STATUS_LABELS } from '@/pages/DocumentsPage/documentHelpers';
 import styles from './AdminPage.module.css';
 
@@ -29,7 +30,11 @@ export const AdminDocumentsTab: React.FC<AdminDocumentsTabProps> = React.memo(({
   onActionError,
 }) => {
   const navigate = useNavigate();
+  const currentUser = useDashboardUser();
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const pageSize = 20;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -43,36 +48,45 @@ export const AdminDocumentsTab: React.FC<AdminDocumentsTabProps> = React.memo(({
   const [deletingDoc, setDeletingDoc] = useState(false);
 
   const menuAnchorRef = useRef<HTMLTableCellElement | null>(null);
+  const menuPopupRef = useRef<HTMLDivElement | null>(null);
   const deleteDocDialogRef = useRef<HTMLDialogElement | null>(null);
 
   useEffect(() => {
-    let active = true;
-    const timer = window.setTimeout(async () => {
-      setLoading(true);
-      setError(null);
-      const res = await getAdminDocuments({
-        q: search,
-        orgId: orgFilter !== 'all' ? Number(orgFilter) : undefined,
-        status: statusFilter !== 'all' ? statusFilter : undefined,
-        schemaCode: schemaFilter !== 'all' ? schemaFilter : undefined,
-        sort,
-        pageSize: 50,
-      });
-      if (!active) return;
-      if (res.ok) {
-        setDocuments(res.data.items);
-      } else {
-        setDocuments([]);
-        setError(res.error);
-      }
-      setLoading(false);
+    setPage(1);
+  }, [search, orgFilter, statusFilter, schemaFilter, sort]);
+
+  const fetchDocuments = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    const res = await getAdminDocuments({
+      q: search,
+      orgId: orgFilter !== 'all' ? Number(orgFilter) : undefined,
+      status: statusFilter !== 'all' ? statusFilter : undefined,
+      schemaCode: schemaFilter !== 'all' ? schemaFilter : undefined,
+      sort,
+      page,
+      pageSize,
+    });
+    if (res.ok) {
+      setDocuments(res.data.items);
+      setTotal(res.data.total);
+    } else {
+      setDocuments([]);
+      setTotal(0);
+      setError(res.error);
+    }
+    setLoading(false);
+  }, [search, orgFilter, statusFilter, schemaFilter, sort, page]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void fetchDocuments();
     }, 150);
 
     return () => {
-      active = false;
       window.clearTimeout(timer);
     };
-  }, [search, orgFilter, statusFilter, schemaFilter, sort]);
+  }, [fetchDocuments]);
 
   useEffect(() => {
     if (openMenuDocId === null) return;
@@ -84,12 +98,35 @@ export const AdminDocumentsTab: React.FC<AdminDocumentsTabProps> = React.memo(({
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpenMenuDocId(null);
     };
+    const handleViewport = () => setOpenMenuDocId(null);
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleEsc);
+    window.addEventListener('scroll', handleViewport, true);
+    window.addEventListener('resize', handleViewport);
     return () => {
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleEsc);
+      window.removeEventListener('scroll', handleViewport, true);
+      window.removeEventListener('resize', handleViewport);
     };
+  }, [openMenuDocId]);
+
+  useLayoutEffect(() => {
+    if (openMenuDocId === null) return;
+    const anchor = menuAnchorRef.current?.querySelector('button');
+    const menu = menuPopupRef.current;
+    if (!anchor || !menu) return;
+    const btnRect = anchor.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    const margin = 8;
+    const spaceBelow = window.innerHeight - btnRect.bottom - margin;
+    const top =
+      spaceBelow < menuRect.height && btnRect.top > menuRect.height + margin
+        ? btnRect.top - menuRect.height - 4
+        : btnRect.bottom + 4;
+    const right = Math.max(margin, window.innerWidth - btnRect.right);
+    menu.style.top = `${Math.max(margin, top)}px`;
+    menu.style.right = `${right}px`;
   }, [openMenuDocId]);
 
   useEffect(() => {
@@ -134,13 +171,7 @@ export const AdminDocumentsTab: React.FC<AdminDocumentsTabProps> = React.memo(({
       onActionError(res.error);
       return;
     }
-    setDocuments((prev) =>
-      prev.map((d) =>
-        d.id === doc.id
-          ? { ...d, status: doc.status === 'archived' ? 'draft' : 'archived' }
-          : d
-      )
-    );
+    await fetchDocuments();
   };
 
   const handleConfirmDelete = async () => {
@@ -155,7 +186,7 @@ export const AdminDocumentsTab: React.FC<AdminDocumentsTabProps> = React.memo(({
       onActionError(res.error);
       return;
     }
-    setDocuments((prev) => prev.filter((d) => d.id !== targetId));
+    await fetchDocuments();
   };
 
   return (
@@ -328,62 +359,76 @@ export const AdminDocumentsTab: React.FC<AdminDocumentsTabProps> = React.memo(({
                         </svg>
                       </button>
 
-                      {isOpen && (
-                        <div className={styles.rowMenu} role="menu">
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className={styles.rowMenuItem}
-                            onClick={() => {
-                              setOpenMenuDocId(null);
-                              navigate(`/documents/${doc.id}/preview`);
-                            }}
-                          >
-                            Открыть
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className={styles.rowMenuItem}
-                            onClick={() => {
-                              setOpenMenuDocId(null);
-                              navigate(`/documents/${doc.id}/edit`);
-                            }}
-                          >
-                            В редактор
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className={styles.rowMenuItem}
-                            onClick={() => {
-                              setOpenMenuDocId(null);
-                              navigate(`/documents/${doc.id}/versions`);
-                            }}
-                          >
-                            История версий
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className={`${styles.rowMenuItem} ${styles.rowMenuItemArchive}`}
-                            onClick={() => void handleArchiveToggle(doc)}
-                          >
-                            {doc.status === 'archived' ? 'Восстановить' : 'Архивировать'}
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className={`${styles.rowMenuItem} ${styles.rowMenuItemDelete}`}
-                            onClick={() => {
-                              setOpenMenuDocId(null);
-                              setPendingDeleteDoc(doc);
-                            }}
-                          >
-                            Удалить
-                          </button>
-                        </div>
-                      )}
+                      {isOpen && (() => {
+                        const isOwnOrg = Boolean(
+                          currentUser?.organizationName &&
+                            doc.organizationName === currentUser.organizationName
+                        );
+                        const crossOrgHint =
+                          'Документ принадлежит другой организации (изолирован по ТЗ)';
+                        return (
+                          <div ref={menuPopupRef} className={styles.rowMenu} role="menu">
+                            {!isOwnOrg ? (
+                              <span className={styles.rowMenuHint}>{crossOrgHint}</span>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className={styles.rowMenuItem}
+                                  onClick={() => {
+                                    setOpenMenuDocId(null);
+                                    navigate(`/documents/${doc.id}/preview`);
+                                  }}
+                                >
+                                  Открыть
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className={styles.rowMenuItem}
+                                  onClick={() => {
+                                    setOpenMenuDocId(null);
+                                    navigate(`/documents/${doc.id}/edit`);
+                                  }}
+                                >
+                                  В редактор
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className={styles.rowMenuItem}
+                                  onClick={() => {
+                                    setOpenMenuDocId(null);
+                                    navigate(`/documents/${doc.id}/versions`);
+                                  }}
+                                >
+                                  История версий
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className={`${styles.rowMenuItem} ${styles.rowMenuItemArchive}`}
+                                  onClick={() => void handleArchiveToggle(doc)}
+                                >
+                                  {doc.status === 'archived' ? 'Восстановить' : 'Архивировать'}
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className={`${styles.rowMenuItem} ${styles.rowMenuItemDelete}`}
+                                  onClick={() => {
+                                    setOpenMenuDocId(null);
+                                    setPendingDeleteDoc(doc);
+                                  }}
+                                >
+                                  Удалить
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
                   </tr>
                 );
@@ -392,6 +437,32 @@ export const AdminDocumentsTab: React.FC<AdminDocumentsTabProps> = React.memo(({
           </tbody>
         </table>
       </div>
+
+      {total > pageSize && (
+        <nav className={styles.paginationRow} aria-label="Страницы списка документов">
+          <span className={styles.paginationInfo}>
+            Страница {page} из {Math.max(1, Math.ceil(total / pageSize))} · всего {total}
+          </span>
+          <div className={styles.paginationControls}>
+            <button
+              type="button"
+              className={styles.secondaryPillSmall}
+              disabled={page <= 1 || loading}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              Назад
+            </button>
+            <button
+              type="button"
+              className={styles.secondaryPillSmall}
+              disabled={page >= Math.ceil(total / pageSize) || loading}
+              onClick={() => setPage((p) => p + 1)}
+            >
+              Далее
+            </button>
+          </div>
+        </nav>
+      )}
 
       <dialog
         ref={deleteDocDialogRef}

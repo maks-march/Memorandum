@@ -199,18 +199,41 @@ describe('DocumentEditorPage generic XSD choice & spec behavior', () => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const method = (init?.method ?? 'GET').toUpperCase();
       if (url.includes('/api/v1/auth/csrf')) return jsonResponse({ token: 'csrf-token' });
+      if (url.includes('/api/v1/schema-versions') && !url.includes('/form-manifest')) {
+        return jsonResponse([
+          {
+            code: '01.07',
+            title: 'Редакция 01.07',
+            effectiveFrom: '2026-01-01',
+            isDefault: true,
+            kind: 'explanatory-note',
+            kindTitle: 'Пояснительная записка',
+          },
+          {
+            code: '01.08',
+            title: 'Редакция 01.08',
+            effectiveFrom: '2026-06-01',
+            isDefault: false,
+            kind: 'explanatory-note',
+            kindTitle: 'Пояснительная записка',
+          },
+        ]);
+      }
       if (url.includes('/api/v1/documents/1/attachments')) return jsonResponse([]);
       if (url.includes('/api/v1/documents/1/checks')) return jsonResponse([]);
       if (url.includes('/api/v1/documents/1') && method === 'PATCH' && !url.includes('/object')) {
-        const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as { title?: string }) : {};
+        const body =
+          typeof init?.body === 'string'
+            ? (JSON.parse(init.body) as { title?: string; schemaCode?: string; kind?: string })
+            : {};
         return jsonResponse({
           document: {
             id: 1,
             projectId: 1,
             projectName: 'ЖК Северный',
             title: body.title ?? 'ПЗ №1',
-            schemaCode: '01.07',
-            kind: 'explanatory-note',
+            schemaCode: body.schemaCode ?? '01.07',
+            kind: body.kind ?? 'explanatory-note',
             status: 'draft',
             updatedAt: '2026-12-24T12:05:00Z',
           },
@@ -371,5 +394,55 @@ describe('DocumentEditorPage generic XSD choice & spec behavior', () => {
     await user.click(form.getByRole('button', { name: /^Текст/i }));
     const mixedArea = form.getByDisplayValue('Сметное примечание');
     expect(mixedArea.tagName).toBe('TEXTAREA');
+  });
+
+  it('поддерживает выбор XML-схемы, ссылку «История версий» и переход по xmlPath к составному блоку', async () => {
+    const user = userEvent.setup();
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    render(
+      <MemoryRouter initialEntries={['/documents/1/edit?section=construction&xmlPath=%2FConstruction%5B1%5D%2FDesignerNote%5B1%5D']}>
+        <Routes>
+          <Route path="/documents/:id/edit" element={<DocumentEditorPage />} />
+          <Route path="/documents/:id/versions" element={<div>История версий экран</div>} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(document.getElementById('section-construction')).not.toBeNull();
+    });
+
+    // Переход по xmlPath автоматически раскрывает блок «Примечание разработчика» и прокручивает к нему
+    await waitFor(() => {
+      const noteCard = document.getElementById('group-construction-DesignerNote');
+      expect(noteCard).not.toBeNull();
+      const toggleBtn = noteCard!.querySelector('button[aria-expanded]');
+      expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+      expect(scrollSpy).toHaveBeenCalled();
+    });
+
+    // В шапке метаданных есть выбор схемы и ссылка на историю версий
+    const schemaSelect = document.querySelector<HTMLSelectElement>('select[name="schemaCode"]');
+    expect(schemaSelect).not.toBeNull();
+    await user.selectOptions(schemaSelect!, 'explanatory-note::01.08');
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('/api/v1/documents/1'),
+        expect.objectContaining({
+          method: 'PATCH',
+          body: expect.stringContaining('"schemaCode":"01.08"'),
+        })
+      );
+    });
+
+    const historyLink = document.querySelector<HTMLAnchorElement>('a[href="/documents/1/versions"]');
+    expect(historyLink).not.toBeNull();
+    await user.click(historyLink!);
+    await waitFor(() => {
+      expect(document.body.textContent).toContain('История версий экран');
+    });
   });
 });

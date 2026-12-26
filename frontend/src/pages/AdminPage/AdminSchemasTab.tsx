@@ -246,7 +246,7 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
                     </div>
                   </td>
                   <td className={styles.td}>
-                    {formatDateRu(schema.publishedAt ?? schema.effectiveFrom)}
+                    {schema.publishedAt ? formatDateRu(schema.publishedAt) : '—'}
                   </td>
                   <td className={styles.td}>{formatDateRu(schema.effectiveFrom)}</td>
                   <td className={styles.td}>
@@ -313,9 +313,11 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
         <form onSubmit={handleSave} className={styles.dialogForm}>
           <div className={styles.dialogField}>
             <span className={styles.dialogLabel}>Доступность</span>
-            <div className={styles.segmentedSmall}>
+            <div className={styles.segmentedSmall} role="radiogroup" aria-label="Доступность схемы">
               <button
                 type="button"
+                role="radio"
+                aria-checked={!editPublic}
                 className={`${styles.segSmallBtn} ${!editPublic ? styles.segSmallBtnActive : ''}`}
                 onClick={() => setEditPublic(false)}
               >
@@ -323,6 +325,8 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
               </button>
               <button
                 type="button"
+                role="radio"
+                aria-checked={editPublic}
                 className={`${styles.segSmallBtn} ${editPublic ? styles.segSmallBtnActive : ''}`}
                 onClick={() => setEditPublic(true)}
               >

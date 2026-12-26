@@ -61,6 +61,7 @@ export const NewDocumentPage: React.FC = () => {
   }, [isViewer, navigate, numericProjectId]);
 
   useEffect(() => {
+    if (isViewer) return;
     let isMounted = true;
     getSchemaVersions().then((res) => {
       if (!isMounted) return;
@@ -80,7 +81,7 @@ export const NewDocumentPage: React.FC = () => {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [isViewer]);
 
   const projectDocsUrl =
     !Number.isNaN(numericProjectId) && numericProjectId > 0

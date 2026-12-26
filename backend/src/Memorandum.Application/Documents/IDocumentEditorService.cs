@@ -83,6 +83,13 @@ public interface IDocumentEditorService
         CreateVersionRequest request,
         CancellationToken cancellationToken = default);
 
+    /// <summary>[fix(versions-schema-xsd)] Обновить существующую версию текущим содержимым и схемой документа.</summary>
+    Task<Result<DocumentVersionDto>> UpdateVersionAsync(
+        long documentId,
+        int number,
+        UpdateVersionRequest request,
+        CancellationToken cancellationToken = default);
+
     /// <summary>История проверок документа: свежие первыми.</summary>
     Task<Result<IReadOnlyList<DocumentCheckDto>>> GetChecksAsync(
         long documentId,

@@ -52,5 +52,6 @@ public interface IProjectRepository : IRepository<Project>
     Task<int> CountDocumentsAsync(
         long projectId,
         IReadOnlyCollection<DocumentStatus>? statuses = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool includeDeleted = false);
 }

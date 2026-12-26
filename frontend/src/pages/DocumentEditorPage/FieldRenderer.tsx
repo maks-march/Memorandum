@@ -25,7 +25,7 @@ interface FieldRendererProps {
   repeatableLeaf?: boolean;
   attachments: DocumentAttachmentItem[];
   onChange: (nextValue: unknown) => void;
-  onUploadAttachment: (fieldId: string, file: File) => Promise<void>;
+  onUploadAttachment: (fieldId: string, file: File) => Promise<boolean | void>;
   onDeleteAttachment: (attachmentId: number) => Promise<void>;
 }
 
@@ -127,9 +127,10 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
 
     setUploading(true);
     try {
+      const uploaded = await onUploadAttachment(field.fieldId, file);
+      if (uploaded === false) return;
       const crc = await computeFileCrc32(file);
       setCrcMap((prev) => ({ ...prev, [file.name]: crc }));
-      await onUploadAttachment(field.fieldId, file);
       if (!value) {
         onChange(file.name);
       }
@@ -335,16 +336,18 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
   const effectiveMax =
     field.max ?? (leafLower === 'latitude' ? 90 : leafLower === 'longitude' ? 180 : undefined);
 
-  // Повторяемое листовое поле (например FunctionsFeatures.Text, Dependencies.DependsOnGUID)
-  if (repeatableLeaf && effectiveKind !== 'Reference') {
-    const listValues: string[] = Array.isArray(value)
-      ? value.map((v) => (v === null || v === undefined ? '' : String(v)))
+  // Повторяемое листовое поле (поддерживает String, Text, Number, Date и Reference)
+  if (repeatableLeaf) {
+    const listValues: Array<string | number> = Array.isArray(value)
+      ? value.map((v) =>
+          v === null || v === undefined ? '' : typeof v === 'number' ? v : String(v)
+        )
       : value !== undefined && value !== null && String(value).trim() !== ''
-        ? [String(value)]
+        ? [typeof value === 'number' ? value : String(value)]
         : [];
 
-    const updateItem = (idx: number, nextStr: string) => {
-      const next = listValues.map((item, i) => (i === idx ? nextStr : item));
+    const updateItem = (idx: number, nextVal: string | number) => {
+      const next = listValues.map((item, i) => (i === idx ? nextVal : item));
       onChange(next);
     };
 
@@ -364,30 +367,94 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
             {listValues.length === 0 ? (
               <div className={styles.inlineTableEmpty}>Значения не добавлены</div>
             ) : (
-              listValues.map((itemVal, idx) => (
-                <div key={idx} className={styles.repeatableLeafRow}>
-                  <input
-                    id={idx === 0 ? inputId : undefined}
-                    type="text"
-                    className={`${styles.textInput} ${errorText ? styles.inputError : ''}`}
-                    placeholder={isGuid ? 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx' : 'Введите значение'}
-                    value={itemVal}
-                    disabled={readOnly}
-                    aria-invalid={Boolean(errorText)}
-                    onChange={(e) => updateItem(idx, e.target.value)}
-                  />
-                  {!readOnly && (
-                    <button
-                      type="button"
-                      className={styles.trashButton}
-                      aria-label={`Удалить значение #${idx + 1}`}
-                      onClick={() => removeItem(idx)}
-                    >
-                      −
-                    </button>
-                  )}
-                </div>
-              ))
+              listValues.map((itemVal, idx) => {
+                const itemStr = String(itemVal);
+                return (
+                  <div key={idx} className={styles.repeatableLeafRow}>
+                    {effectiveKind === 'Reference' && dictOptions.length > 0 ? (
+                      <select
+                        id={idx === 0 ? inputId : undefined}
+                        className={`${styles.selectInput} ${errorText ? styles.inputError : ''}`}
+                        value={itemStr}
+                        disabled={readOnly || dictLoading}
+                        aria-invalid={Boolean(errorText)}
+                        onChange={(e) => updateItem(idx, e.target.value)}
+                      >
+                        <option value="">Ничего не выбрано</option>
+                        {dictOptions.map((opt) => (
+                          <option key={opt.code} value={opt.code}>
+                            {opt.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : effectiveKind === 'Text' ? (
+                      <textarea
+                        id={idx === 0 ? inputId : undefined}
+                        className={`${styles.textareaInput} ${errorText ? styles.inputError : ''}`}
+                        rows={2}
+                        placeholder="Введите текст"
+                        value={itemStr}
+                        disabled={readOnly}
+                        aria-invalid={Boolean(errorText)}
+                        onChange={(e) => updateItem(idx, e.target.value)}
+                      />
+                    ) : effectiveKind === 'Number' ? (
+                      <input
+                        id={idx === 0 ? inputId : undefined}
+                        type="number"
+                        step="any"
+                        min={effectiveMin}
+                        max={effectiveMax}
+                        className={`${styles.textInput} ${errorText ? styles.inputError : ''}`}
+                        placeholder="Введите число"
+                        value={itemStr}
+                        disabled={readOnly}
+                        aria-invalid={Boolean(errorText)}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (raw.trim() === '') {
+                            updateItem(idx, '');
+                          } else {
+                            const num = Number(raw);
+                            updateItem(idx, Number.isFinite(num) ? num : raw);
+                          }
+                        }}
+                      />
+                    ) : effectiveKind === 'Date' ? (
+                      <input
+                        id={idx === 0 ? inputId : undefined}
+                        type={field.format?.toLowerCase() === 'datetime' ? 'datetime-local' : 'date'}
+                        className={`${styles.textInput} ${errorText ? styles.inputError : ''}`}
+                        value={itemStr}
+                        disabled={readOnly}
+                        aria-invalid={Boolean(errorText)}
+                        onChange={(e) => updateItem(idx, e.target.value)}
+                      />
+                    ) : (
+                      <input
+                        id={idx === 0 ? inputId : undefined}
+                        type="text"
+                        className={`${styles.textInput} ${errorText ? styles.inputError : ''}`}
+                        placeholder={isGuid ? 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx' : 'Введите значение'}
+                        value={itemStr}
+                        disabled={readOnly}
+                        aria-invalid={Boolean(errorText)}
+                        onChange={(e) => updateItem(idx, e.target.value)}
+                      />
+                    )}
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        className={styles.trashButton}
+                        aria-label={`Удалить значение #${idx + 1}`}
+                        onClick={() => removeItem(idx)}
+                      >
+                        −
+                      </button>
+                    )}
+                  </div>
+                );
+              })
             )}
             {!readOnly && (
               <button type="button" className={styles.addSmallPill} onClick={addItem}>

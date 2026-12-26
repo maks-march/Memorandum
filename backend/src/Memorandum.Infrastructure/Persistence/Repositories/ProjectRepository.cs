@@ -93,11 +93,13 @@ public sealed class ProjectRepository(AppDbContext db) : EfRepository<Project>(d
     public Task<int> CountDocumentsAsync(
         long projectId,
         IReadOnlyCollection<DocumentStatus>? statuses = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool includeDeleted = false)
     {
+        // [fix(audit-2026-12-26)] Поддержка includeDeleted для защиты от каскадного удаления soft-deleted документов вместе с проектом.
         var documents = Db.Documents
             .AsNoTracking()
-            .Where(document => document.ProjectId == projectId && document.DeletedAt == null);
+            .Where(document => document.ProjectId == projectId && (includeDeleted || document.DeletedAt == null));
 
         if (statuses is { Count: > 0 })
             documents = documents.Where(document => statuses.Contains(document.Status));

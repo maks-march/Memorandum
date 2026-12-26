@@ -241,7 +241,9 @@ public sealed class ProjectCardService(
         long organizationId,
         CancellationToken cancellationToken)
     {
-        Guard.PositiveId(projectId, "Проект");
+        // [fix(audit-2026-12-26)] Возвращаем 404 вместо 500 при projectId <= 0.
+        if (projectId <= 0)
+            return Result<Project>.Failure(Error.NotFound("Проект", projectId));
 
         var project = await projects.GetForUpdateAsync(projectId, cancellationToken);
 
@@ -380,7 +382,8 @@ public sealed class ProjectCardService(
 
         // Документы хранят версии, проверки и XML: удалять их вместе с проектом
         // значит терять следы экспертизы. Сначала документы, потом проект.
-        var documents = await projects.CountDocumentsAsync(projectId, cancellationToken: cancellationToken);
+        // [fix(audit-2026-12-26)] Учитываем и soft-deleted документы, чтобы DELETE проекта не уничтожил их каскадом.
+        var documents = await projects.CountDocumentsAsync(projectId, cancellationToken: cancellationToken, includeDeleted: true);
 
         if (documents > 0)
             return Result.Failure(Error.Business(

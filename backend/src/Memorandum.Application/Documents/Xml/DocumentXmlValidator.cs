@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 using System.Xml.Schema;
@@ -32,7 +33,7 @@ public sealed record XmlValidationResult(
 /// занимает секунды, а проверок на документ — десятки. Сама валидация ограничена
 /// по времени (<see cref="Timeout"/>): зависший разбор не должен держать запрос.
 /// </remarks>
-public sealed class DocumentXmlValidator(SchemaSetCache cache)
+public sealed partial class DocumentXmlValidator(SchemaSetCache cache)
 {
     /// <summary>Предел времени на XSD-контур: дольше — замечание <c>xsd_timeout</c>.</summary>
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
@@ -71,19 +72,34 @@ public sealed class DocumentXmlValidator(SchemaSetCache cache)
             {
                 // [fix(backend-ci)] XDocument.Validate передаёт проблемный XElement/XAttribute в sender,
                 // тогда как args.Exception.SourceObject при проверке текста элемента часто бывает null.
+                // [fix(versions-schema-xsd)] Извлекаем информативную русскую причину из XSD-валидатора
+                // и определяем раздел/узел даже для составных блоков (например /Construction/DesignerNote).
                 document.Validate(compiled.Set, (sender, args) =>
                 {
                     var path = PathOf(sender, args.Exception);
+                    var rawMessage = args.Message ?? args.Exception?.Message ?? string.Empty;
+                    var issueCode = CodeOf(args.Exception, rawMessage);
+                    // [fix(audit-2026-12-26)] При ошибке «element 'Parent' has invalid child element 'Child'»
+                    // .NET XDocument.Validate передаёт в sender дочерний узел Child, а не контейнер Parent.
+                    // Поднимаемся к родителю Parent, чтобы верно перевести ожидаемые элементы в его контексте
+                    // и при единственном пропущенном обязательном элементе сразу направить «Перейти» на него.
+                    var effectivePath = AdjustPathForInvalidChild(path, issueCode, rawMessage);
+                    var target = ResolveTarget(schema!.Fields, effectivePath, rawMessage);
+                    var jumpTarget = ResolveExpectedJumpTarget(schema.Fields, effectivePath, issueCode, rawMessage) ?? target;
+                    var actual = ActualOf(sender, args.Exception);
+                    var message = BuildHumanMessage(
+                        issueCode,
+                        target,
+                        schema.Fields,
+                        actual,
+                        rawMessage);
 
-                    var code = CodeOf(args.Exception, args.Message);
-                    var field = FieldForPath(schema!.Fields, path);
                     issues.Add(Error(
-                        code,
-                        FriendlyMessage(code, field),
-                        path,
-                        ExpectedOf(sender, args.Exception),
-                        ActualOf(sender, args.Exception),
-                        field));
+                        issueCode,
+                        message,
+                        jumpTarget.XmlPath ?? target.XmlPath ?? path,
+                        jumpTarget.Field ?? target.Field,
+                        jumpTarget.SectionCode ?? target.SectionCode));
                 });
             }
             catch (XmlSchemaValidationException exception)
@@ -92,8 +108,8 @@ public sealed class DocumentXmlValidator(SchemaSetCache cache)
                     DocumentIssueCodes.XsdType,
                     exception.Message,
                     PathOf(exception),
-                    expected: null,
-                    actual: null));
+                    definition: null,
+                    fallbackSectionCode: null));
             }
         });
 
@@ -108,8 +124,8 @@ public sealed class DocumentXmlValidator(SchemaSetCache cache)
                         DocumentIssueCodes.XsdTimeout,
                         $"Проверка по схеме {code} не уложилась в {Timeout.TotalSeconds:0} с.",
                         path: null,
-                        expected: null,
-                        actual: null),
+                        definition: null,
+                        fallbackSectionCode: null),
                 ],
                 Error: null,
                 TimedOut: true);
@@ -121,35 +137,31 @@ public sealed class DocumentXmlValidator(SchemaSetCache cache)
             null);
     }
 
+    private sealed record ResolvedTarget(
+        SchemaField? Field,
+        string? SectionCode,
+        string? XmlPath,
+        string? NormalizedPath,
+        string? ElementName);
+
     private static DocumentCheckIssue Error(
         string code,
         string message,
         string? path,
-        string? expected,
-        string? actual,
-        SchemaField? definition = null) =>
-        new(
+        SchemaField? definition,
+        string? fallbackSectionCode)
+    {
+        var sectionCode = definition?.Section ?? fallbackSectionCode;
+        var truncated = message.Length <= 500 ? message : message[..499] + "…";
+        return new DocumentCheckIssue(
             DocumentIssueSeverity.Error,
             code,
-            Build(message, expected, actual),
-            section: definition is null ? null : DocumentSections.ParseCode(definition.Section),
+            truncated,
+            section: sectionCode is null ? null : DocumentSections.ParseCode(sectionCode),
             field: definition?.FieldId,
             DocumentContour.Xsd,
             definition?.XmlPath ?? path,
-            sectionCode: definition?.Section);
-
-    /// <summary>Сообщение с ожидаемым и фактическим значением: эксперту нужны оба.</summary>
-    private static string Build(string message, string? expected, string? actual)
-    {
-        var text = message;
-
-        if (expected is { Length: > 0 })
-            text += $" Ожидается: {expected}.";
-
-        if (actual is { Length: > 0 })
-            text += $" Получено: {actual}.";
-
-        return text.Length <= 500 ? text : text[..500];
+            sectionCode: sectionCode);
     }
 
     /// <summary>Адрес ошибки в XML: по нему фронт делает «Перейти».</summary>
@@ -191,34 +203,343 @@ public sealed class DocumentXmlValidator(SchemaSetCache cache)
         return string.Concat(segments);
     }
 
-    private static string FriendlyMessage(string code, SchemaField? field)
+    private static string? AdjustPathForInvalidChild(string? xmlPath, string issueCode, string rawMessage)
     {
-        var subject = field is null ? "Документ" : $"Поле «{field.Label}»";
-        return code switch
-        {
-            var value when value == DocumentIssueCodes.XsdUnexpected => $"{subject}: XML содержит элемент, которого нет в схеме.",
-            var value when value == DocumentIssueCodes.XsdIncomplete => $"{subject}: отсутствует обязательный элемент.",
-            var value when value == DocumentIssueCodes.XsdPattern => $"{subject}: значение не соответствует формату, заданному схемой.",
-            var value when value == DocumentIssueCodes.XsdEnum => $"{subject}: значение отсутствует в допустимом перечне схемы.",
-            var value when value == DocumentIssueCodes.XsdOrder => $"{subject}: нарушен порядок элементов, заданный схемой.",
-            _ => $"{subject}: значение не соответствует типу данных, заданному схемой.",
-        };
+        if (string.IsNullOrWhiteSpace(xmlPath) || issueCode != DocumentIssueCodes.XsdUnexpected)
+            return xmlPath;
+
+        var invalidChild = ExtractInvalidChildElement(rawMessage);
+        if (string.IsNullOrWhiteSpace(invalidChild))
+            return xmlPath;
+
+        var segments = xmlPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length < 2)
+            return xmlPath;
+
+        var lastRaw = segments[^1];
+        var lastName = lastRaw.Contains('[') ? lastRaw[..lastRaw.IndexOf('[')] : lastRaw;
+        if (!string.Equals(lastName, invalidChild, StringComparison.OrdinalIgnoreCase))
+            return xmlPath;
+
+        return "/" + string.Join('/', segments[..^1]);
     }
 
-    private static SchemaField? FieldForPath(IReadOnlyCollection<SchemaField> fields, string? xmlPath)
+    private static ResolvedTarget? ResolveExpectedJumpTarget(
+        IReadOnlyCollection<SchemaField> fields,
+        string? parentPath,
+        string issueCode,
+        string rawMessage)
     {
-        if (string.IsNullOrWhiteSpace(xmlPath)) return null;
-        static string Normalize(string path) => "/" + string.Join('/', path.Split('/', StringSplitOptions.RemoveEmptyEntries)
-            .Select(segment => segment.Contains('[') ? segment[..segment.IndexOf('[')] : segment));
-        var normalized = Normalize(xmlPath);
-        var exact = fields.FirstOrDefault(field => field.XmlPath is { Length: > 0 } path
-            && string.Equals(Normalize(path), normalized, StringComparison.OrdinalIgnoreCase));
-        if (exact is not null) return exact;
-        var parents = fields.Where(field => field.XmlPath is { Length: > 0 } path
-                && Normalize(path).StartsWith(normalized + "/", StringComparison.OrdinalIgnoreCase))
-            .ToArray();
-        return parents.Length == 1 ? parents[0] : null;
+        if (string.IsNullOrWhiteSpace(parentPath)
+            || (issueCode != DocumentIssueCodes.XsdUnexpected && issueCode != DocumentIssueCodes.XsdIncomplete))
+            return null;
+
+        var expected = ExtractExpectedElements(rawMessage);
+        if (expected.Length != 1)
+            return null;
+
+        var candidatePath = $"{NormalizePath(parentPath)}/{expected[0]}";
+        var resolved = ResolveTarget(fields, candidatePath, string.Empty);
+        return resolved.SectionCode is not null ? resolved : null;
     }
+
+    private static string NormalizePath(string path) =>
+        "/" + string.Join('/', path.Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Select(segment => segment.Contains('[') ? segment[..segment.IndexOf('[')] : segment));
+
+    /// <summary>
+    /// [fix(versions-schema-xsd)] Сопоставляет XPath ошибки с полем или составным блоком каталога,
+    /// всегда определяя SectionCode (чтобы кнопка «Перейти» и колонка «Раздел» работали для любых узлов).
+    /// </summary>
+    private static ResolvedTarget ResolveTarget(
+        IReadOnlyCollection<SchemaField> fields,
+        string? xmlPath,
+        string rawMessage)
+    {
+        if (string.IsNullOrWhiteSpace(xmlPath))
+            return new ResolvedTarget(null, null, null, null, null);
+
+        var normalized = NormalizePath(xmlPath);
+        var lastSegment = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+
+        // 1. Точное совпадение с листовым полем или атрибутом.
+        var exact = fields.FirstOrDefault(field => field.XmlPath is { Length: > 0 } path
+            && string.Equals(NormalizePath(path), normalized, StringComparison.OrdinalIgnoreCase));
+        if (exact is not null)
+            return new ResolvedTarget(exact, exact.Section, exact.XmlPath, normalized, lastSegment);
+
+        // 2. Смешанное текстовое содержимое элемента (например .../Text -> .../Text/#text).
+        var mixedText = fields.FirstOrDefault(field => field.XmlPath is { Length: > 0 } path
+            && string.Equals(NormalizePath(path), normalized + "/#text", StringComparison.OrdinalIgnoreCase));
+        if (mixedText is not null && !rawMessage.Contains("incomplete content", StringComparison.OrdinalIgnoreCase)
+            && !rawMessage.Contains("invalid child element", StringComparison.OrdinalIgnoreCase))
+            return new ResolvedTarget(mixedText, mixedText.Section, mixedText.XmlPath, normalized, lastSegment);
+
+        // 3. Отсутствующий обязательный атрибут у элемента.
+        var missingAttr = ExtractMissingAttribute(rawMessage);
+        if (missingAttr is { Length: > 0 })
+        {
+            var attrField = fields.FirstOrDefault(field => field.XmlPath is { Length: > 0 } path
+                && string.Equals(NormalizePath(path), $"{normalized}/@{missingAttr}", StringComparison.OrdinalIgnoreCase));
+            if (attrField is not null)
+                return new ResolvedTarget(attrField, attrField.Section, attrField.XmlPath, $"{normalized}/@{missingAttr}", $"@{missingAttr}");
+        }
+
+        // 4. Составной контейнер (например /Construction/DesignerNote): находим раздел и дочерние поля.
+        var descendants = fields.Where(field => field.XmlPath is { Length: > 0 } path
+                && NormalizePath(path).StartsWith(normalized + "/", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        if (descendants.Length == 1)
+            return new ResolvedTarget(descendants[0], descendants[0].Section, descendants[0].XmlPath, normalized, lastSegment);
+
+        if (descendants.Length > 1)
+            return new ResolvedTarget(null, descendants[0].Section, normalized, normalized, lastSegment);
+
+        // 5. Фолбэк: поднимаемся к предку, чтобы определить хотя бы раздел.
+        var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        for (var len = segments.Length - 1; len >= 1; len--)
+        {
+            var ancestorPrefix = "/" + string.Join('/', segments[..len]) + "/";
+            var match = fields.FirstOrDefault(field => field.XmlPath is { Length: > 0 } path
+                && NormalizePath(path).StartsWith(ancestorPrefix, StringComparison.OrdinalIgnoreCase));
+            if (match is not null)
+                return new ResolvedTarget(null, match.Section, normalized, normalized, lastSegment);
+        }
+
+        return new ResolvedTarget(null, null, normalized, normalized, lastSegment);
+    }
+
+    private static string BuildHumanMessage(
+        string code,
+        ResolvedTarget target,
+        IReadOnlyCollection<SchemaField> allFields,
+        string? actual,
+        string rawMessage)
+    {
+        var subject = target.Field is not null
+            ? $"Поле «{target.Field.Label}»"
+            : target.ElementName is { Length: > 0 } elemName
+                ? $"Блок «{DescribeContainer(elemName)}» ({elemName})"
+                : "Документ";
+
+        var expectedElements = ExtractExpectedElements(rawMessage);
+        var expectedFormatted = expectedElements.Length > 0
+            ? string.Join(", ", expectedElements.Select(tag => DescribeElement(target.NormalizedPath, tag, allFields)))
+            : null;
+
+        var unexpectedElem = ExtractInvalidChildElement(rawMessage);
+        var missingAttr = ExtractMissingAttribute(rawMessage);
+
+        if (missingAttr is { Length: > 0 })
+        {
+            var attrDesc = DescribeElement(target.NormalizedPath, "@" + missingAttr, allFields);
+            return $"{subject}: отсутствует обязательный атрибут {attrDesc}.";
+        }
+
+        if (code == DocumentIssueCodes.XsdIncomplete)
+        {
+            if (expectedFormatted is { Length: > 0 })
+                return $"{subject}: блок заполнен не полностью — добавьте хотя бы один из элементов: {expectedFormatted} (или очистите блок).";
+
+            return $"{subject}: отсутствует обязательный вложенный элемент.";
+        }
+
+        if (code == DocumentIssueCodes.XsdUnexpected)
+        {
+            var unexpectedDesc = unexpectedElem is { Length: > 0 }
+                ? DescribeElement(target.NormalizedPath, unexpectedElem, allFields)
+                : null;
+            if (expectedFormatted is { Length: > 0 } && unexpectedDesc is not null)
+                return $"{subject}: перед элементом {unexpectedDesc} ожидается {expectedFormatted}.";
+            var msg = unexpectedDesc is not null
+                ? $"{subject}: недопустимый элемент {unexpectedDesc}."
+                : $"{subject}: содержит элемент, которого нет в схеме.";
+            if (expectedFormatted is { Length: > 0 })
+                msg += $" Ожидается: {expectedFormatted}.";
+            return msg;
+        }
+
+        if (code == DocumentIssueCodes.XsdOrder)
+        {
+            var msg = $"{subject}: нарушен порядок элементов, заданный схемой.";
+            if (expectedFormatted is { Length: > 0 })
+                msg += $" Ожидается: {expectedFormatted}.";
+            return msg;
+        }
+
+        if (code == DocumentIssueCodes.XsdPattern)
+        {
+            var msg = $"{subject}: значение не соответствует формату, заданному схемой.";
+            if (actual is { Length: > 0 })
+                msg += $" Получено: «{actual}».";
+            if (target.Field?.Hint is { Length: > 0 } hint)
+                msg += $" Подсказка: {Truncate(hint)}.";
+            return msg;
+        }
+
+        if (code == DocumentIssueCodes.XsdEnum)
+        {
+            var msg = $"{subject}: значение отсутствует в допустимом перечне схемы.";
+            if (actual is { Length: > 0 })
+                msg += $" Получено: «{actual}».";
+            return msg;
+        }
+
+        // XsdType и прочие ошибки ограничений типов XSD
+        var typeDetail = DescribeTypeFailure(rawMessage);
+        var result = $"{subject}: {typeDetail}";
+        if (actual is { Length: > 0 })
+            result += $" Получено: «{actual}».";
+        if (expectedFormatted is { Length: > 0 })
+            result += $" Ожидается: {expectedFormatted}.";
+        return result;
+    }
+
+    private static string DescribeTypeFailure(string rawMessage)
+    {
+        if (rawMessage.Contains("MaxLength", StringComparison.OrdinalIgnoreCase))
+            return "превышена максимальная длина значения, заданная схемой.";
+        if (rawMessage.Contains("MinLength", StringComparison.OrdinalIgnoreCase))
+            return "значение короче минимальной длины, заданной схемой.";
+        if (rawMessage.Contains("MinInclusive", StringComparison.OrdinalIgnoreCase)
+            || rawMessage.Contains("MaxInclusive", StringComparison.OrdinalIgnoreCase)
+            || rawMessage.Contains("MinExclusive", StringComparison.OrdinalIgnoreCase)
+            || rawMessage.Contains("MaxExclusive", StringComparison.OrdinalIgnoreCase))
+            return "числовое значение выходит за допустимый диапазон, заданный схемой.";
+        if (rawMessage.Contains("DateTime", StringComparison.OrdinalIgnoreCase))
+            return "не соответствует формату даты и времени, заданному схемой (ожидается ГГГГ-ММ-ДДTЧЧ:ММ:СС).";
+        if (rawMessage.Contains("Date", StringComparison.OrdinalIgnoreCase)
+            && rawMessage.Contains("datatype", StringComparison.OrdinalIgnoreCase))
+            return "не соответствует формату даты, заданному схемой (ожидается ГГГГ-ММ-ДД).";
+        if (rawMessage.Contains("Decimal", StringComparison.OrdinalIgnoreCase)
+            || rawMessage.Contains("Integer", StringComparison.OrdinalIgnoreCase)
+            || rawMessage.Contains("Int32", StringComparison.OrdinalIgnoreCase)
+            || rawMessage.Contains("Int64", StringComparison.OrdinalIgnoreCase))
+            return "ожидается корректное числовое значение, заданное схемой.";
+        if (rawMessage.Contains("cannot contain text", StringComparison.OrdinalIgnoreCase))
+            return "блок не может содержать произвольный текст напрямую — заполните вложенные элементы, заданные схемой.";
+
+        return "значение не соответствует типу данных, заданному схемой.";
+    }
+
+    private static string DescribeElement(
+        string? parentNormalizedPath,
+        string elementName,
+        IReadOnlyCollection<SchemaField> allFields)
+    {
+        if (parentNormalizedPath is { Length: > 0 })
+        {
+            var directPath = $"{parentNormalizedPath}/{elementName}";
+            var exact = allFields.FirstOrDefault(f => f.XmlPath is { Length: > 0 } xp
+                && (string.Equals(NormalizePath(xp), directPath, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(NormalizePath(xp), directPath + "/#text", StringComparison.OrdinalIgnoreCase)));
+            if (exact is not null)
+                return $"«{exact.Label}» ({elementName})";
+
+            var nested = allFields.FirstOrDefault(f => f.XmlPath is { Length: > 0 } xp
+                && NormalizePath(xp).StartsWith(directPath + "/", StringComparison.OrdinalIgnoreCase));
+            if (nested is not null)
+            {
+                var known = DescribeContainer(elementName.TrimStart('@'));
+                return !string.Equals(known, elementName, StringComparison.OrdinalIgnoreCase)
+                    ? $"«{known}» ({elementName})"
+                    : $"«{nested.Label}» ({elementName})";
+            }
+        }
+
+        var clean = elementName.TrimStart('@');
+        var mapped = DescribeContainer(clean);
+        return !string.Equals(mapped, clean, StringComparison.OrdinalIgnoreCase)
+            ? $"«{mapped}» ({elementName})"
+            : $"«{elementName}»";
+    }
+
+    private static string DescribeContainer(string segment) =>
+        segment.ToLowerInvariant() switch
+        {
+            "designernote" => "Примечание разработчика",
+            "subtitle" => "Подзаголовок",
+            "text" => "Произвольное текстовое описание",
+            "table" => "Произвольная таблица",
+            "titlerow" => "Строка заголовка таблицы",
+            "row" => "Строка таблицы",
+            "cell" => "Ячейка таблицы",
+            "title" => "Наименование блока",
+            "meta" => "Метаданные",
+            "file" => "Файл",
+            "objectdescription" => "Описание объекта",
+            "nonindustrialobject" => "Непроизводственный объект",
+            "industrialobject" => "Производственный объект",
+            "linearobject" => "Линейный объект",
+            "objectparts" => "Части объекта",
+            "objectpart" => "Часть объекта",
+            "address" => "Адрес",
+            "coordinates" => "Координаты",
+            "pricezone" => "Ценовая зона",
+            "maintei" => "Основные ТЭП",
+            "additionaltei" => "Дополнительные ТЭП",
+            "resources" => "Ресурсы",
+            "resource" => "Ресурс",
+            "constructiondates" => "Сроки строительства",
+            "projectdocumentationcontent" => "Состав проектной документации",
+            "explanatorynoteestimate" => "Пояснительная записка к смете",
+            "signatures" => "Подписи",
+            "financesources" => "Источники финансирования",
+            "financesource" => "Источник финансирования",
+            _ => segment,
+        };
+
+    private static string[] ExtractExpectedElements(string message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+            return [];
+
+        var match = ExpectedElementsRegex().Match(message);
+        if (!match.Success)
+            return [];
+
+        var raw = match.Groups[1].Value;
+        return raw
+            .Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(token =>
+            {
+                var cleaned = token.Trim().Trim('\'', '"', '«', '»', '.');
+                var colon = cleaned.LastIndexOf(':');
+                return colon >= 0 && colon < cleaned.Length - 1 ? cleaned[(colon + 1)..] : cleaned;
+            })
+            .Where(name => name.Length > 0 && name.All(ch => char.IsLetterOrDigit(ch) || ch is '_' or '-'))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(6)
+            .ToArray();
+    }
+
+    private static string? ExtractInvalidChildElement(string message)
+    {
+        var match = InvalidChildRegex().Match(message);
+        if (!match.Success) return null;
+        var raw = match.Groups[1].Value.Trim();
+        var colon = raw.LastIndexOf(':');
+        return colon >= 0 && colon < raw.Length - 1 ? raw[(colon + 1)..] : raw;
+    }
+
+    private static string? ExtractMissingAttribute(string message)
+    {
+        var match = MissingAttributeRegex().Match(message);
+        if (!match.Success) return null;
+        var raw = match.Groups[1].Value.Trim();
+        var colon = raw.LastIndexOf(':');
+        return colon >= 0 && colon < raw.Length - 1 ? raw[(colon + 1)..] : raw;
+    }
+
+    [GeneratedRegex(@"(?:expected|ожидаемых элементов):\s*'?([^'\r\n.]+)'?", RegexOptions.IgnoreCase)]
+    private static partial Regex ExpectedElementsRegex();
+
+    [GeneratedRegex(@"invalid child element\s+'([^']+)'", RegexOptions.IgnoreCase)]
+    private static partial Regex InvalidChildRegex();
+
+    [GeneratedRegex(@"required attribute\s+'([^']+)'", RegexOptions.IgnoreCase)]
+    private static partial Regex MissingAttributeRegex();
 
     /// <summary>Код замечания по виду ошибки схемы: от него зависит подсветка.</summary>
     private static string CodeOf(XmlSchemaException? exception, string message)
@@ -230,7 +551,9 @@ public sealed class DocumentXmlValidator(SchemaSetCache cache)
             || text.Contains("недопустимый дочерний", StringComparison.OrdinalIgnoreCase))
             return DocumentIssueCodes.XsdUnexpected;
 
-        if (text.Contains("missing", StringComparison.OrdinalIgnoreCase)
+        if (text.Contains("incomplete content", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("неполное содержимое", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("missing", StringComparison.OrdinalIgnoreCase)
             || text.Contains("required", StringComparison.OrdinalIgnoreCase)
             || text.Contains("отсутствует", StringComparison.OrdinalIgnoreCase))
             return DocumentIssueCodes.XsdIncomplete;
@@ -251,19 +574,19 @@ public sealed class DocumentXmlValidator(SchemaSetCache cache)
         return DocumentIssueCodes.XsdType;
     }
 
-    /// <summary>Что ожидалось: имя элемента, на котором споткнулся валидатор.</summary>
-    private static string? ExpectedOf(object? sender, XmlSchemaException? exception) =>
-        ElementOf(sender, exception) is { } element
-            && element.Value.Length > 0
-                ? Truncate(element.Name.LocalName)
-                : null;
+    /// <summary>Что пришло: значение элемента или атрибута.</summary>
+    private static string? ActualOf(object? sender, XmlSchemaException? exception)
+    {
+        var source = sender ?? (exception as XmlSchemaValidationException)?.SourceObject;
+        if (source is XAttribute attr && attr.Value.Length > 0)
+            return Truncate(attr.Value);
 
-    /// <summary>Что пришло: значение элемента.</summary>
-    private static string? ActualOf(object? sender, XmlSchemaException? exception) =>
-        ElementOf(sender, exception) is { } element
+        return ElementOf(sender, exception) is { } element
+            && !element.HasElements
             && element.Value.Length > 0
                 ? Truncate(element.Value)
                 : null;
+    }
 
     private static string Truncate(string value) => value.Length <= 80 ? value : value[..80] + "…";
 }

@@ -33,6 +33,17 @@ const DEFAULT_TIMEOUT_MS = 12000;
 
 let cachedCsrfToken: string | null = null;
 let csrfRefreshPromise: Promise<string | null> | null = null;
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+function maybeNotifyUnauthorized(path: string, status: number): void {
+  if (status !== 401 || !unauthorizedHandler) return;
+  if (path.startsWith('/api/v1/auth/') || path === '/api/v1/me') return;
+  unauthorizedHandler();
+}
 
 export function setCachedCsrfToken(token: string | null): void {
   cachedCsrfToken = token;
@@ -44,9 +55,10 @@ export function clearCachedCsrfToken(): void {
 
 export async function ensureCsrfToken(forceRefresh = false): Promise<string | null> {
   if (!forceRefresh && cachedCsrfToken) return cachedCsrfToken;
-  if (csrfRefreshPromise) return csrfRefreshPromise;
+  if (!forceRefresh && csrfRefreshPromise) return csrfRefreshPromise;
 
-  csrfRefreshPromise = (async () => {
+  let request: Promise<string | null> | null = null;
+  request = (async () => {
     try {
       const res = await fetch('/api/v1/auth/csrf', {
         method: 'GET',
@@ -62,11 +74,26 @@ export async function ensureCsrfToken(forceRefresh = false): Promise<string | nu
     } catch {
       return null;
     } finally {
-      csrfRefreshPromise = null;
+      if (csrfRefreshPromise === request) {
+        csrfRefreshPromise = null;
+      }
     }
   })();
 
-  return csrfRefreshPromise;
+  csrfRefreshPromise = request;
+  return request;
+}
+
+function isCsrfFailure(status: number, failure: ApiFailure): boolean {
+  if (status !== 400 && status !== 403) return false;
+  const lowerErr = failure.error.toLowerCase();
+  return (
+    failure.code === 'ANTIFORGERY_TOKEN_INVALID' ||
+    failure.code === 'CSRF_INVALID' ||
+    lowerErr.includes('csrf') ||
+    lowerErr.includes('antiforgery') ||
+    lowerErr.includes('антифоржери')
+  );
 }
 
 const MAX_ERROR_TEXT_LENGTH = 360;
@@ -216,7 +243,9 @@ export async function apiGet<T>(
     });
 
     if (!res.ok) {
-      return await parseErrorResponse(res);
+      const failure = await parseErrorResponse(res);
+      maybeNotifyUnauthorized(path, res.status);
+      return failure;
     }
 
     const data = (await res.json()) as T;
@@ -239,7 +268,9 @@ export async function apiGetText(
     });
 
     if (!res.ok) {
-      return await parseErrorResponse(res);
+      const failure = await parseErrorResponse(res);
+      maybeNotifyUnauthorized(path, res.status);
+      return failure;
     }
 
     return { ok: true, data: await res.text() };
@@ -285,18 +316,11 @@ export async function apiMutate<TResponse>(
 
     if (!res.ok) {
       const failure = await parseErrorResponse(res);
-      const lowerErr = failure.error.toLowerCase();
-      const isCsrfError =
-        (res.status === 400 || res.status === 403) &&
-        (failure.code === 'ANTIFORGERY_TOKEN_INVALID' ||
-          failure.code === 'CSRF_INVALID' ||
-          lowerErr.includes('csrf') ||
-          lowerErr.includes('antiforgery') ||
-          lowerErr.includes('антифоржери'));
-      if (!isRetry && isCsrfError) {
+      if (!isRetry && isCsrfFailure(res.status, failure)) {
         clearCachedCsrfToken();
         return apiMutate<TResponse>(path, options, true);
       }
+      maybeNotifyUnauthorized(path, res.status);
       return failure;
     }
 
@@ -339,15 +363,11 @@ export async function apiDownloadFile(
 
     if (!res.ok) {
       const failure = await parseErrorResponse(res);
-      if (
-        !isRetry &&
-        method === 'POST' &&
-        (res.status === 400 || res.status === 403) &&
-        (failure.code === 'ANTIFORGERY_TOKEN_INVALID' || failure.code === 'CSRF_INVALID')
-      ) {
+      if (!isRetry && method === 'POST' && isCsrfFailure(res.status, failure)) {
         clearCachedCsrfToken();
         return apiDownloadFile(path, fallbackFilename, options, true);
       }
+      maybeNotifyUnauthorized(path, res.status);
       return failure;
     }
 
@@ -355,9 +375,14 @@ export async function apiDownloadFile(
     const disposition = res.headers.get('content-disposition') || '';
     const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
     const plainMatch = disposition.match(/filename="?([^";]+)"?/i);
-    const fileName = utf8Match
-      ? decodeURIComponent(utf8Match[1])
-      : plainMatch?.[1] || fallbackFilename;
+    let fileName = plainMatch?.[1] || fallbackFilename;
+    if (utf8Match?.[1]) {
+      try {
+        fileName = decodeURIComponent(utf8Match[1]);
+      } catch {
+        fileName = plainMatch?.[1] || fallbackFilename;
+      }
+    }
 
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -366,7 +391,7 @@ export async function apiDownloadFile(
     document.body.appendChild(link);
     link.click();
     link.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 
     return { ok: true, data: fileName };
   } catch (err) {

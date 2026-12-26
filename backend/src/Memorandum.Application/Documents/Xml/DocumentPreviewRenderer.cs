@@ -22,19 +22,27 @@ namespace Memorandum.Application.Documents.Xml;
 public static class DocumentPreviewRenderer
 {
     /// <summary>HTML предпросмотра: <c>text/html; charset=utf-8</c>.</summary>
-    public static string Render(DocumentPreviewDto preview, Document document, SchemaVersion? schema)
+    public static string Render(
+        DocumentPreviewDto preview,
+        Document document,
+        SchemaVersion? schema,
+        CompiledSchema? compiled = null)
     {
         ArgumentNullException.ThrowIfNull(preview);
         ArgumentNullException.ThrowIfNull(document);
 
-        if (schema is not null && TryTransform(document, schema, out var html))
+        if (schema is not null && TryTransform(document, schema, compiled, out var html))
             return html;
 
         return Template(preview);
     }
 
     /// <summary>HTML по XSL из комплекта; <c>false</c>, если XSL нет или он не сработал.</summary>
-    private static bool TryTransform(Document document, SchemaVersion schema, out string html)
+    private static bool TryTransform(
+        Document document,
+        SchemaVersion schema,
+        CompiledSchema? compiled,
+        out string html)
     {
         html = string.Empty;
 
@@ -45,8 +53,25 @@ public static class DocumentPreviewRenderer
 
         var check = document.LastCheck;
 
-        // XML берётся из проверки: предпросмотр показывает ровно тот файл, что выгружается.
-        var xml = check?.XmlText;
+        // [fix(audit-2026-12-26)] Переиспользуем XML из последней проверки только если он относится
+        // к текущему DataVersion и текущей SchemaVersion; иначе собираем актуальный XML, чтобы не показывать устаревшие данные.
+        var xml = check is { XmlText.Length: > 0 }
+                  && check.DataVersion == document.DataVersion
+                  && check.SchemaVersionId == document.SchemaVersionId
+            ? check.XmlText
+            : null;
+
+        if (string.IsNullOrWhiteSpace(xml) && schema.Fields.Count > 0)
+        {
+            try
+            {
+                xml = DocumentXmlBuilder.BuildString(document.DataJson, schema, compiled, document.Object.ObjectKind);
+            }
+            catch (ArgumentException)
+            {
+                xml = null;
+            }
+        }
 
         if (string.IsNullOrWhiteSpace(xml))
             return false;

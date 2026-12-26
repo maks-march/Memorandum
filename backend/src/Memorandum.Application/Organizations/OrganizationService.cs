@@ -146,7 +146,9 @@ public sealed class OrganizationService(
 
     public async Task<Result> RemoveMemberAsync(long userId, CancellationToken cancellationToken = default)
     {
-        Guard.PositiveId(userId, "Сотрудник");
+        // [fix(audit-2026-12-26)] Возвращаем 404 вместо 500 при userId <= 0.
+        if (userId <= 0)
+            return Result.Failure(Error.NotFound("Сотрудник организации", userId));
 
         var access = await ResolveAsync(requireOrgAdmin: true, cancellationToken);
         if (access.IsFailure)

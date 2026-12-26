@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   addDocumentParticipant,
   deleteDocumentParticipant,
@@ -61,6 +61,12 @@ export const ParticipantsBlock: React.FC<ParticipantsBlockProps> = React.memo(({
   const [snils, setSnils] = useState('');
   const [nrsNopriz, setNrsNopriz] = useState('');
 
+  useEffect(() => {
+    if (!availableParties.includes(partyType)) {
+      setPartyType('Organization');
+    }
+  }, [availableParties, partyType]);
+
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fullName.trim()) {
@@ -95,15 +101,16 @@ export const ParticipantsBlock: React.FC<ParticipantsBlockProps> = React.memo(({
   const handleUpdate = async (
     participant: DocumentParticipant,
     patch: Partial<Omit<DocumentParticipant, 'kind' | 'partyType'>>
-  ) => {
+  ): Promise<boolean> => {
     setBusy(true);
     const res = await updateDocumentParticipant(documentId, participant.kind, patch);
     setBusy(false);
     if (!res.ok) {
       onError(res.error);
-      return;
+      return false;
     }
     onChange(res.data);
+    return true;
   };
 
   const handleDelete = async (targetKind: ParticipantKind) => {
@@ -120,7 +127,10 @@ export const ParticipantsBlock: React.FC<ParticipantsBlockProps> = React.memo(({
   return (
     <div className={styles.participantsWrapper}>
       {participants.map((p) => (
-        <div key={`${p.kind}-${p.order}`} className={styles.subCard}>
+        <div
+          key={`${p.kind}-${p.order}-${p.fullName}-${p.position ?? ''}-${p.snils ?? ''}-${p.nrsNopriz ?? ''}`}
+          className={styles.subCard}
+        >
           <div className={styles.subCardStaticHeader}>
             <span className={styles.subCardTitle}>
               {KIND_LABELS[p.kind] ?? p.kind} — {PARTY_LABELS[p.partyType] ?? p.partyType}
@@ -162,9 +172,16 @@ export const ParticipantsBlock: React.FC<ParticipantsBlockProps> = React.memo(({
                 defaultValue={p.fullName}
                 disabled={readOnly || busy}
                 onBlur={(e) => {
-                  const next = e.target.value.trim();
-                  if (next && next !== p.fullName) {
-                    void handleUpdate(p, { fullName: next });
+                  const el = e.currentTarget;
+                  const next = el.value.trim();
+                  if (!next) {
+                    el.value = p.fullName;
+                    return;
+                  }
+                  if (next !== p.fullName) {
+                    void handleUpdate(p, { fullName: next }).then((ok) => {
+                      if (!ok) el.value = p.fullName;
+                    });
                   }
                 }}
               />
@@ -179,9 +196,12 @@ export const ParticipantsBlock: React.FC<ParticipantsBlockProps> = React.memo(({
                 placeholder="Введите текст"
                 disabled={readOnly || busy}
                 onBlur={(e) => {
-                  const next = e.target.value.trim() || null;
+                  const el = e.currentTarget;
+                  const next = el.value.trim() || null;
                   if (next !== p.position) {
-                    void handleUpdate(p, { position: next });
+                    void handleUpdate(p, { position: next }).then((ok) => {
+                      if (!ok) el.value = p.position ?? '';
+                    });
                   }
                 }}
               />
@@ -196,9 +216,12 @@ export const ParticipantsBlock: React.FC<ParticipantsBlockProps> = React.memo(({
                 placeholder="123-456-789 01"
                 disabled={readOnly || busy}
                 onBlur={(e) => {
-                  const next = e.target.value.trim() || null;
+                  const el = e.currentTarget;
+                  const next = el.value.trim() || null;
                   if (next !== p.snils) {
-                    void handleUpdate(p, { snils: next });
+                    void handleUpdate(p, { snils: next }).then((ok) => {
+                      if (!ok) el.value = p.snils ?? '';
+                    });
                   }
                 }}
               />
@@ -213,9 +236,12 @@ export const ParticipantsBlock: React.FC<ParticipantsBlockProps> = React.memo(({
                 placeholder="П-123456"
                 disabled={readOnly || busy}
                 onBlur={(e) => {
-                  const next = e.target.value.trim() || null;
+                  const el = e.currentTarget;
+                  const next = el.value.trim() || null;
                   if (next !== p.nrsNopriz) {
-                    void handleUpdate(p, { nrsNopriz: next });
+                    void handleUpdate(p, { nrsNopriz: next }).then((ok) => {
+                      if (!ok) el.value = p.nrsNopriz ?? '';
+                    });
                   }
                 }}
               />

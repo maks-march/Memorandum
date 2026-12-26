@@ -189,6 +189,8 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
         Assert.Equal(1, version!.Number);
         Assert.False(version.IsAuto);
         Assert.Equal("Первая редакция", version.Comment);
+        Assert.Equal("01.07", version.SchemaCode);
+        Assert.True(version.IsCurrent);
 
         // Правка после снапшота.
         await session.SendAsync(
@@ -209,12 +211,103 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
         var card = await restored.Content.ReadFromJsonAsync<DocumentDetailsHttpResponse>(Json);
         Assert.Contains("1200", card!.Sections.Single(item => item.Code == "tep").DataJson);
 
-        // Восстановление сняло автоснапшот «как было до»: 1 — ручной, 2 — авто.
+        // [fix(versions-schema-xsd)] Переключение на версию не создаёт лишних автоснапшотов в истории.
         using var after = await session.GetAsync($"/api/v1/documents/{documentId}/versions");
         var all = await after.Content.ReadFromJsonAsync<DocumentVersionHttpResponse[]>(Json);
 
-        Assert.Equal(2, all!.Length);
-        Assert.True(all.Single(item => item.Number == 2).IsAuto);
+        var only = Assert.Single(all!);
+        Assert.Equal(1, only.Number);
+        Assert.True(only.IsCurrent);
+        Assert.Equal("01.07", only.SchemaCode);
+
+        // Обновление текущей версии на месте через PUT /versions/{number}
+        await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/sections/tep",
+            JsonContent.Create(new FillSectionHttpRequest("""{"area":"1850"}""")));
+
+        using var updated = await session.SendAsync(
+            HttpMethod.Put,
+            $"/api/v1/documents/{documentId}/versions/1",
+            JsonContent.Create(new UpdateVersionHttpRequest("Первая редакция (обновлена)")));
+
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+        var updatedVer = await updated.Content.ReadFromJsonAsync<DocumentVersionHttpResponse>(Json);
+        Assert.Equal(1, updatedVer!.Number);
+        Assert.Equal("Первая редакция (обновлена)", updatedVer.Comment);
+        Assert.True(updatedVer.IsCurrent);
+
+        using var snap = await session.GetAsync($"/api/v1/documents/{documentId}/versions/1");
+        var snapDto = await snap.Content.ReadFromJsonAsync<DocumentVersionDetailsHttpResponse>(Json);
+        Assert.Contains("1850", snapDto!.DataJson);
+        Assert.DoesNotContain("__meta", snapDto.DataJson);
+    }
+
+    [Fact]
+    public async Task Patch_document_switches_schema_and_versions_preserve_their_schema()
+    {
+        // Регистрируем вторую активную версию схемы для проверки переключения.
+        await using (var db = _fixture.NewContext())
+        {
+            if (!await db.SchemaVersions.AnyAsync(s => s.Kind == DocumentKinds.Default && s.Code == "01.08"))
+            {
+                var alt = SchemaVersion.Register(
+                    DocumentKinds.Default,
+                    "Пояснительная записка",
+                    "01.08",
+                    "Редакция 01.08",
+                    DateTime.UtcNow,
+                    DateTime.UtcNow);
+                db.SchemaVersions.Add(alt);
+                await db.SaveChangesAsync();
+            }
+        }
+
+        var (session, documentId) = await CreateDocumentAsync();
+
+        // Сохраняем ред. 1 под схемой 01.07
+        using var v1Resp = await session.PostAsync(
+            $"/api/v1/documents/{documentId}/versions",
+            new CreateVersionHttpRequest("На схеме 01.07"));
+        Assert.Equal(HttpStatusCode.Created, v1Resp.StatusCode);
+
+        // Меняем схему документа на 01.08 через PATCH /api/v1/documents/{id}
+        using var patchResp = await session.SendAsync(
+            HttpMethod.Patch,
+            $"/api/v1/documents/{documentId}",
+            JsonContent.Create(new UpdateDocumentHttpRequest(SchemaCode: "01.08")));
+        Assert.Equal(HttpStatusCode.OK, patchResp.StatusCode);
+        var switched = await patchResp.Content.ReadFromJsonAsync<DocumentDetailsHttpResponse>(Json);
+        Assert.Equal("01.08", switched!.Document.SchemaCode);
+
+        // Сохраняем ред. 2 под схемой 01.08
+        using var v2Resp = await session.PostAsync(
+            $"/api/v1/documents/{documentId}/versions",
+            new CreateVersionHttpRequest("На схеме 01.08"));
+        Assert.Equal(HttpStatusCode.Created, v2Resp.StatusCode);
+
+        // В истории каждая версия помнит свою схему, а текущая — ред. 2
+        using var listResp = await session.GetAsync($"/api/v1/documents/{documentId}/versions");
+        var list = await listResp.Content.ReadFromJsonAsync<DocumentVersionHttpResponse[]>(Json);
+        Assert.Equal(2, list!.Length);
+        Assert.Equal("01.08", list.Single(v => v.Number == 2).SchemaCode);
+        Assert.True(list.Single(v => v.Number == 2).IsCurrent);
+        Assert.Equal("01.07", list.Single(v => v.Number == 1).SchemaCode);
+        Assert.False(list.Single(v => v.Number == 1).IsCurrent);
+
+        // Переключение на ред. 1 возвращает документу схему 01.07 без создания ред. 3
+        using var restoreResp = await session.PostAsync(
+            $"/api/v1/documents/{documentId}/versions/1/restore",
+            new RestoreVersionRequest(1));
+        Assert.Equal(HttpStatusCode.OK, restoreResp.StatusCode);
+        var restoredCard = await restoreResp.Content.ReadFromJsonAsync<DocumentDetailsHttpResponse>(Json);
+        Assert.Equal("01.07", restoredCard!.Document.SchemaCode);
+
+        using var afterListResp = await session.GetAsync($"/api/v1/documents/{documentId}/versions");
+        var afterList = await afterListResp.Content.ReadFromJsonAsync<DocumentVersionHttpResponse[]>(Json);
+        Assert.Equal(2, afterList!.Length);
+        Assert.True(afterList.Single(v => v.Number == 1).IsCurrent);
+        Assert.False(afterList.Single(v => v.Number == 2).IsCurrent);
     }
 
     [Fact]
@@ -1085,6 +1178,47 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
         var result = JsonSerializer.Deserialize<DocumentCheckHttpResponse>(raw, Json)!;
 
         Assert.True(result.Ok, string.Join("; ", result.Errors.Select(issue => $"{issue.Code}: {issue.Message}")));
+    }
+
+    [Fact]
+    public async Task Audit_regressions_zero_id_archived_version_responsible_and_partial_contours()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        // 1. id <= 0 возвращает 404, а не 500
+        using var zeroDoc = await session.GetAsync("/api/v1/documents/0");
+        Assert.Equal(HttpStatusCode.NotFound, zeroDoc.StatusCode);
+
+        // 2. Частичная проверка contours=["rules"] НЕ выставляет verified / canDownloadXml=true
+        using var partialCheck = await session.PostAsync(
+            $"/api/v1/documents/{documentId}/validate",
+            new ValidateDocumentHttpRequest(["rules"]));
+        Assert.Equal(HttpStatusCode.OK, partialCheck.StatusCode);
+        using var afterPartial = await session.GetAsync($"/api/v1/documents/{documentId}");
+        var partialCard = await afterPartial.Content.ReadFromJsonAsync<DocumentDetailsHttpResponse>(Json);
+        Assert.NotEqual("verified", partialCard!.Document.Status);
+        Assert.False(partialCard.CanDownloadXml);
+
+        // 3. PATCH responsibleUserId с участником проекта возвращает 200 и заполняет Responsible
+        using var meResp = await session.GetAsync("/api/v1/me");
+        var me = await meResp.Content.ReadFromJsonAsync<JsonElement>(Json);
+        var myId = me.GetProperty("id").GetInt64();
+        using var assignResp = await session.SendAsync(
+            HttpMethod.Patch,
+            $"/api/v1/documents/{documentId}",
+            JsonContent.Create(new UpdateDocumentHttpRequest(ResponsibleUserId: myId)));
+        Assert.Equal(HttpStatusCode.OK, assignResp.StatusCode);
+        var assignedCard = await assignResp.Content.ReadFromJsonAsync<DocumentDetailsHttpResponse>(Json);
+        Assert.NotNull(assignedCard!.Responsible);
+        Assert.Equal(myId, assignedCard.Responsible!.Id);
+
+        // 4. В архивном документе создание версии заблокировано (409)
+        using var archived = await session.PostAsync($"/api/v1/documents/{documentId}/archive", body: null);
+        Assert.Equal(HttpStatusCode.NoContent, archived.StatusCode);
+        using var blockedVer = await session.PostAsync(
+            $"/api/v1/documents/{documentId}/versions",
+            new CreateVersionHttpRequest("На архивном"));
+        Assert.Equal(HttpStatusCode.Conflict, blockedVer.StatusCode);
     }
 
     private async Task EnsureSchemaAsync()

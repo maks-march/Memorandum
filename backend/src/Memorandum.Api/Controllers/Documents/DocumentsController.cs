@@ -323,7 +323,10 @@ public sealed class DocumentsController(
                     version.CreatedBy,
                     version.Comment,
                     version.IsAuto,
-                    version.Status))
+                    version.Status,
+                    version.SchemaCode,
+                    version.IsCurrent,
+                    version.UpdatedAt))
                 .ToArray())
             : result.Error.ToProblem(this);
     }
@@ -364,7 +367,49 @@ public sealed class DocumentsController(
                 result.Value.CreatedBy,
                 result.Value.Comment,
                 result.Value.IsAuto,
-                result.Value.Status))
+                result.Value.Status,
+                result.Value.SchemaCode,
+                result.Value.IsCurrent,
+                result.Value.UpdatedAt))
+            : result.Error.ToProblem(this);
+    }
+
+    /// <summary>[fix(versions-schema-xsd)] Обновить существующую версию текущим содержимым и схемой документа.</summary>
+    /// <response code="200">Версия обновлена.</response>
+    /// <response code="401">Нет cookie или сессия отозвана.</response>
+    /// <response code="403">Роль не позволяет изменять документы.</response>
+    /// <response code="404">Документа или версии нет.</response>
+    /// <response code="409">Документ в архиве.</response>
+    [HttpPut("{id:long}/versions/{number:int}")]
+    [RequireAntiforgeryToken]
+    [ProducesResponseType<DocumentVersionHttpResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> UpdateVersion(
+        long id,
+        int number,
+        [FromBody] UpdateVersionHttpRequest? request,
+        CancellationToken cancellationToken)
+    {
+        var result = await editorService.UpdateVersionAsync(
+            id,
+            number,
+            new UpdateVersionRequest(request?.Comment),
+            cancellationToken);
+
+        return result.IsSuccess
+            ? Ok(new DocumentVersionHttpResponse(
+                result.Value.Number,
+                result.Value.CreatedAt,
+                result.Value.CreatedBy,
+                result.Value.Comment,
+                result.Value.IsAuto,
+                result.Value.Status,
+                result.Value.SchemaCode,
+                result.Value.IsCurrent,
+                result.Value.UpdatedAt))
             : result.Error.ToProblem(this);
     }
 

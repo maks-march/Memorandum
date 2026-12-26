@@ -1,5 +1,5 @@
 // frontend/src/pages/DocumentsPage/DocumentsPage.tsx
-import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   archiveDocument,
@@ -45,8 +45,11 @@ export const DocumentsPage: React.FC = () => {
 
   const numericProjectId =
     projectIdParam !== undefined ? Number(projectIdParam) : undefined;
+  const hasInvalidProjectParam =
+    projectIdParam !== undefined &&
+    (!Number.isInteger(numericProjectId) || (numericProjectId ?? 0) <= 0);
   const isProjectView =
-    numericProjectId !== undefined && !Number.isNaN(numericProjectId);
+    numericProjectId !== undefined && !hasInvalidProjectParam;
 
   const locationState = location.state as LocationState;
   const projectTitle = useProjectTitle(
@@ -55,6 +58,9 @@ export const DocumentsPage: React.FC = () => {
   );
 
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const pageSize = 20;
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -80,13 +86,18 @@ export const DocumentsPage: React.FC = () => {
   const sortSelectId = useId();
   const titleId = useId();
 
-  // Сброс фильтров при переключении между «Все документы» и «Документы проекта»
+  // Сброс фильтров и страницы при переключении проекта или фильтров
   useEffect(() => {
     setOrganizationFilter('all');
     setAuthorFilter('all');
     setOpenMenuDocId(null);
     setActionError(null);
+    setPage(1);
   }, [numericProjectId]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [searchQuery, statusFilter, schemaFilter, sortBy]);
 
   // Загружаем версии схем для выпадающего списка фильтра «Схема XML»
   useEffect(() => {
@@ -101,30 +112,40 @@ export const DocumentsPage: React.FC = () => {
     };
   }, []);
 
-  // Запрос документов с сервера при изменении проекта, поиска, статуса, схемы или сортировки
+  const fetchDocuments = useCallback(async () => {
+    if (hasInvalidProjectParam) {
+      setDocuments([]);
+      setTotal(0);
+      setErrorMessage('Некорректный идентификатор проекта');
+      setLoading(false);
+      return;
+    }
+
+    const { items, total: totalCount, error } = await getDocuments({
+      projectId: isProjectView ? numericProjectId : undefined,
+      q: searchQuery,
+      status: statusFilter,
+      schemaCode: schemaFilter,
+      sort: sortBy,
+      page,
+      pageSize,
+    });
+    setDocuments(items);
+    setTotal(totalCount);
+    setErrorMessage(error || null);
+    setLoading(false);
+  }, [hasInvalidProjectParam, isProjectView, numericProjectId, searchQuery, statusFilter, schemaFilter, sortBy, page]);
+
+  // Запрос документов с сервера при изменении проекта, поиска, статуса, схемы, сортировки или страницы
   useEffect(() => {
-    let isMounted = true;
     const timeoutId = setTimeout(() => {
-      getDocuments({
-        projectId: isProjectView ? numericProjectId : undefined,
-        q: searchQuery,
-        status: statusFilter,
-        schemaCode: schemaFilter,
-        sort: sortBy === 'status' ? '-updatedAt' : sortBy,
-      }).then(({ items, error }) => {
-        if (isMounted) {
-          setDocuments(items);
-          setErrorMessage(error || null);
-          setLoading(false);
-        }
-      });
+      void fetchDocuments();
     }, 120);
 
     return () => {
-      isMounted = false;
       clearTimeout(timeoutId);
     };
-  }, [isProjectView, numericProjectId, searchQuery, statusFilter, schemaFilter, sortBy]);
+  }, [fetchDocuments]);
 
   // Закрытие меню строки по клику вне меню, скроллу, ресайзу и клавише Escape
   useEffect(() => {
@@ -227,8 +248,14 @@ export const DocumentsPage: React.FC = () => {
       if (sortBy === 'title') {
         return a.title.localeCompare(b.title, 'ru');
       }
+      if (sortBy === '-title') {
+        return b.title.localeCompare(a.title, 'ru');
+      }
       if (sortBy === 'status') {
         return STATUS_SORT_ORDER[a.status] - STATUS_SORT_ORDER[b.status];
+      }
+      if (sortBy === 'updatedAt') {
+        return new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime();
       }
       return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
     });
@@ -258,12 +285,8 @@ export const DocumentsPage: React.FC = () => {
       return;
     }
 
-    const nextStatus: DocumentStatus = doc.status === 'archived' ? 'draft' : 'archived';
-    setDocuments((prev) =>
-      prev.map((item) =>
-        item.id === doc.id ? { ...item, status: nextStatus } : item
-      )
-    );
+    // Перечитываем страницу с сервера, чтобы получить восстановленный доархивный статус (verified / has_errors / draft)
+    await fetchDocuments();
   };
 
   const handleConfirmDelete = async () => {
@@ -279,9 +302,8 @@ export const DocumentsPage: React.FC = () => {
       return;
     }
 
-    const removedId = pendingDeleteDoc.id;
-    setDocuments((prev) => prev.filter((item) => item.id !== removedId));
     setPendingDeleteDoc(null);
+    await fetchDocuments();
   };
 
   const pageTitle = isProjectView ? 'Документы проекта' : 'Все документы';
@@ -437,8 +459,10 @@ export const DocumentsPage: React.FC = () => {
           value={sortBy}
           onChange={(e) => setSortBy(e.target.value)}
         >
-          <option value="-updatedAt">По последнему изменению</option>
+          <option value="-updatedAt">Сначала новые (изменены)</option>
+          <option value="updatedAt">Сначала старые (изменены)</option>
           <option value="title">По названию (А–Я)</option>
+          <option value="-title">По названию (Я–А)</option>
           <option value="status">По статусу</option>
         </select>
       </div>
@@ -672,6 +696,32 @@ export const DocumentsPage: React.FC = () => {
           </tbody>
         </table>
       </div>
+
+      {total > pageSize && (
+        <nav className={styles.paginationRow} aria-label="Страницы списка документов">
+          <span className={styles.paginationInfo}>
+            Страница {page} из {Math.max(1, Math.ceil(total / pageSize))} · всего {total}
+          </span>
+          <div className={styles.paginationControls}>
+            <button
+              type="button"
+              className={styles.paginationButton}
+              disabled={page <= 1 || loading}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              Назад
+            </button>
+            <button
+              type="button"
+              className={styles.paginationButton}
+              disabled={page >= Math.ceil(total / pageSize) || loading}
+              onClick={() => setPage((p) => p + 1)}
+            >
+              Далее
+            </button>
+          </div>
+        </nav>
+      )}
 
       <dialog
         ref={deleteDialogRef}

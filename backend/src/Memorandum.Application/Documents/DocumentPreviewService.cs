@@ -1,6 +1,7 @@
 using Memorandum.Application.Abstractions;
 using Memorandum.Application.Common;
 using Memorandum.Application.Documents.Models;
+using Memorandum.Application.Documents.Xml;
 using Memorandum.Domain.Common;
 using Memorandum.Domain.Documents;
 using Memorandum.Domain.Interfaces;
@@ -20,7 +21,8 @@ namespace Memorandum.Application.Documents;
 public sealed class DocumentPreviewService(
     IDocumentRepository documents,
     IOrganizationRepository organizations,
-    ICurrentUser currentUser) : IDocumentPreviewService
+    ICurrentUser currentUser,
+    SchemaSetCache? schemaSets = null) : IDocumentPreviewService
 {
     public async Task<Result<DocumentPreviewDto>> GetAsync(
         long documentId,
@@ -44,9 +46,10 @@ public sealed class DocumentPreviewService(
 
         var document = access.Value;
         var preview = ToDto(document);
+        var compiled = schemaSets?.Get(document.SchemaVersion);
 
         return Result<string>.Success(
-            Xml.DocumentPreviewRenderer.Render(preview, document, document.SchemaVersion));
+            Xml.DocumentPreviewRenderer.Render(preview, document, document.SchemaVersion, compiled));
     }
 
     /// <summary>Документ организации пользователя: предпросмотр читают все роли.</summary>
@@ -62,7 +65,10 @@ public sealed class DocumentPreviewService(
             return Result<Document>.Failure(
                 Error.Business(ErrorCodes.Forbidden, "Пользователь не состоит в организации."));
 
-        Guard.PositiveId(documentId, "Документ");
+        // [fix(audit-2026-12-26)] Не бросаем необработанный ValidationException (HTTP 500) при id <= 0.
+        if (documentId <= 0)
+            return Result<Document>.Failure(Error.NotFound("Документ", documentId));
+
         var document = await documents.GetDetailsAsync(documentId, cancellationToken);
 
         // Удалённый документ доступен в предпросмотре: он часть истории проекта,

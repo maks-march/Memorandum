@@ -10,6 +10,10 @@ import { useDashboardUser } from '@/components/layout/DashboardLayout/DashboardL
 import styles from './DocumentPreviewPage.module.css';
 
 function localizeFallbackPreviewHtml(rawHtml: string): string {
+  // Локализуем только fallback-шаблон (XSLT Минстроя уже на русском, его не трогаем, чтобы не портить пользовательский текст)
+  if (!/статус\s+(has_errors|verified|draft|archived)/i.test(rawHtml)) {
+    return rawHtml;
+  }
   return rawHtml
     .replace(/статус\s+has_errors/gi, 'статус: с ошибками')
     .replace(/статус\s+verified/gi, 'статус: проверен')
@@ -33,9 +37,7 @@ function localizeFallbackPreviewHtml(rawHtml: string): string {
     .replace(/>Organization</g, '>Юридическое лицо<')
     .replace(/>Entrepreneur</g, '>ИП<')
     .replace(/>Individual</g, '>Физическое лицо<')
-    .replace(/>Foreign</g, '>Иностранная организация<')
-    .replace(/>true</gi, '>Да<')
-    .replace(/>false</gi, '>Нет<');
+    .replace(/>Foreign</g, '>Иностранная организация<');
 }
 
 export const DocumentPreviewPage: React.FC = () => {
@@ -120,11 +122,11 @@ export const DocumentPreviewPage: React.FC = () => {
           state={doc ? { projectName: doc.projectName } : undefined}
           className={styles.breadcrumbLink}
         >
-          {doc?.projectName || 'Проект'}
+          {doc?.projectName || (loading ? 'Загрузка...' : 'Проект')}
         </Link>
         <span aria-hidden="true">/</span>
         <Link to={`/documents/${documentId}/edit`} className={styles.breadcrumbLink}>
-          {doc?.title || `Документ #${documentId}`}
+          {doc?.title || (loading ? '...' : `Документ #${documentId}`)}
         </Link>
       </nav>
 

@@ -102,7 +102,7 @@ describe('AdminSchemasTab', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Схема не скомпилировалась');
 
     // Сохранение с пустым effectiveTo не должно добавлять пустой ключ effectiveTo в FormData
-    await userEvent.click(screen.getByRole('button', { name: 'Для всех пользователей' }));
+    await userEvent.click(screen.getByRole('radio', { name: 'Для всех пользователей' }));
     await userEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
 
     await waitFor(() => {

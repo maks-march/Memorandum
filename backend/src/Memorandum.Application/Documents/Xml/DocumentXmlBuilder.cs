@@ -90,6 +90,7 @@ public static class DocumentXmlBuilder
         // атрибутов (/@Attr) и нормализации xs:dateTime.
         var nodeTree = BuildSpecTree(activeFields);
         var handledByTree = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var handledSections = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var sectionGroup in activeFields.GroupBy(f => f.Section, StringComparer.OrdinalIgnoreCase))
         {
@@ -112,11 +113,13 @@ public static class DocumentXmlBuilder
                         ? f.FieldId[rootPrefix.Length..]
                         : f.FieldId;
                 var first = rel.Split('.')[0];
-                return DocumentFields.TryGetPropertyIgnoreCase(effectiveJson, first, out _);
+                return DocumentFields.TryGetPropertyIgnoreCase(effectiveJson, first, out _)
+                       || DocumentFields.TryGetPropertyIgnoreCase(effectiveJson, first.TrimStart('@'), out _);
             });
 
             if (hasNestedMatch && nodeTree.Children.Count > 0)
             {
+                var beforeCount = handledByTree.Count;
                 PopulateFromJson(
                     root,
                     nodeTree,
@@ -124,13 +127,19 @@ public static class DocumentXmlBuilder
                     schema.TargetNamespace,
                     sectionGroup.Key,
                     handledByTree);
+                // Помечаем раздел как обработанный деревом только если PopulateFromJson действительно
+                // сопоставил поля по XML-именам (плоские legacy-разделы вроде {"area":"1200,5"} идут в запасной проход).
+                if (handledByTree.Count > beforeCount)
+                    handledSections.Add(sectionGroup.Key);
             }
         }
 
         // Запасной проход для плоских схем (где ключи JSON не совпадают с сегментами XmlPath, например objectName -> /Документ/Объект/Наименование).
+        // [fix(audit-2026-12-26)] Для разделов, уже обработанных рекурсивным PopulateFromJson, плоский фолбэк пропускаем,
+        // чтобы короткие имена вроде Name/GUID/Type не порождали фантомные поддеревья в незаполненных блоках.
         foreach (var field in activeFields)
         {
-            if (handledByTree.Contains(field.FieldId))
+            if (handledByTree.Contains(field.FieldId) || handledSections.Contains(field.Section))
                 continue;
 
             var segments = PathSegments(field.XmlPath!);

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   createDocumentVersion,
@@ -6,6 +6,7 @@ import {
   getDocumentVersions,
   getDocumentVersionSnapshot,
   restoreDocumentVersion,
+  updateDocumentVersion,
   type DocumentDetails,
   type DocumentVersionItem,
   type DocumentVersionSnapshot,
@@ -18,10 +19,12 @@ function parseSnapshotEntries(dataJson: string | null): Array<[string, string]> 
   if (!dataJson) return [];
   try {
     const parsed = JSON.parse(dataJson) as Record<string, unknown>;
-    return Object.entries(parsed).map(([key, val]) => [
-      key,
-      typeof val === 'string' ? val : JSON.stringify(val, null, 2),
-    ]);
+    return Object.entries(parsed)
+      .filter(([key]) => !key.startsWith('__'))
+      .map(([key, val]) => [
+        key,
+        typeof val === 'string' ? val : JSON.stringify(val, null, 2),
+      ]);
   } catch {
     return [['Содержимое', dataJson]];
   }
@@ -42,10 +45,12 @@ export const DocumentVersionsPage: React.FC = () => {
 
   const [comment, setComment] = useState('');
   const [saving, setSaving] = useState(false);
+  const [updatingCurrent, setUpdatingCurrent] = useState(false);
 
   const [previewSnapshot, setPreviewSnapshot] = useState<DocumentVersionSnapshot | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const previewDialogRef = useRef<HTMLDialogElement | null>(null);
+  const previewReqIdRef = useRef(0);
 
   const [pendingRestore, setPendingRestore] = useState<DocumentVersionItem | null>(null);
   const [restoring, setRestoring] = useState(false);
@@ -109,6 +114,11 @@ export const DocumentVersionsPage: React.FC = () => {
     }
   }, [pendingRestore]);
 
+  const currentVersion = useMemo(() => {
+    if (versions.length === 0) return null;
+    return versions.find((v) => v.isCurrent) ?? versions[0];
+  }, [versions]);
+
   const handleCreateVersion = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -124,14 +134,37 @@ export const DocumentVersionsPage: React.FC = () => {
     }
 
     setComment('');
-    setNotice(`Сохранена новая версия (ред. ${res.data.number}).`);
+    const schemaSuffix = res.data.schemaCode ? `, схема ${res.data.schemaCode}` : '';
+    setNotice(`Сохранена новая версия (ред. ${res.data.number}${schemaSuffix}).`);
+    await loadData();
+  };
+
+  const handleUpdateCurrentVersion = async () => {
+    if (!currentVersion) return;
+    setUpdatingCurrent(true);
+    setError(null);
+    setNotice(null);
+
+    const res = await updateDocumentVersion(documentId, currentVersion.number, comment);
+    setUpdatingCurrent(false);
+
+    if (!res.ok) {
+      setError(res.error);
+      return;
+    }
+
+    setComment('');
+    const schemaSuffix = res.data.schemaCode ? `, схема ${res.data.schemaCode}` : '';
+    setNotice(`Обновлена текущая версия (ред. ${res.data.number}${schemaSuffix}).`);
     await loadData();
   };
 
   const handleOpenPreview = async (versionNumber: number) => {
+    const reqId = ++previewReqIdRef.current;
     setError(null);
     setPreviewLoading(true);
     const res = await getDocumentVersionSnapshot(documentId, versionNumber);
+    if (previewReqIdRef.current !== reqId) return;
     setPreviewLoading(false);
 
     if (!res.ok) {
@@ -139,6 +172,26 @@ export const DocumentVersionsPage: React.FC = () => {
       return;
     }
     setPreviewSnapshot(res.data);
+  };
+
+  const handleClosePreview = () => {
+    previewReqIdRef.current += 1;
+    setPreviewLoading(false);
+    setPreviewSnapshot(null);
+  };
+
+  const handleLoadCurrentVersion = async () => {
+    if (!currentVersion) return;
+    setRestoring(true);
+    setError(null);
+    setNotice(null);
+    const res = await restoreDocumentVersion(documentId, currentVersion.number);
+    setRestoring(false);
+    if (!res.ok) {
+      setError(res.error);
+      return;
+    }
+    navigate(`/documents/${documentId}/edit`);
   };
 
   const handleConfirmRestore = async () => {
@@ -158,7 +211,10 @@ export const DocumentVersionsPage: React.FC = () => {
     }
 
     setDetails(res.data);
-    setNotice(`Восстановлена версия ред. ${targetNumber}. Предыдущее состояние сохранено в истории.`);
+    const schemaSuffix = res.data.document.schemaCode
+      ? ` (схема ${res.data.document.schemaCode})`
+      : '';
+    setNotice(`Выбрана версия ред. ${targetNumber}${schemaSuffix}.`);
     await loadData();
   };
 
@@ -166,6 +222,7 @@ export const DocumentVersionsPage: React.FC = () => {
   const projectDocsUrl = doc ? `/projects/${doc.projectId}/documents` : '/documents';
   const isArchived = doc?.status === 'archived';
   const canMutate = !isArchived && !isViewer;
+  const busy = saving || updatingCurrent || restoring;
   const snapshotEntries = previewSnapshot ? parseSnapshotEntries(previewSnapshot.dataJson) : [];
 
   return (
@@ -202,12 +259,20 @@ export const DocumentVersionsPage: React.FC = () => {
         </div>
       )}
 
-      <div className={styles.tableWrapper}>
+      <div
+        className={styles.tableWrapper}
+        role="region"
+        aria-label="Список версий документа"
+        tabIndex={0}
+      >
         <table className={styles.table}>
           <thead>
             <tr className={styles.tableHeadRow}>
               <th scope="col" className={styles.th}>
                 Версия
+              </th>
+              <th scope="col" className={styles.th}>
+                Схема
               </th>
               <th scope="col" className={styles.th}>
                 Автор
@@ -223,56 +288,62 @@ export const DocumentVersionsPage: React.FC = () => {
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={4} className={styles.emptyCell}>
+                <td colSpan={5} className={styles.emptyCell}>
                   Загрузка истории версий...
                 </td>
               </tr>
             ) : versions.length === 0 ? (
               <tr>
-                <td colSpan={4} className={styles.emptyCell}>
+                <td colSpan={5} className={styles.emptyCell}>
                   {isViewer || isArchived
                     ? 'Снимков версий пока нет.'
                     : 'Снимков версий пока нет. Создайте первую версию ниже.'}
                 </td>
               </tr>
             ) : (
-              versions.map((ver, index) => {
-                const isCurrent = index === 0;
+              versions.map((ver) => {
+                const isCurrent = currentVersion?.number === ver.number;
                 const versionTitle = ver.comment
                   ? `ред. ${ver.number} - ${ver.comment}`
                   : `ред. ${ver.number}`;
+                const schemaLabel = ver.schemaCode || doc?.schemaCode || '—';
 
                 return (
                   <tr key={ver.number} className={styles.tableRow}>
                     <td className={styles.td}>
                       <span className={styles.versionTitle}>{versionTitle}</span>
                     </td>
+                    <td className={styles.td}>
+                      <span className={styles.schemaBadge}>{schemaLabel}</span>
+                    </td>
                     <td className={styles.td}>{ver.createdBy || 'Система'}</td>
-                    <td className={styles.tdDate}>{formatDateTimeRu(ver.createdAt)}</td>
+                    <td className={styles.tdDate}>
+                      {formatDateTimeRu(ver.updatedAt || ver.createdAt)}
+                    </td>
                     <td className={styles.tdActions}>
-                      {isCurrent ? (
-                        <span className={styles.currentBadge}>Текущая</span>
-                      ) : (
-                        <div className={styles.rowActions}>
-                          <button
-                            type="button"
-                            className={styles.secondaryPillSmall}
-                            onClick={() => void handleOpenPreview(ver.number)}
-                          >
-                            Предпросмотр
-                          </button>
-                          {!isViewer && (
+                      <div className={styles.rowActions}>
+                        <button
+                          type="button"
+                          className={styles.secondaryPillSmall}
+                          onClick={() => void handleOpenPreview(ver.number)}
+                        >
+                          Предпросмотр
+                        </button>
+                        {isCurrent ? (
+                          <span className={styles.currentBadge}>Текущая</span>
+                        ) : (
+                          !isViewer && (
                             <button
                               type="button"
                               className={styles.secondaryPillSmall}
-                              disabled={isArchived}
+                              disabled={isArchived || busy}
                               onClick={() => setPendingRestore(ver)}
                             >
                               Выбрать
                             </button>
-                          )}
-                        </div>
-                      )}
+                          )
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -282,8 +353,14 @@ export const DocumentVersionsPage: React.FC = () => {
         </table>
       </div>
 
-      {/* Карточка «Новая версия» (Figma Page 1) — только для ролей с правами редактирования */}
-      {!isViewer && (
+      {/* Карточка управления версиями — только для ролей с правами редактирования */}
+      {!isViewer && isArchived && (
+        <div role="status" className={styles.noticeBanner}>
+          Документ находится в архиве: создание, обновление и восстановление версий недоступны.
+        </div>
+      )}
+
+      {!isViewer && !isArchived && (
         <section className={styles.newVersionCard} aria-labelledby="new-version-title">
           <h2 id="new-version-title" className={styles.cardTitle}>
             Новая версия
@@ -295,26 +372,46 @@ export const DocumentVersionsPage: React.FC = () => {
             </label>
             <input
               id="version-comment-input"
+              name="comment"
               type="text"
               className={styles.textInput}
               placeholder="Введите текст"
               value={comment}
               onChange={(e) => setComment(e.target.value)}
-              disabled={!canMutate || saving}
+              disabled={!canMutate || busy}
             />
 
             <div className={styles.cardActions}>
               <button
                 type="button"
                 className={styles.secondaryPillButton}
-                onClick={() => navigate(`/documents/${documentId}/edit`)}
+                disabled={!canMutate || busy || !currentVersion}
+                title={
+                  !currentVersion
+                    ? 'Сначала сохраните хотя бы одну версию документа'
+                    : `Загрузить снимок ред. ${currentVersion.number} в редактор`
+                }
+                onClick={() => void handleLoadCurrentVersion()}
               >
-                Сохранить в текущую версию
+                {restoring ? 'Загрузка...' : 'Загрузить текущую версию'}
+              </button>
+              <button
+                type="button"
+                className={styles.secondaryPillButton}
+                disabled={!canMutate || busy || !currentVersion}
+                title={
+                  !currentVersion
+                    ? 'Сначала сохраните хотя бы одну версию документа'
+                    : `Перезаписать ред. ${currentVersion.number} текущим содержимым редактора`
+                }
+                onClick={() => void handleUpdateCurrentVersion()}
+              >
+                {updatingCurrent ? 'Обновление...' : 'Обновить текущую версию'}
               </button>
               <button
                 type="submit"
                 className={styles.primaryPillButton}
-                disabled={!canMutate || saving}
+                disabled={!canMutate || busy}
               >
                 {saving ? 'Сохранение...' : 'Сохранить новую версию'}
               </button>
@@ -328,19 +425,21 @@ export const DocumentVersionsPage: React.FC = () => {
         ref={previewDialogRef}
         className={styles.snapshotDialog}
         aria-labelledby="snapshot-title"
-        onClose={() => setPreviewSnapshot(null)}
+        onClose={handleClosePreview}
       >
         <div className={styles.snapshotHeader}>
           <h2 id="snapshot-title" className={styles.dialogTitle}>
             {previewSnapshot
-              ? `Снимок ред. ${previewSnapshot.number}`
+              ? `Снимок ред. ${previewSnapshot.number}${
+                  previewSnapshot.schemaCode ? ` · схема ${previewSnapshot.schemaCode}` : ''
+                }`
               : 'Загрузка снимка...'}
           </h2>
           <button
             type="button"
             autoFocus
             className={styles.secondaryPillSmall}
-            onClick={() => setPreviewSnapshot(null)}
+            onClick={handleClosePreview}
           >
             Закрыть
           </button>
@@ -362,7 +461,7 @@ export const DocumentVersionsPage: React.FC = () => {
         )}
       </dialog>
 
-      {/* Модалка подтверждения восстановления */}
+      {/* Модалка подтверждения переключения на версию */}
       <dialog
         ref={restoreDialogRef}
         className={styles.confirmDialog}
@@ -370,10 +469,12 @@ export const DocumentVersionsPage: React.FC = () => {
         onClose={() => setPendingRestore(null)}
       >
         <h2 id="restore-version-title" className={styles.dialogTitle}>
-          Восстановить ред. {pendingRestore?.number}?
+          Выбрать ред. {pendingRestore?.number}?
         </h2>
         <p className={styles.dialogText}>
-          Текущее состояние документа автоматически сохранится в истории перед восстановлением.
+          В редактор будет загружено содержимое версии ред. {pendingRestore?.number}
+          {pendingRestore?.schemaCode ? ` (схема ${pendingRestore.schemaCode})` : ''}. Новая
+          запись в истории при этом не создаётся.
         </p>
         <div className={styles.dialogActions}>
           <button
@@ -391,7 +492,7 @@ export const DocumentVersionsPage: React.FC = () => {
             onClick={() => void handleConfirmRestore()}
             disabled={restoring}
           >
-            {restoring ? 'Восстановление...' : 'Восстановить'}
+            {restoring ? 'Переключение...' : 'Выбрать'}
           </button>
         </div>
       </dialog>

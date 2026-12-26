@@ -68,6 +68,9 @@ public sealed record DocumentCompletionDto(
 /// <summary>Прогресс по одному разделу: сколько полей заполнено из скольких.</summary>
 public sealed record DocumentSectionCompletionDto(string Code, int Filled, int Total, int Required);
 
+/// <summary>[fix(audit-2026-12-26)] Краткая ссылка на ответственного пользователя в карточке документа.</summary>
+public sealed record DocumentResponsibleDto(long Id, string FullName);
+
 /// <summary>
 /// Карточка документа: метаданные, снимок объекта, участники и прогресс.
 /// </summary>
@@ -81,7 +84,8 @@ public sealed record DocumentDetailsDto(
     IReadOnlyList<DocumentSectionDto> Sections,
     DocumentCompletionDto Completion,
     IReadOnlyList<DocumentParticipantDto> Participants,
-    bool CanDownloadXml);
+    bool CanDownloadXml,
+    DocumentResponsibleDto? Responsible = null);
 
 /// <summary>Участник документа: застройщик, ГИП, специалист и т. д.</summary>
 public sealed record DocumentParticipantDto(
@@ -95,14 +99,17 @@ public sealed record DocumentParticipantDto(
     string? NrsNopriz,
     int Order);
 
-/// <summary>Версия документа в списке: номер, автор и комментарий.</summary>
+/// <summary>Версия документа в списке: номер, автор, комментарий, схема и признак текущей.</summary>
 public sealed record DocumentVersionDto(
     int Number,
     DateTime CreatedAt,
     string? CreatedBy,
     string? Comment,
     bool IsAuto,
-    string Status);
+    string Status,
+    string SchemaCode = "",
+    bool IsCurrent = false,
+    DateTime? UpdatedAt = null);
 
 /// <summary>Замечание проверки: где и что не так.</summary>
 /// <param name="FieldId">Поле каталога; пусто у замечаний схемы.</param>
@@ -144,4 +151,7 @@ public sealed record DocumentVersionDetailsDto(
     string? Comment,
     bool IsAuto,
     string Status,
-    string DataJson);
+    string DataJson,
+    string SchemaCode = "",
+    bool IsCurrent = false,
+    DateTime? UpdatedAt = null);

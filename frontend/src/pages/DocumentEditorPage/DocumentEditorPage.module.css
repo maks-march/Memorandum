@@ -168,6 +168,7 @@
   font-family: inherit;
   font-size: 15px;
   font-weight: 500;
+  box-sizing: border-box;
   transition: border-color 0.15s ease-out, box-shadow 0.15s ease-out;
 }
 
@@ -192,23 +193,116 @@
   color: var(--color-status-error);
 }
 
+.docMetaControls {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .docMetaSchema {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  flex-shrink: 0;
-  padding-top: 2px;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 190px;
+  max-width: 100%;
 }
 
 .docMetaSchemaLabel {
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--color-text-secondary);
 }
 
-.docMetaSchemaValue {
-  font-size: 14px;
-  font-weight: 600;
+.docMetaSchemaSelect {
+  height: 40px;
+  width: 100%;
+  max-width: 100%;
+  padding: 0 34px 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background-color: var(--color-bg-primary);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%236E6E73' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
   color: var(--color-text-primary);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 38px;
+  font-weight: 500;
+  cursor: pointer;
+  text-overflow: ellipsis;
+  transition: border-color 0.15s ease-out, box-shadow 0.15s ease-out;
+}
+
+.docMetaSchemaSelect:focus-visible {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.14);
+}
+
+.docMetaSchemaSelect:disabled {
+  background-color: var(--color-bg-secondary);
+  color: var(--color-text-secondary);
+  cursor: not-allowed;
+}
+
+.docMetaHistoryLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  padding: 0 18px;
+  border-radius: 9999px;
+  background-color: var(--color-primary-light);
+  color: var(--color-primary);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 0.15s ease-out;
+}
+
+.docMetaHistoryLink:hover {
+  background-color: var(--color-primary-light-hover);
+}
+
+.docMetaHistoryLink:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.noticeBanner {
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--color-status-success-border);
+  border-radius: 12px;
+  background-color: var(--color-status-success-bg);
+  color: var(--color-status-success);
+  font-size: 14px;
+}
+
+.groupErrorBanner {
+  margin: 0 0 8px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--color-status-error-border);
+  border-radius: 10px;
+  background-color: var(--color-status-error-bg);
+  color: var(--color-status-error);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.jumpHighlight {
+  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.35);
+  border-color: var(--color-primary) !important;
+  border-radius: 12px;
+  transition: box-shadow 0.25s ease-out, border-color 0.25s ease-out;
 }
 
 .loadingText {
@@ -1134,6 +1228,32 @@
 @media (max-width: 640px) {
   .title {
     font-size: 24px;
+  }
+
+  .docMetaCard {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .docTitleField {
+    flex: 0 0 auto;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .docMetaControls {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .docMetaSchema {
+    width: 100%;
+    flex: 1 1 auto;
+  }
+
+  .docMetaHistoryLink {
+    width: 100%;
   }
 
   .fieldRow {

@@ -50,11 +50,19 @@ public sealed class DocumentImportService(
             return Result<DocumentImportDto>.Failure(
                 Error.Business(ErrorCodes.Forbidden, "Роль не позволяет изменять документы."));
 
-        Guard.PositiveId(projectId, "Проект");
+        // [fix(audit-2026-12-26)] Возвращаем 404 при projectId <= 0 и явный 409 PROJECT_ARCHIVED для архивного проекта.
+        if (projectId <= 0)
+            return Result<DocumentImportDto>.Failure(Error.NotFound("Проект", projectId));
+
         var project = await projects.GetByIdAsync(projectId, cancellationToken);
 
-        if (project is null || project.OrganizationId != membership.OrganizationId || project.IsArchived)
+        if (project is null || project.OrganizationId != membership.OrganizationId)
             return Result<DocumentImportDto>.Failure(Error.NotFound("Проект", projectId));
+
+        if (project.IsArchived)
+            return Result<DocumentImportDto>.Failure(Error.Business(
+                ErrorCodes.ProjectArchived,
+                "Нельзя импортировать документ в архивный проект."));
 
         var organization = await organizations.GetByIdAsync(project.OrganizationId, cancellationToken);
 
@@ -115,9 +123,10 @@ public sealed class DocumentImportService(
         }
 
         // Вид уже выяснен разбором: код версии без него неоднозначен.
-        // Важно: GetActiveAsync возвращает AsNoTracking, поэтому для Document.Create всегда загружаем отслеживаемую сущность через GetByCodeAsync.
-        var kindOfSchema = explicitSchema?.Kind ?? readings
-            .First(reading => string.Equals(reading.Code, read.DetectedSchemaCode, StringComparison.Ordinal)).Kind;
+        // [fix(audit-2026-12-26)] Используем read.DetectedKind вместо readings.First(...), чтобы не терять вид при совпадении кода.
+        var kindOfSchema = explicitSchema?.Kind
+            ?? read.DetectedKind
+            ?? readings.First(reading => string.Equals(reading.Code, read.DetectedSchemaCode, StringComparison.Ordinal)).Kind;
         var resolvedCode = explicitSchema?.Code ?? read.DetectedSchemaCode!;
 
         var schema = await schemas.GetByCodeAsync(
@@ -187,17 +196,43 @@ public sealed class DocumentImportService(
 
     private static void SyncObjectFromImportedData(Document document, string dataJson)
     {
+        // [fix(audit-2026-12-26)] Ищем ObjectDescription в любом разделе (не только "construction")
+        // и безопасно валидируем/ограничиваем значения, чтобы черновой XML не ронял импорт с HTTP 400.
         var sections = DocumentFields.Sections(dataJson);
-        if (!sections.TryGetValue("construction", out var construction)
-            || construction.ValueKind != JsonValueKind.Object)
-            return;
+        JsonElement objDesc = default;
+        var found = false;
 
-        if (DocumentFields.TryGetPropertyIgnoreCase(construction, "Construction", out var wrapped)
-            && wrapped.ValueKind == JsonValueKind.Object)
-            construction = wrapped;
+        foreach (var (secKey, secVal) in sections)
+        {
+            if (secVal.ValueKind != JsonValueKind.Object)
+                continue;
 
-        if (!DocumentFields.TryGet(construction, "ObjectDescription", out var objDesc)
-            || objDesc.ValueKind != JsonValueKind.Object)
+            var container = secVal;
+            if (DocumentFields.TryGetPropertyIgnoreCase(container, secKey, out var wrapped)
+                && wrapped.ValueKind == JsonValueKind.Object)
+                container = wrapped;
+            else
+            {
+                foreach (var prop in container.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.Object
+                        && DocumentFields.TryGet(prop.Value, "ObjectDescription", out _))
+                    {
+                        container = prop.Value;
+                        break;
+                    }
+                }
+            }
+
+            if (DocumentFields.TryGet(container, "ObjectDescription", out objDesc)
+                && objDesc.ValueKind == JsonValueKind.Object)
+            {
+                found = true;
+                break;
+            }
+        }
+
+        if (!found)
             return;
 
         // [fix(form-validation)] Определяем тип объекта по дочернему узлу ObjectDescription через ObjectDescriptionScope.ParseBranchKind без хардкода списка веток.
@@ -221,6 +256,8 @@ public sealed class DocumentImportService(
         var objName = DocumentFields.TryGetPropertyIgnoreCase(branchNode, "Name", out var nameNode) && nameNode.ValueKind == JsonValueKind.String
             ? nameNode.GetString()?.Trim()
             : null;
+        if (objName is { Length: > 500 })
+            objName = objName[..500];
 
         var workType = document.Object.WorkType;
         if (DocumentFields.TryGetPropertyIgnoreCase(branchNode, "ConstructionType", out var ctNode))
@@ -242,7 +279,11 @@ public sealed class DocumentImportService(
             && addrNode.ValueKind == JsonValueKind.Object)
         {
             if (DocumentFields.TryGetPropertyIgnoreCase(addrNode, "Region", out var regNode) && regNode.ValueKind == JsonValueKind.String)
-                regionCode = regNode.GetString()?.Trim();
+            {
+                var candidateReg = regNode.GetString()?.Trim();
+                if (candidateReg is { Length: 2 } && candidateReg.All(char.IsDigit))
+                    regionCode = candidateReg;
+            }
 
             var parts = new[] { "City", "Settlement", "Street", "Building" }
                 .Select(k => DocumentFields.TryGetPropertyIgnoreCase(addrNode, k, out var n) && n.ValueKind == JsonValueKind.String ? n.GetString()?.Trim() : null)
@@ -250,16 +291,26 @@ public sealed class DocumentImportService(
                 .ToArray();
 
             if (parts.Length > 0)
-                addressText = string.Join(", ", parts);
+            {
+                var joined = string.Join(", ", parts);
+                addressText = joined.Length > 500 ? joined[..500] : joined;
+            }
         }
 
-        document.Object.Change(
-            string.IsNullOrWhiteSpace(objName) ? document.Object.ObjectName : objName,
-            workType,
-            kind,
-            addressText,
-            regionCode,
-            document.Object.OktmoCode,
-            document.Object.OktmoName);
+        try
+        {
+            document.Object.Change(
+                string.IsNullOrWhiteSpace(objName) ? document.Object.ObjectName : objName,
+                workType,
+                kind,
+                addressText,
+                regionCode,
+                document.Object.OktmoCode,
+                document.Object.OktmoName);
+        }
+        catch (DomainException)
+        {
+            // Черновые значения объекта не должны срывать импорт XML.
+        }
     }
 }

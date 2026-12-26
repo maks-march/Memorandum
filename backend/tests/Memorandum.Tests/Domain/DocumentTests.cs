@@ -108,17 +108,36 @@ public sealed class DocumentTests
     }
 
     [Fact]
-    public void Schema_cannot_be_changed()
+    public void ChangeSchema_updates_schema_reopens_document_and_rejects_inactive_or_archived()
     {
         var document = NewDocument();
+        document.RecordCheck(true, [], TestHelpers.Now);
+        Assert.Equal(DocumentStatus.Verified, document.Status);
+        Assert.True(document.CanDownloadXml);
+
         var otherSchema = SchemaVersion
-            .Register(DocumentKinds.Default, null, "01.06", "Редакция 01.06", TestHelpers.Now, TestHelpers.Now)
+            .Register(DocumentKinds.Default, null, "01.08", "Редакция 01.08", TestHelpers.Now, TestHelpers.Now)
             .WithId(SchemaVersionId + 1);
 
-        var exception = Assert.Throws<ConflictException>(() => document.ChangeSchema(otherSchema));
+        document.ChangeSchema(otherSchema, TestHelpers.Later, "Иванов");
 
-        Assert.Equal(ErrorCodes.DocumentSchemaImmutable, exception.Code);
-        document.ChangeSchema(NewSchema());
+        Assert.Equal(otherSchema.Id, document.SchemaVersionId);
+        Assert.Equal("01.08", document.SchemaVersion.Code);
+        Assert.Equal(DocumentStatus.Draft, document.Status);
+        Assert.False(document.CanDownloadXml);
+
+        // Выключенную схему выбрать нельзя
+        var inactive = SchemaVersion
+            .Register(DocumentKinds.Default, null, "01.05", "Старая", TestHelpers.Now, TestHelpers.Now)
+            .WithId(SchemaVersionId + 2);
+        inactive.Deactivate(TestHelpers.Later);
+        var inactiveEx = Assert.Throws<ConflictException>(() => document.ChangeSchema(inactive, TestHelpers.Later));
+        Assert.Equal(ErrorCodes.SchemaInactive, inactiveEx.Code);
+
+        // В архиве сменить схему нельзя
+        document.Archive(TestHelpers.Later);
+        var archivedEx = Assert.Throws<ConflictException>(() => document.ChangeSchema(NewSchema(), TestHelpers.Later));
+        Assert.Equal(ErrorCodes.DocumentArchived, archivedEx.Code);
     }
 
     [Fact]
@@ -353,23 +372,37 @@ public sealed class DocumentTests
     }
 
     [Fact]
-    public void Versions_are_numbered_and_restore_snapshots_current_state()
+    public void Versions_track_schema_restore_without_duplicating_and_support_in_place_update()
     {
         var document = NewDocument();
         document.FillSection(DocumentSectionCode.Object, """{"objectName":"Дом"}""", TestHelpers.Now);
 
         var first = document.AddVersion(TestHelpers.Now, "Первая редакция");
         Assert.Equal(1, first.Number);
+        Assert.Equal("01.07", first.SchemaCode);
+        Assert.Equal(1, document.ActiveVersionNumber);
 
         document.FillSection(DocumentSectionCode.Object, """{"objectName":"Дом № 2"}""", TestHelpers.Later);
+        var second = document.AddVersion(TestHelpers.Later, "Вторая редакция");
+        Assert.Equal(2, second.Number);
+        Assert.Equal(2, document.ActiveVersionNumber);
 
-        var auto = document.RestoreVersion(1, TestHelpers.Later);
-
-        Assert.Equal(2, auto.Number);
-        Assert.True(auto.IsAuto);
+        // Переключение на ред. 1 не создаёт лишний автоснапшот «Перед восстановлением версии»
+        var selected = document.RestoreVersion(1, TestHelpers.Later);
+        Assert.Equal(1, selected.Number);
+        Assert.Equal(2, document.Versions.Count);
+        Assert.Equal(1, document.ActiveVersionNumber);
         Assert.Equal("""{"objectName":"Дом"}""", document.SectionData(DocumentSectionCode.Object));
         Assert.Equal(DocumentStatus.Draft, document.Status);
-        Assert.Contains("Дом № 2", auto.DataJson);
+
+        // Обновление текущей версии перезаписывает ред. 1 на месте
+        document.FillSection(DocumentSectionCode.Object, """{"objectName":"Дом № 1 обновлён"}""", TestHelpers.Later);
+        var updated = document.UpdateVersion(1, TestHelpers.Later, "Обновлённая первая");
+        Assert.Equal(1, updated.Number);
+        Assert.Equal(2, document.Versions.Count);
+        Assert.Equal("Обновлённая первая", updated.Comment);
+        Assert.Contains("Дом № 1 обновлён", updated.DataJson);
+        Assert.Equal("01.07", updated.SchemaCode);
     }
 
     [Fact]

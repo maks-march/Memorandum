@@ -35,6 +35,22 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
             documents = documents.Where(document => document.SchemaVersion!.Code == code);
         }
 
+        if (query.AuthorId is { } authorId)
+        {
+            // [fix(audit-2026-12-26)] Применяем фильтр по автору (UpdatedBy совпадает с ФИО или email выбранного пользователя).
+            var author = await Db.Users
+                .AsNoTracking()
+                .Where(user => user.Id == authorId)
+                .Select(user => new { user.FullName, user.Email })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (author is null)
+                return new DocumentPage([], 0);
+
+            documents = documents.Where(document =>
+                document.UpdatedBy == author.FullName || document.UpdatedBy == author.Email);
+        }
+
         if (query.Search is { Length: > 0 } search)
         {
             var pattern = $"%{Escape(search.Trim())}%";
@@ -45,7 +61,7 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
 
         // Названия проекта и организации и ФИО автора берутся соединением:
         // таблица показывает их в каждой строке.
-        var rows = await documents
+        var projected = documents
             .Join(Db.Projects.AsNoTracking(),
                 document => document.ProjectId,
                 project => project.Id,
@@ -59,13 +75,27 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
                 row.document,
                 ProjectName = row.project.Name,
                 OrganizationName = row.organization.Name,
-                // Автор — тот, кто последним менял документ: отдельного поля «создал» нет.
+                // [fix(audit-2026-12-26)] Фолбэк на UpdatedBy, чтобы автор не пропадал при смене ФИО или записи email.
                 AuthorName = Db.Users
-                    .Where(user => user.FullName == row.document.UpdatedBy)
+                    .Where(user => user.FullName == row.document.UpdatedBy || user.Email == row.document.UpdatedBy)
                     .Select(user => user.FullName)
-                    .FirstOrDefault(),
-            })
-            .OrderBy(row => row.document.UpdatedAt)
+                    .FirstOrDefault() ?? row.document.UpdatedBy,
+            });
+
+        // [fix(audit-2026-12-26)] Применяем запрошенную сортировку (по умолчанию -updatedAt — свежие первыми).
+        var ordered = (query.Sort?.Trim()) switch
+        {
+            "updatedAt" => projected.OrderBy(row => row.document.UpdatedAt),
+            "createdAt" => projected.OrderBy(row => row.document.CreatedAt),
+            "-createdAt" => projected.OrderByDescending(row => row.document.CreatedAt),
+            "title" => projected.OrderBy(row => row.document.Title),
+            "-title" => projected.OrderByDescending(row => row.document.Title),
+            "status" => projected.OrderBy(row => row.document.Status),
+            "-status" => projected.OrderByDescending(row => row.document.Status),
+            _ => projected.OrderByDescending(row => row.document.UpdatedAt),
+        };
+
+        var rows = await ordered
             .ThenBy(row => row.document.Id)
             .Skip((query.Page - 1) * query.PageSize)
             .Take(query.PageSize)
@@ -133,9 +163,9 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
                 row.project.Name,
                 OrganizationName = row.organization.Name,
                 AuthorName = Db.Users
-                    .Where(user => user.FullName == row.document.UpdatedBy)
+                    .Where(user => user.FullName == row.document.UpdatedBy || user.Email == row.document.UpdatedBy)
                     .Select(user => user.FullName)
-                    .FirstOrDefault(),
+                    .FirstOrDefault() ?? row.document.UpdatedBy,
             });
 
         var orderedRows = query.Sort switch
@@ -185,6 +215,8 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
     public Task<Document?> GetForUpdateAsync(long id, CancellationToken cancellationToken = default) =>
         Set.Include(document => document.SchemaVersion)
             .Include(document => document.Project)
+                // [fix(audit-2026-12-26)] Подгружаем участников проекта для Document.AssignResponsible (Project.HasMember).
+                .ThenInclude(project => project.Members)
             .FirstOrDefaultAsync(document => document.Id == id, cancellationToken);
 
     public Task<Document?> GetDetailsAsync(long id, CancellationToken cancellationToken = default) =>
@@ -198,6 +230,8 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
             .Include(document => document.SchemaVersion!)
                 .ThenInclude(version => version.Sections)
             .Include(document => document.Project)
+                // [fix(audit-2026-12-26)] Подгружаем участников проекта для Document.AssignResponsible (Project.HasMember).
+                .ThenInclude(project => project.Members)
             .Include(document => document.Organization)
             .Include(document => document.Participants)
             .Include(document => document.Versions)
