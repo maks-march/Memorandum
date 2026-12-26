@@ -5,28 +5,156 @@ import {
   getDocumentDetails,
   getDocumentVersions,
   getDocumentVersionSnapshot,
+  getFormManifest,
   restoreDocumentVersion,
   updateDocumentVersion,
   type DocumentDetails,
   type DocumentVersionItem,
   type DocumentVersionSnapshot,
+  type FormManifest,
 } from '@/api';
 import { useDashboardUser } from '@/components/layout/DashboardLayout/DashboardLayout';
+import {
+  humanizeGroupSegment,
+  normalizeXmlPath,
+} from '@/pages/DocumentEditorPage/editorData';
 import { formatDateTimeRu } from '@/utils/format';
 import styles from './DocumentVersionsPage.module.css';
 
-function parseSnapshotEntries(dataJson: string | null): Array<[string, string]> {
+function flattenSnapshotObject(
+  node: unknown,
+  pathPrefix: string[],
+  out: Array<{ path: string[]; value: string }>
+): void {
+  if (node === null || node === undefined) return;
+  if (typeof node === 'string') {
+    const trimmed = node.trim();
+    if (trimmed) out.push({ path: pathPrefix, value: trimmed });
+    return;
+  }
+  if (typeof node === 'number' || typeof node === 'boolean') {
+    out.push({ path: pathPrefix, value: typeof node === 'boolean' ? (node ? 'Да' : 'Нет') : String(node) });
+    return;
+  }
+  if (Array.isArray(node)) {
+    if (node.every((item) => item === null || typeof item !== 'object')) {
+      const joined = node
+        .map((item) => (typeof item === 'boolean' ? (item ? 'Да' : 'Нет') : String(item ?? '')))
+        .filter(Boolean)
+        .join(', ');
+      if (joined) out.push({ path: pathPrefix, value: joined });
+      return;
+    }
+    node.forEach((item, idx) => {
+      const nextPrefix =
+        pathPrefix.length > 0
+          ? [...pathPrefix.slice(0, -1), `${pathPrefix[pathPrefix.length - 1]} #${idx + 1}`]
+          : [`#${idx + 1}`];
+      flattenSnapshotObject(item, nextPrefix, out);
+    });
+    return;
+  }
+  if (typeof node === 'object') {
+    for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
+      if (key.startsWith('__')) continue;
+      flattenSnapshotObject(val, [...pathPrefix, key], out);
+    }
+  }
+}
+
+interface SnapshotEntry {
+  id: string;
+  label: string;
+  value: string;
+}
+
+function parseSnapshotEntries(
+  dataJson: string | null,
+  manifest: FormManifest | null
+): SnapshotEntry[] {
   if (!dataJson) return [];
   try {
     const parsed = JSON.parse(dataJson) as Record<string, unknown>;
-    return Object.entries(parsed)
-      .filter(([key]) => !key.startsWith('__'))
-      .map(([key, val]) => [
-        key,
-        typeof val === 'string' ? val : JSON.stringify(val, null, 2),
-      ]);
+    const labelByKey = new Map<string, string>();
+    const sectionTitles = new Map<string, string>();
+    if (manifest) {
+      manifest.sections.forEach((s) => sectionTitles.set(s.code.toLowerCase(), s.title));
+      manifest.fields.forEach((f) => {
+        labelByKey.set(f.fieldId.toLowerCase(), f.label);
+        if (f.xmlPath) {
+          const norm = normalizeXmlPath(f.xmlPath)
+            .split('/')
+            .filter(Boolean)
+            .join('.')
+            .toLowerCase();
+          if (norm) labelByKey.set(norm, f.label);
+          const withoutRoot = norm.includes('.') ? norm.slice(norm.indexOf('.') + 1) : norm;
+          if (withoutRoot) labelByKey.set(withoutRoot, f.label);
+        }
+      });
+    }
+
+    const flat: Array<{ path: string[]; value: string }> = [];
+    for (const [secKey, secVal] of Object.entries(parsed)) {
+      if (secKey.startsWith('__')) continue;
+      flattenSnapshotObject(secVal, [secKey], flat);
+    }
+
+    const rawEntries = flat.map(({ path, value }, idx) => {
+      const cleanPath = path.map((seg) => seg.replace(/\s+#\d+$/, ''));
+      const fullKey = cleanPath.join('.').toLowerCase();
+      const withoutSec = cleanPath.slice(1).join('.').toLowerCase();
+      const withoutSecAndRoot = cleanPath.slice(2).join('.').toLowerCase();
+      const directLabel =
+        labelByKey.get(fullKey) ||
+        labelByKey.get(withoutSec) ||
+        labelByKey.get(withoutSecAndRoot);
+
+      const parentSeg = path.length >= 2 ? path[path.length - 2] : '';
+      const parentMatch = parentSeg.match(/^(.+?)\s+(#\d+)$/);
+      const parentLabel = parentSeg
+        ? parentMatch
+          ? `${humanizeGroupSegment(parentMatch[1])} ${parentMatch[2]}`
+          : sectionTitles.get(parentSeg.toLowerCase()) || humanizeGroupSegment(parentSeg)
+        : '';
+
+      let baseLabel: string;
+      if (directLabel) {
+        const indexTag = path.find((seg) => /#\d+$/.test(seg));
+        const idxMatch = indexTag?.match(/(#\d+)$/);
+        baseLabel = idxMatch ? `${directLabel} (${idxMatch[1]})` : directLabel;
+      } else {
+        baseLabel = path
+          .map((seg, i) => {
+            if (i === 0) return sectionTitles.get(seg.toLowerCase()) || humanizeGroupSegment(seg);
+            const m = seg.match(/^(.+?)\s+(#\d+)$/);
+            if (m) return `${humanizeGroupSegment(m[1])} ${m[2]}`;
+            return humanizeGroupSegment(seg);
+          })
+          .join(' › ');
+      }
+
+      return {
+        id: `${path.join('.')}-${idx}`,
+        baseLabel,
+        parentLabel,
+        value,
+      };
+    });
+
+    const labelCounts = new Map<string, number>();
+    rawEntries.forEach((e) => labelCounts.set(e.baseLabel, (labelCounts.get(e.baseLabel) ?? 0) + 1));
+
+    return rawEntries.map((e) => ({
+      id: e.id,
+      label:
+        (labelCounts.get(e.baseLabel) ?? 0) > 1 && e.parentLabel
+          ? `${e.parentLabel} › ${e.baseLabel}`
+          : e.baseLabel,
+      value: e.value,
+    }));
   } catch {
-    return [['Содержимое', dataJson]];
+    return [{ id: 'raw-0', label: 'Содержимое', value: dataJson }];
   }
 }
 
@@ -35,9 +163,10 @@ export const DocumentVersionsPage: React.FC = () => {
   const navigate = useNavigate();
   const user = useDashboardUser();
   const documentId = Number(id);
-  const isViewer = Boolean(user && user.role === 'Viewer' && !user.isServiceAdmin);
+  const isViewer = Boolean(user && user.role !== 'OrgAdmin' && user.role !== 'Editor');
 
   const [details, setDetails] = useState<DocumentDetails | null>(null);
+  const [manifest, setManifest] = useState<FormManifest | null>(null);
   const [versions, setVersions] = useState<DocumentVersionItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -51,6 +180,7 @@ export const DocumentVersionsPage: React.FC = () => {
   const [previewLoading, setPreviewLoading] = useState(false);
   const previewDialogRef = useRef<HTMLDialogElement | null>(null);
   const previewReqIdRef = useRef(0);
+  const loadReqIdRef = useRef(0);
 
   const [pendingRestore, setPendingRestore] = useState<DocumentVersionItem | null>(null);
   const [restoring, setRestoring] = useState(false);
@@ -61,6 +191,7 @@ export const DocumentVersionsPage: React.FC = () => {
   }, []);
 
   const loadData = useCallback(async () => {
+    const reqId = ++loadReqIdRef.current;
     if (!Number.isInteger(documentId) || documentId <= 0) {
       setError('Некорректный идентификатор документа');
       setLoading(false);
@@ -74,9 +205,17 @@ export const DocumentVersionsPage: React.FC = () => {
       getDocumentDetails(documentId),
       getDocumentVersions(documentId),
     ]);
+    if (loadReqIdRef.current !== reqId) return;
 
     if (detailsRes.ok) {
       setDetails(detailsRes.data);
+      const manifestRes = await getFormManifest(
+        detailsRes.data.document.schemaCode,
+        detailsRes.data.document.kind
+      );
+      if (loadReqIdRef.current === reqId && manifestRes.ok) {
+        setManifest(manifestRes.data);
+      }
     } else {
       setError(detailsRes.error);
     }
@@ -87,7 +226,9 @@ export const DocumentVersionsPage: React.FC = () => {
       setError(versionsRes.error);
     }
 
-    setLoading(false);
+    if (loadReqIdRef.current === reqId) {
+      setLoading(false);
+    }
   }, [documentId]);
 
   useEffect(() => {
@@ -121,6 +262,7 @@ export const DocumentVersionsPage: React.FC = () => {
 
   const handleCreateVersion = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving || updatingCurrent || restoring) return;
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -140,7 +282,7 @@ export const DocumentVersionsPage: React.FC = () => {
   };
 
   const handleUpdateCurrentVersion = async () => {
-    if (!currentVersion) return;
+    if (!currentVersion || saving || updatingCurrent || restoring) return;
     setUpdatingCurrent(true);
     setError(null);
     setNotice(null);
@@ -220,10 +362,13 @@ export const DocumentVersionsPage: React.FC = () => {
 
   const doc = details?.document;
   const projectDocsUrl = doc ? `/projects/${doc.projectId}/documents` : '/documents';
-  const isArchived = doc?.status === 'archived';
+  const isArchived = doc?.status === 'archived' || Boolean(details?.projectIsArchived);
   const canMutate = !isArchived && !isViewer;
   const busy = saving || updatingCurrent || restoring;
-  const snapshotEntries = previewSnapshot ? parseSnapshotEntries(previewSnapshot.dataJson) : [];
+  const snapshotEntries = useMemo(
+    () => (previewSnapshot ? parseSnapshotEntries(previewSnapshot.dataJson, manifest) : []),
+    [previewSnapshot, manifest]
+  );
 
   return (
     <div className={styles.container}>
@@ -451,10 +596,10 @@ export const DocumentVersionsPage: React.FC = () => {
           <p className={styles.dialogText}>В этом снимке нет сохранённых полей.</p>
         ) : (
           <div className={styles.snapshotBody}>
-            {snapshotEntries.map(([key, value]) => (
-              <div key={key} className={styles.snapshotRow}>
-                <span className={styles.snapshotKey}>{key}</span>
-                <pre className={styles.snapshotValue}>{value}</pre>
+            {snapshotEntries.map((entry) => (
+              <div key={entry.id} className={styles.snapshotRow}>
+                <span className={styles.snapshotKey}>{entry.label}</span>
+                <pre className={styles.snapshotValue}>{entry.value}</pre>
               </div>
             ))}
           </div>

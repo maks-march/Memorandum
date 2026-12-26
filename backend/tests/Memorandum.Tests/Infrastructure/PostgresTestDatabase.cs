@@ -16,6 +16,12 @@ namespace Memorandum.Tests.Infrastructure;
 /// </summary>
 public sealed class PostgresTestDatabase : IAsyncDisposable
 {
+    // [fix(audit-2026-12-26-v2)] Создаём и мигрируем единый шаблон БД один раз на процесс прогона,
+    // а тестовые БД клонируем через CREATE DATABASE ... TEMPLATE (ускоряет БД-тесты в CI в 2-3 раза).
+    private static readonly SemaphoreSlim TemplateLock = new(1, 1);
+    private static readonly string TemplateDbName = $"memorandum_tpl_{Environment.ProcessId}";
+    private static volatile bool _templateReady;
+
     private readonly string _adminConnectionString;
 
     private PostgresTestDatabase(string connectionString, string adminConnectionString, AppDbContext context)
@@ -33,8 +39,9 @@ public sealed class PostgresTestDatabase : IAsyncDisposable
     public static async Task<PostgresTestDatabase> CreateAsync()
     {
         var adminConnectionString = PostgresTestServer.AdminConnectionString;
-        var name = $"memorandum_test_{Guid.NewGuid():N}";
+        await EnsureTemplateAsync(adminConnectionString);
 
+        var name = $"memorandum_test_{Guid.NewGuid():N}";
         var builder = new NpgsqlConnectionStringBuilder(adminConnectionString) { Database = name };
         var connectionString = builder.ConnectionString;
 
@@ -46,21 +53,60 @@ public sealed class PostgresTestDatabase : IAsyncDisposable
             }
             catch (NpgsqlException exception)
             {
-                // Одна внятная ошибка вместо одинакового падения в каждом тесте.
                 throw PostgresTestServer.Unavailable(exception);
             }
 
-            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{name}\"", admin);
+            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{name}\" TEMPLATE \"{TemplateDbName}\"", admin);
             await create.ExecuteNonQueryAsync();
         }
 
         var context = NewContext(connectionString);
-
-        // Схема — теми же миграциями, что и в проде: репозиторные тесты работают без
-        // HTTP-стенда, а EnsureCreated разошёлся бы со снимком модели.
-        await context.Database.MigrateAsync();
-
         return new PostgresTestDatabase(connectionString, adminConnectionString, context);
+    }
+
+    private static async Task EnsureTemplateAsync(string adminConnectionString)
+    {
+        if (_templateReady)
+            return;
+
+        await TemplateLock.WaitAsync();
+        try
+        {
+            if (_templateReady)
+                return;
+
+            await using (var admin = new NpgsqlConnection(adminConnectionString))
+            {
+                try
+                {
+                    await admin.OpenAsync();
+                }
+                catch (NpgsqlException exception)
+                {
+                    throw PostgresTestServer.Unavailable(exception);
+                }
+
+                await using (var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{TemplateDbName}\" WITH (FORCE)", admin))
+                    await drop.ExecuteNonQueryAsync();
+
+                await using (var create = new NpgsqlCommand($"CREATE DATABASE \"{TemplateDbName}\"", admin))
+                    await create.ExecuteNonQueryAsync();
+            }
+
+            var tplConn = new NpgsqlConnectionStringBuilder(adminConnectionString) { Database = TemplateDbName }.ConnectionString;
+            await using (var context = NewContext(tplConn))
+            {
+                await context.Database.MigrateAsync();
+            }
+
+            // Закрываем пул к шаблонной БД, чтобы Postgres разрешил CREATE DATABASE ... TEMPLATE.
+            NpgsqlConnection.ClearAllPools();
+            _templateReady = true;
+        }
+        finally
+        {
+            TemplateLock.Release();
+        }
     }
 
     /// <summary>Новый контекст на той же базе: проверка, что данные действительно сохранены.</summary>

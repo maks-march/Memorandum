@@ -17,6 +17,7 @@ public sealed class EnvironmentGuardsTests
             ["AllowedHosts"] = "memorandum.example.ru",
             ["Mock:Enabled"] = "false",
             ["PasswordReset:CodePepper"] = "prod-pepper",
+            ["Invitations:CodePepper"] = "prod-pepper",
             ["Redis:Configuration"] = "localhost:6379,abortConnect=false,connectTimeout=1000",
             ["Proxy:TrustedNetworks:0"] = "172.28.0.0/16",
         };
@@ -67,6 +68,7 @@ public sealed class EnvironmentGuardsTests
                 ["AllowedHosts"] = "memorandum.example.ru",
                 ["Mock:Enabled"] = "false",
                 ["PasswordReset:CodePepper"] = "prod-pepper",
+                ["Invitations:CodePepper"] = "prod-pepper",
                 ["Redis:Configuration"] = "localhost:6379,abortConnect=false,connectTimeout=1000",
             },
         };
@@ -82,5 +84,14 @@ public sealed class EnvironmentGuardsTests
 
         var exception = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
         Assert.Contains("PasswordReset:CodePepper", exception.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Production_without_invitations_pepper_fails_fast()
+    {
+        using var factory = Production(new() { ["Invitations:CodePepper"] = "" });
+
+        var exception = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+        Assert.Contains("Invitations:CodePepper", exception.ToString(), StringComparison.Ordinal);
     }
 }

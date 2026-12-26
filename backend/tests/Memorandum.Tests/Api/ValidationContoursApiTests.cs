@@ -53,6 +53,8 @@ public sealed class ValidationContoursApiTests : IClassFixture<ApiFixture>
         var check = await response.Content.ReadFromJsonAsync<DocumentCheckHttpResponse>(Json);
         Assert.Contains(check!.Errors, issue => issue.Contour == "fields" && issue.Code == "required_missing");
         Assert.DoesNotContain(check.Contours, contour => contour == "xsd");
+        // [fix(audit-2026-12-26-v2)] Проверяем, что XSD-ошибки действительно не добавлялись при провале fields.
+        Assert.DoesNotContain(check.Errors, issue => issue.Contour == "xsd");
     }
 
     [Fact]
@@ -154,9 +156,10 @@ public sealed class ValidationContoursApiTests : IClassFixture<ApiFixture>
             JsonContent.Create(new FillSectionHttpRequest("""{"area":"1200,5"}""")));
         filled.EnsureSuccessStatusCode();
 
+        // [fix(audit-2026-12-26-v2)] Полная проверка всех 3 контуров (включая rules) обязательна для выгрузки XML.
         using var check = await session.PostAsync(
             $"/api/v1/documents/{documentId}/validate",
-            new ValidateDocumentHttpRequest(["fields", "xsd"]));
+            body: null);
         check.EnsureSuccessStatusCode();
 
         using var saved = await session.PostAsync($"/api/v1/documents/{documentId}/xml", body: null);

@@ -12,7 +12,8 @@ public sealed class OrganizationRepository(AppDbContext db) : EfRepository<Organ
         (from user in Db.Users.AsNoTracking()
          join membership in Db.Memberships.AsNoTracking() on user.ActiveOrganizationId equals membership.OrganizationId
          join organization in Db.Organizations.AsNoTracking() on membership.OrganizationId equals organization.Id
-         where user.Id == userId && membership.UserId == userId && membership.IsActive
+         // [fix(audit-2026-12-26-v2)] Деактивированная организация не даёт активного участия.
+         where user.Id == userId && membership.UserId == userId && membership.IsActive && organization.IsActive
          select new ActiveMembership(organization.Id, organization.Name, membership.Role, membership.Position))
         .FirstOrDefaultAsync(cancellationToken);
 

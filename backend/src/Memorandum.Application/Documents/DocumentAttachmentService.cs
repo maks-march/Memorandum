@@ -106,18 +106,21 @@ public sealed class DocumentAttachmentService(
         // Файл не входит в выгрузку: проверка остаётся в силе, скачивание XML не закрывается.
         document.ConfirmCheckForAttachments(now, currentUser.Name);
 
+        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+
+        if (saved.IsFailure)
+            return Result<DocumentAttachmentDto>.Failure(saved.Error);
+
+        // [fix(audit-2026-12-26-v2)] Записываем аудит ПОСЛЕ сохранения, чтобы в entity_id попал реальный attachment.Id вместо 0.
         audit.Record(
             "attachment",
             attachment.Id,
             AuditAction.AttachmentUploaded,
             document.OrganizationId,
             new { attachment.FileName, attachment.SizeBytes, attachment.Sha256, section = attachment.Section.ToString() });
+        await unitOfWork.TrySaveAsync(cancellationToken);
 
-        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
-
-        return saved.IsFailure
-            ? Result<DocumentAttachmentDto>.Failure(saved.Error)
-            : Result<DocumentAttachmentDto>.Success(ToDto(attachment));
+        return Result<DocumentAttachmentDto>.Success(ToDto(attachment));
     }
 
     public async Task<Result<IReadOnlyList<DocumentAttachmentDto>>> GetListAsync(

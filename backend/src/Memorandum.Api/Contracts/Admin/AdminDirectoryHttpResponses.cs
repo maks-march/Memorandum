@@ -112,7 +112,9 @@ public sealed record AdminDocumentHttpResponse(
     string SchemaCode,
     string Kind,
     string KindTitle,
-    DateTime UpdatedAt)
+    DateTime UpdatedAt,
+    // [fix(audit-2026-12-26-v2)] Идентификатор организации документа для безопасной проверки прав на фронтенде.
+    long OrganizationId = 0)
 {
     public static AdminDocumentHttpResponse From(AdminDocumentDto dto) =>
         new(
@@ -126,7 +128,8 @@ public sealed record AdminDocumentHttpResponse(
             dto.SchemaCode,
             dto.Kind,
             dto.KindTitle,
-            dto.UpdatedAt);
+            dto.UpdatedAt,
+            dto.OrganizationId);
 }
 
 /// <summary>Пользователь в админском перечне.</summary>

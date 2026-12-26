@@ -142,6 +142,8 @@ internal static class SchemaFieldCatalog
         // [fix(form-validation)] Храним наборы значений зарегистрированных справочников, чтобы
         // одноимённые анонимные xs:simpleType (например Meta/File/Type=['ПЗ'] и Legal/Main/Type=['ГСН',...]) не перезатирали друг друга.
         private readonly Dictionary<string, string[]> _dictionaryValueSets = new(StringComparer.OrdinalIgnoreCase);
+        // [fix(audit-2026-12-26-v2)] Защита от циклических XSD-типов (экспоненциального CPU DoS) в Walk.
+        private readonly HashSet<XmlSchemaType> _activeTypes = [];
 
         private bool _limitReported;
 
@@ -191,6 +193,17 @@ internal static class SchemaFieldCatalog
             if (name.Length == 0)
                 return;
 
+            // [fix(audit-2026-12-26-v2)] Ранний выход при достижении лимита полей, чтобы не тратить CPU впустую.
+            if (_fields.Count >= SchemaPackage.MaxFields)
+            {
+                if (!_limitReported)
+                {
+                    Warn($"Полей больше {SchemaPackage.MaxFields}: остальные не сохранены, каталог обрезан.");
+                    _limitReported = true;
+                }
+                return;
+            }
+
             var path = $"{parentPath}/{name}";
             var fieldId = Join(parentFieldId, name);
 
@@ -211,45 +224,56 @@ internal static class SchemaFieldCatalog
 
             if (type is XmlSchemaComplexType complex && HasFields(complex))
             {
-                // Сложный элемент — не поле: значения несут его потомки и атрибуты.
-                var children = new List<string>(names) { name };
+                // [fix(audit-2026-12-26-v2)] Прерываем рекурсию при повторном входе в тот же сложный XSD-тип в текущем стеке.
+                if (!_activeTypes.Add(complex))
+                    return;
 
-                // [fix(form-validation)] Для mixed="true" (tTextBlockWithLinks, tCell) и simpleContent с атрибутами (tSRO)
-                // добавляем текстовое поле содержимого элемента (#text), иначе в форме некуда ввести текст абзаца/ячейки.
-                if (complex.IsMixed || complex.ContentType == XmlSchemaContentType.TextOnly)
+                try
                 {
-                    MixedTextField(
-                        element,
-                        complex,
-                        $"{path}/#text",
-                        fieldId,
-                        [.. children, "#text"],
-                        section,
-                        required: false);
-                }
+                    // Сложный элемент — не поле: значения несут его потомки и атрибуты.
+                    var children = new List<string>(names) { name };
 
-                foreach (var attribute in complex.AttributeUses.Values.OfType<XmlSchemaAttribute>())
+                    // [fix(form-validation)] Для mixed="true" (tTextBlockWithLinks, tCell) и simpleContent с атрибутами (tSRO)
+                    // добавляем текстовое поле содержимого элемента (#text), иначе в форме некуда ввести текст абзаца/ячейки.
+                    if (complex.IsMixed || complex.ContentType == XmlSchemaContentType.TextOnly)
+                    {
+                        MixedTextField(
+                            element,
+                            complex,
+                            $"{path}/#text",
+                            fieldId,
+                            [.. children, "#text"],
+                            section,
+                            required: false);
+                    }
+
+                    foreach (var attribute in complex.AttributeUses.Values.OfType<XmlSchemaAttribute>())
+                    {
+                        // [fix(form-validation)] Используем NameOf(attribute): у ref-атрибутов attribute.Name == null, имя живёт в QualifiedName.Name.
+                        var attrName = NameOf(attribute);
+                        if (attrName.Length == 0)
+                            continue;
+
+                        Field(
+                            attribute,
+                            $"{path}/@{attrName}",
+                            fieldId,
+                            [.. children, $"@{attrName}"],
+                            section,
+                            isRequired && attribute.Use == XmlSchemaUse.Required);
+                    }
+
+                    // [fix(form-validation)] Универсальная обработка xs:choice без хардкода имён элементов:
+                    // в повторяющемся xs:choice (maxOccurs > 1, например FinanceSource/DesignerNote) ветки не могут быть
+                    // все одновременно обязательными; в одиночном xs:choice обязательность сохраняется внутри каждой ветки,
+                    // а на уровне проверки/сборки неактивные ветки отфильтровываются обобщённым SchemaChoiceResolver.
+                    foreach (var (child, inRepeatableChoice) in ChildrenWithChoice(complex))
+                        Walk(child, path, fieldId, children, section, depth + 1, inRepeatableChoice ? false : isRequired);
+                }
+                finally
                 {
-                    // [fix(form-validation)] Используем NameOf(attribute): у ref-атрибутов attribute.Name == null, имя живёт в QualifiedName.Name.
-                    var attrName = NameOf(attribute);
-                    if (attrName.Length == 0)
-                        continue;
-
-                    Field(
-                        attribute,
-                        $"{path}/@{attrName}",
-                        fieldId,
-                        [.. children, $"@{attrName}"],
-                        section,
-                        isRequired && attribute.Use == XmlSchemaUse.Required);
+                    _activeTypes.Remove(complex);
                 }
-
-                // [fix(form-validation)] Универсальная обработка xs:choice без хардкода имён элементов:
-                // в повторяющемся xs:choice (maxOccurs > 1, например FinanceSource/DesignerNote) ветки не могут быть
-                // все одновременно обязательными; в одиночном xs:choice обязательность сохраняется внутри каждой ветки,
-                // а на уровне проверки/сборки неактивные ветки отфильтровываются обобщённым SchemaChoiceResolver.
-                foreach (var (child, inRepeatableChoice) in ChildrenWithChoice(complex))
-                    Walk(child, path, fieldId, children, section, depth + 1, inRepeatableChoice ? false : isRequired);
 
                 return;
             }
@@ -351,12 +375,19 @@ internal static class SchemaFieldCatalog
 
             var name = NameOf(element);
             var baseType = complex.BaseXmlSchemaType;
+            // [fix(audit-2026-12-26-v2)] Читаем перечисления и числовые границы базового типа simpleContent.
+            var values = complex.IsMixed ? [] : Values(baseType);
+            var dictionary = values.Count > 0
+                ? Dictionary(baseType, name.Length > 0 ? name : Trim(path), values)
+                : null;
             var limit = Limit(baseType);
             var label = Trim(Label(element) ?? Humanize(name));
             var fieldId = Unique(string.Join('.', names));
             var kind = complex.IsMixed
                 ? FieldKind.Text
-                : KindOf(baseType, isReference: false, limit);
+                : KindOf(baseType, isReference: values.Count > 0, limit);
+            var min = complex.IsMixed ? null : Bound(baseType, inclusive: true) ?? DefaultMinFor(name);
+            var max = complex.IsMixed ? null : Bound(baseType, inclusive: false) ?? DefaultMaxFor(name);
             var hint = BuildHint(baseType, name);
 
             try
@@ -368,10 +399,13 @@ internal static class SchemaFieldCatalog
                     kind,
                     required,
                     _fields.Count + 1,
+                    dictionary: dictionary,
                     format: FormatOf(baseType, name),
                     hint: hint is { Length: > 0 } ? Trim(hint, SchemaField.HintMaxLength) : null,
                     group: parentFieldId.Length > 0 ? Trim(parentFieldId, SchemaField.GroupMaxLength) : null,
                     xmlPath: path,
+                    min: min,
+                    max: max,
                     maxLength: limit));
             }
             catch (DomainException exception)
@@ -503,6 +537,12 @@ internal static class SchemaFieldCatalog
                         yield return pair;
                 }
                 break;
+
+            // [fix(audit-2026-12-26-v2)] Поддержка <xs:group ref="..."/> в каталоге формы.
+            case XmlSchemaGroupRef { Particle: { } inner }:
+                foreach (var pair in ElementsWithChoice(inner, inRepeatableChoice))
+                    yield return pair;
+                break;
         }
     }
 
@@ -625,6 +665,11 @@ internal static class SchemaFieldCatalog
                         yield return element;
                 }
 
+                break;
+
+            case XmlSchemaGroupRef { Particle: { } inner }:
+                foreach (var element in Elements(inner))
+                    yield return element;
                 break;
         }
     }
@@ -819,10 +864,13 @@ internal static class SchemaFieldCatalog
             {
                 if (simple.Content is XmlSchemaSimpleTypeRestriction restriction)
                 {
-                    if (restriction.BaseTypeName.Name is { Length: > 0 } name)
+                    // [fix(audit-2026-12-26-v2)] Возвращаем BaseTypeName только для встроенных XSD-типов (XmlSchema.Namespace);
+                    // для пользовательских цепочек ограничений (tDerivedDec -> tBaseDec -> xs:decimal) спускаемся глубже.
+                    if (restriction.BaseTypeName.Namespace == XmlSchema.Namespace
+                        && restriction.BaseTypeName.Name is { Length: > 0 } name)
                         return name;
 
-                    current = restriction.BaseType;
+                    current = simple.BaseXmlSchemaType ?? restriction.BaseType;
                 }
                 else
                     current = null;

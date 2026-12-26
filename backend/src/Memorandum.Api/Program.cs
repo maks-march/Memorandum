@@ -27,14 +27,11 @@ if (builder.Environment.IsDevelopment())
 
 var app = builder.Build();
 
-// 4. Конвейер: forward-заголовки → роутинг → лимиты → auth → антифоржери → ошибки.
+// 4. Конвейер: forward-заголовки → ошибки → роутинг → CORS(Dev) → лимиты → auth → антифоржери.
 app.UseApiPipeline();
 
 // 5. Карта приложения: контроллеры и Scalar.
 app.UseApiDocumentation();
-
-if (app.Environment.IsDevelopment())
-    app.UseCors(ServiceCollectionExtensions.DevCorsPolicy);
 
 app.MapControllers();
 

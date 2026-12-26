@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Outlet, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UserProfile } from '@/api';
@@ -39,14 +40,32 @@ function withUserOutlet(user: UserProfile) {
 
 describe('ProjectsPage RBAC', () => {
   const fetchMock = vi.fn<typeof fetch>();
+  const origShowModal = HTMLDialogElement.prototype.showModal;
+  const origClose = HTMLDialogElement.prototype.close;
 
   beforeEach(() => {
     vi.stubGlobal('fetch', fetchMock);
     fetchMock.mockReset();
-    fetchMock.mockResolvedValue(jsonResponse(sampleProjects));
+    HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+      this.setAttribute('open', '');
+    });
+    HTMLDialogElement.prototype.close = vi.fn(function (this: HTMLDialogElement) {
+      this.removeAttribute('open');
+    });
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/v1/organizations/current/members')) {
+        return jsonResponse([
+          { userId: 1, fullName: 'Иванов Иван', email: 'ivanov@example.ru', role: 'OrgAdmin', position: null, isActive: true },
+        ]);
+      }
+      return jsonResponse(sampleProjects);
+    });
   });
 
   afterEach(() => {
+    HTMLDialogElement.prototype.showModal = origShowModal;
+    HTMLDialogElement.prototype.close = origClose;
     vi.unstubAllGlobals();
   });
 
@@ -77,9 +96,11 @@ describe('ProjectsPage RBAC', () => {
       expect(screen.getByText('ЖК «Тестовый»')).toBeInTheDocument();
     });
     expect(screen.queryByRole('link', { name: 'Новый проект' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Изменить' })).not.toBeInTheDocument();
   });
 
-  it('показывает кнопку «Новый проект» для Редактора (Editor)', async () => {
+  it('показывает «Новый проект» и «Изменить» для Editor, но скрывает «Удалить» (только OrgAdmin)', async () => {
+    const user = userEvent.setup();
     const editor: UserProfile = {
       id: 2,
       email: 'editor@example.ru',
@@ -106,5 +127,10 @@ describe('ProjectsPage RBAC', () => {
       expect(screen.getByText('ЖК «Тестовый»')).toBeInTheDocument();
     });
     expect(screen.getByRole('link', { name: 'Новый проект' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Изменить' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Удалить' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Изменить' }));
+    expect(screen.getByText('Редактирование проекта')).toBeInTheDocument();
   });
 });

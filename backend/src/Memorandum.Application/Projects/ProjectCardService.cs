@@ -285,11 +285,13 @@ public sealed class ProjectCardService(
 
     private async Task<ProjectDocumentsCountDto> CountAsync(long projectId, CancellationToken cancellationToken)
     {
-        var total = await projects.CountDocumentsAsync(projectId, cancellationToken: cancellationToken);
-        var draft = await projects.CountDocumentsAsync(projectId, [DocumentStatus.Draft], cancellationToken);
-        var verified = await projects.CountDocumentsAsync(projectId, [DocumentStatus.Verified], cancellationToken);
-        var hasErrors = await projects.CountDocumentsAsync(projectId, [DocumentStatus.HasErrors], cancellationToken);
-        var archived = await projects.CountDocumentsAsync(projectId, [DocumentStatus.Archived], cancellationToken);
+        // [fix(audit-2026-12-26-v2)] 1 запрос GROUP BY вместо 5 COUNT(*).
+        var byStatus = await projects.CountDocumentsByStatusAsync(projectId, cancellationToken);
+        var draft = byStatus.GetValueOrDefault(DocumentStatus.Draft);
+        var verified = byStatus.GetValueOrDefault(DocumentStatus.Verified);
+        var hasErrors = byStatus.GetValueOrDefault(DocumentStatus.HasErrors);
+        var archived = byStatus.GetValueOrDefault(DocumentStatus.Archived);
+        var total = draft + verified + hasErrors + archived;
 
         return new ProjectDocumentsCountDto(total, draft, verified, hasErrors, archived);
     }
@@ -356,12 +358,12 @@ public sealed class ProjectCardService(
     }
 
     private static WorkType ParseWorkType(string? value) =>
-        Enum.TryParse<WorkType>(value, ignoreCase: true, out var workType)
+        Enum.TryParse<WorkType>(value, ignoreCase: true, out var workType) && Enum.IsDefined(workType)
             ? workType
             : throw ProjectKinds.InvalidWorkType();
 
     private static ObjectKind ParseObjectKind(string? value) =>
-        Enum.TryParse<ObjectKind>(value, ignoreCase: true, out var objectKind)
+        Enum.TryParse<ObjectKind>(value, ignoreCase: true, out var objectKind) && Enum.IsDefined(objectKind)
             ? objectKind
             : throw ProjectKinds.InvalidObjectKind();
 
@@ -375,6 +377,10 @@ public sealed class ProjectCardService(
             return Result.Failure(access.Error);
 
         var membership = access.Value;
+        // [fix(audit-2026-12-26-v2)] По ТЗ и docs/api.md §3/§14 удаление проекта доступно только администратору организации (OrgAdmin).
+        if (!membership.IsOrgAdmin)
+            return Result.Failure(Error.Forbidden("Удалять проекты может только администратор организации."));
+
         var project = await FindProjectAsync(projectId, membership.OrganizationId, cancellationToken);
 
         if (project.IsFailure)

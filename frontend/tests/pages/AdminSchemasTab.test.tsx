@@ -13,6 +13,8 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 describe('AdminSchemasTab', () => {
   const fetchMock = vi.fn<typeof fetch>();
+  const origShowModal = HTMLDialogElement.prototype.showModal;
+  const origClose = HTMLDialogElement.prototype.close;
 
   beforeEach(() => {
     setCachedCsrfToken('csrf-schemas');
@@ -29,6 +31,8 @@ describe('AdminSchemasTab', () => {
   });
 
   afterEach(() => {
+    HTMLDialogElement.prototype.showModal = origShowModal;
+    HTMLDialogElement.prototype.close = origClose;
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });

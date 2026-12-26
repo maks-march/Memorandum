@@ -150,6 +150,7 @@
 }
 
 .tableWrapper {
+  position: relative;
   width: 100%;
   background-color: var(--color-bg-primary);
   border: 1px solid var(--color-border);

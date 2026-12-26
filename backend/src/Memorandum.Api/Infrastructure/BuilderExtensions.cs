@@ -37,5 +37,10 @@ internal static class BuilderExtensions
             throw new InvalidOperationException(
                 "Production требует конкретный AllowedHosts (домен через ';'), значение '*' запрещено. " +
                 "Задайте переменную окружения AllowedHosts.");
+
+        // [fix(audit-2026-12-26-v2)] Обязательная проверка соли кодов приглашения в Production.
+        if (string.IsNullOrWhiteSpace(builder.Configuration["Invitations:CodePepper"]))
+            throw new InvalidOperationException(
+                "Production требует Invitations:CodePepper — иначе 8-символьный код приглашения подбирается из дампа Redis.");
     }
 }

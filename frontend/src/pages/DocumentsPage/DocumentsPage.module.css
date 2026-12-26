@@ -588,11 +588,6 @@
     min-width: 0;
     width: auto;
   }
-
-  .sortSelect {
-    flex: 1;
-    min-width: 160px;
-  }
 }
 
 .paginationRow {

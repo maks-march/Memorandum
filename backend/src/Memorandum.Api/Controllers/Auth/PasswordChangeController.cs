@@ -27,6 +27,8 @@ public sealed class PasswordChangeController(IPasswordChangeService service) : C
     [HttpPost]
     [HttpPost("~/api/v{version:apiVersion}/auth/forgot-password")]
     [AllowAnonymous]
+    // [fix(audit-2026-12-26-v2)] Защита запроса кода сброса пароля от межсайтового спама (CSRF).
+    [RequireAntiforgeryToken]
     [EnableRateLimiting(RateLimitingExtensions.AuthPolicy)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType<HttpValidationProblemDetails>(StatusCodes.Status400BadRequest)]

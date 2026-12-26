@@ -112,11 +112,13 @@ public sealed class ProjectService(
 
     private async Task<ProjectDocumentsCountDto> CountAsync(long projectId, CancellationToken cancellationToken)
     {
-        var total = await projects.CountDocumentsAsync(projectId, cancellationToken: cancellationToken);
-        var draft = await projects.CountDocumentsAsync(projectId, [DocumentStatus.Draft], cancellationToken);
-        var verified = await projects.CountDocumentsAsync(projectId, [DocumentStatus.Verified], cancellationToken);
-        var hasErrors = await projects.CountDocumentsAsync(projectId, [DocumentStatus.HasErrors], cancellationToken);
-        var archived = await projects.CountDocumentsAsync(projectId, [DocumentStatus.Archived], cancellationToken);
+        // [fix(audit-2026-12-26-v2)] 1 запрос GROUP BY вместо 5 COUNT(*).
+        var byStatus = await projects.CountDocumentsByStatusAsync(projectId, cancellationToken);
+        var draft = byStatus.GetValueOrDefault(DocumentStatus.Draft);
+        var verified = byStatus.GetValueOrDefault(DocumentStatus.Verified);
+        var hasErrors = byStatus.GetValueOrDefault(DocumentStatus.HasErrors);
+        var archived = byStatus.GetValueOrDefault(DocumentStatus.Archived);
+        var total = draft + verified + hasErrors + archived;
 
         return new ProjectDocumentsCountDto(total, draft, verified, hasErrors, archived);
     }
@@ -181,7 +183,9 @@ public sealed class ProjectService(
     /// либо код из перечисления, либо пустая строка («все виды работ»).
     /// </remarks>
     private static WorkType? ParseWorkType(string? value) =>
-        string.IsNullOrWhiteSpace(value) || !Enum.TryParse<WorkType>(value, ignoreCase: true, out var workType)
+        string.IsNullOrWhiteSpace(value)
+        || !Enum.TryParse<WorkType>(value, ignoreCase: true, out var workType)
+        || !Enum.IsDefined(workType)
             ? null
             : workType;
 

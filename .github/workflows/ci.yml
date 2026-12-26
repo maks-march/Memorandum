@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
@@ -36,9 +36,9 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U memorandum -d memorandum"
-          --health-interval 5s
+          --health-interval 2s
           --health-timeout 3s
-          --health-retries 10
+          --health-retries 15
 
       redis:
         image: redis:7-alpine
@@ -46,9 +46,9 @@ jobs:
           - 6379:6379
         options: >-
           --health-cmd "redis-cli ping"
-          --health-interval 5s
+          --health-interval 2s
           --health-timeout 3s
-          --health-retries 10
+          --health-retries 15
 
     steps:
       - uses: actions/checkout@v4
@@ -67,28 +67,6 @@ jobs:
       - name: Сборка
         run: dotnet build backend/Memorandum.slnx --no-restore -c Release
 
-      - name: Ждать Postgres и Redis
-        run: |
-          for _ in {1..30}; do
-            if docker run --rm --network host redis:7-alpine redis-cli -h 127.0.0.1 ping | grep -q PONG; then
-              echo "Redis готов"
-              break
-            fi
-            sleep 1
-          done
-
-          for _ in {1..30}; do
-            if docker run --rm --network host postgres:17-alpine \
-                 pg_isready -h 127.0.0.1 -U memorandum -d memorandum; then
-              echo "Postgres готов"
-              exit 0
-            fi
-            sleep 1
-          done
-
-          echo "Postgres не поднялся за 30 с"
-          exit 1
-
       - name: Тесты
         env:
           REDIS: localhost:6379
@@ -101,11 +79,13 @@ jobs:
           --results-directory ${{ github.workspace }}/test-results
 
       - name: Уязвимые зависимости
-        run: >
-          dotnet list backend/Memorandum.slnx package
-          --vulnerable --include-transitive
-          | tee vulnerable.txt
-          | grep -q "has the following vulnerable packages" && exit 1 || true
+        run: |
+          set -euo pipefail
+          dotnet list backend/Memorandum.slnx package --vulnerable --include-transitive | tee vulnerable.txt
+          if grep -q "has the following vulnerable packages" vulnerable.txt; then
+            echo "Найдены уязвимые NuGet-пакеты"
+            exit 1
+          fi
 
       - name: Отчёт о тестах
         if: always()
@@ -132,7 +112,7 @@ jobs:
 
       - name: Установка зависимостей
         working-directory: frontend
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: Автотесты фронтенда
         working-directory: frontend
@@ -171,10 +151,31 @@ jobs:
           docker compose --env-file infra/.env -f infra/docker-compose.dev.yml config -q
           docker compose -f infra/docker-compose.prod.yml --env-file infra/.env config -q
 
-      - name: Сборка образов (без push)
-        run: |
-          docker build -f infra/api.Dockerfile -t memorandum-api:ci .
-          docker build -f infra/web.Dockerfile -t memorandum-web:ci .
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Сборка api-образа (с кэшем GHA)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/api.Dockerfile
+          push: false
+          load: true
+          tags: memorandum-api:ci
+          build-args: SOURCE_REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
+
+      - name: Сборка web-образа (с кэшем GHA)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/web.Dockerfile
+          push: false
+          load: true
+          tags: memorandum-web:ci
+          build-args: APP_VERSION=${{ github.sha }}
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
 
       # Проверяем артефакт: образ должен стартовать в прод-конфиге и отвечать.
       # Postgres для этого не нужен: API не запускает миграции и не загружает dump при старте.
@@ -299,34 +300,71 @@ jobs:
           fi
           echo "контейнер завершился с ошибкой, как и требовалось"
 
+      - name: api-образ без Invitations__CodePepper падает
+        run: |
+          set -eu
+          if docker run --rm \
+             -e ASPNETCORE_ENVIRONMENT=Production \
+             -e ASPNETCORE_URLS=http://0.0.0.0:8080 \
+             -e AllowedHosts=localhost \
+             -e Database__Provider=Postgres \
+             -e 'ConnectionStrings__Postgres=Host=db;Port=5432;Database=memorandum;Username=memorandum;Password=ci-password' \
+             -e Proxy__TrustedNetworks__0=172.28.0.0/16 \
+             -e PasswordReset__CodePepper=ci-pepper \
+             -e Invitations__CodePepper="" \
+             -e Smtp__Host=localhost \
+             -e Smtp__Port=2525 \
+             -e Smtp__UseStartTls=false \
+             -e 'Smtp__From=CI <ci@example.test>' \
+             -e 'Redis__Configuration=redis:6379,password=ci-redis' \
+             memorandum-api:ci; then
+            echo "контейнер стартовал без соли кодов приглашения — fail-fast не работает"
+            exit 1
+          fi
+          echo "контейнер завершился с ошибкой, как и требовалось"
+
       - name: Убрать контейнеры
         if: always()
         run: |
           docker rm -f api-ci || true
 
-      - name: nginx -t (HTTP-шаблон)
+      - name: nginx -t (HTTP-шаблон в собранном образе)
         run: |
-          docker run --rm --add-host api:127.0.0.1 -v "$PWD/infra/nginx:/tpl:ro" nginx:1.29-alpine \
-            sh -c 'apk add --no-cache gettext >/dev/null &&
-                   export APP_HOST=localhost &&
-                   cp -r /tpl/snippets /etc/nginx/snippets &&
-                   envsubst "\$APP_HOST" < /tpl/default.conf.template > /etc/nginx/conf.d/default.conf &&
-                   nginx -t'
+          docker run --rm --add-host api:127.0.0.1 -e APP_HOST=localhost memorandum-web:ci \
+            sh -c '/docker-entrypoint.d/20-envsubst-on-templates.sh && nginx -t'
 
   smoke:
     name: smoke
+    needs: infra
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Сборка образов
-        run: |
-          docker build -f infra/api.Dockerfile --build-arg SOURCE_REVISION="${GITHUB_SHA::7}" \
-            -t memorandum-api:ci .
-          docker build -f infra/web.Dockerfile --build-arg APP_VERSION="${GITHUB_SHA::7}" \
-            -t memorandum-web:ci .
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Сборка api-образа (из кэша GHA)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/api.Dockerfile
+          push: false
+          load: true
+          tags: memorandum-api:ci
+          build-args: SOURCE_REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=api
+
+      - name: Сборка web-образа (из кэша GHA)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/web.Dockerfile
+          push: false
+          load: true
+          tags: memorandum-web:ci
+          build-args: APP_VERSION=${{ github.sha }}
+          cache-from: type=gha,scope=web
 
       - name: up
         run: |
@@ -340,12 +378,12 @@ jobs:
         run: |
           for i in $(seq 1 60); do
             if curl -fsS -m 3 -o /dev/null http://localhost/api/health; then
-              echo "api поднялся за $((i * 3)) с"
+              echo "api поднялся за $((i * 2)) с"
               exit 0
             fi
-            sleep 3
+            sleep 2
           done
-          echo "api не ответил за 180 с"
+          echo "api не ответил за 120 с"
           exit 1
 
       - name: Контракт
@@ -378,9 +416,9 @@ jobs:
           check "http://localhost$asset" 'content-security-policy:'
 
       - name: Логи при падении
-        if: always()
+        if: failure()
         run: |
-          docker compose -f infra/docker-compose.prod.yml logs --tail 80 || true
+          docker compose -f infra/docker-compose.prod.yml --env-file infra/.env logs --tail 80 || true
 
       - name: down
         if: always()

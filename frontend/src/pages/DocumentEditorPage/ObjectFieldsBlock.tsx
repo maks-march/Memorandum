@@ -183,7 +183,7 @@ export const ObjectFieldsBlock: React.FC<ObjectFieldsBlockProps> = React.memo(({
               disabled={readOnly}
               aria-invalid={Boolean(regionErr)}
               onChange={(e) => {
-                const nextRegion = e.target.value || null;
+                const nextRegion = e.target.value;
                 const oktmoStillValid =
                   !value.oktmoCode ||
                   !nextRegion ||
@@ -195,7 +195,7 @@ export const ObjectFieldsBlock: React.FC<ObjectFieldsBlockProps> = React.memo(({
                 onChange(
                   oktmoStillValid
                     ? { regionCode: nextRegion }
-                    : { regionCode: nextRegion, oktmoCode: null, oktmoName: null }
+                    : { regionCode: nextRegion, oktmoCode: '', oktmoName: '' }
                 );
               }}
             >
@@ -224,8 +224,8 @@ export const ObjectFieldsBlock: React.FC<ObjectFieldsBlockProps> = React.memo(({
               onChange={(e) => {
                 const picked = oktmoList.find((o) => o.code === e.target.value);
                 onChange({
-                  oktmoCode: picked?.code ?? null,
-                  oktmoName: picked?.name ?? null,
+                  oktmoCode: picked?.code ?? '',
+                  oktmoName: picked?.name ?? '',
                 });
               }}
             >

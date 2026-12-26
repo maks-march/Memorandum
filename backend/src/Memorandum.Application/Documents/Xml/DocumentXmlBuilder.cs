@@ -441,15 +441,27 @@ public static class DocumentXmlBuilder
     /// </summary>
     private static string Normalize(string value, FieldKind kind, string? format = null, string? xmlPath = null)
     {
-        if (kind == FieldKind.Date
-            && (string.Equals(format, "datetime", StringComparison.OrdinalIgnoreCase)
-                || (xmlPath?.EndsWith("/ExportDateTime", StringComparison.OrdinalIgnoreCase) ?? false)))
+        if (kind == FieldKind.Date)
         {
             var trimmed = value.Trim();
-            if (trimmed.Length == 10 && trimmed[4] == '-' && trimmed[7] == '-')
-                return trimmed + "T00:00:00";
-            if (trimmed.Length == 16 && trimmed[10] == 'T')
-                return trimmed + ":00";
+            // [fix(audit-2026-12-26-v2)] Преобразуем ДД.ММ.ГГГГ в ISO YYYY-MM-DD для XSD xs:date/xs:dateTime.
+            if (DateTime.TryParseExact(
+                    trimmed,
+                    "dd.MM.yyyy",
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None,
+                    out var ruDate))
+                trimmed = ruDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+
+            if (string.Equals(format, "datetime", StringComparison.OrdinalIgnoreCase)
+                || (xmlPath?.EndsWith("/ExportDateTime", StringComparison.OrdinalIgnoreCase) ?? false))
+            {
+                if (trimmed.Length == 10 && trimmed[4] == '-' && trimmed[7] == '-')
+                    return trimmed + "T00:00:00";
+                if (trimmed.Length == 16 && trimmed[10] == 'T')
+                    return trimmed + ":00";
+            }
+
             return trimmed;
         }
 
@@ -457,7 +469,7 @@ public static class DocumentXmlBuilder
         {
             FieldKind.Number => decimal
                 .TryParse(
-                    value.Replace(" ", string.Empty).Replace(',', '.'),
+                    value.Replace(" ", string.Empty).Replace("\u00A0", string.Empty).Replace(',', '.'),
                     System.Globalization.NumberStyles.Number,
                     System.Globalization.CultureInfo.InvariantCulture,
                     out var number)
@@ -467,7 +479,11 @@ public static class DocumentXmlBuilder
                 || value.Equals("true", StringComparison.OrdinalIgnoreCase)
                 || value == "1"
                     ? "true"
-                    : "false",
+                    : value.Equals("нет", StringComparison.OrdinalIgnoreCase)
+                      || value.Equals("false", StringComparison.OrdinalIgnoreCase)
+                      || value == "0"
+                        ? "false"
+                        : value,
             _ => value,
         };
     }

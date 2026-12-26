@@ -85,7 +85,9 @@ public sealed record DocumentDetailsDto(
     DocumentCompletionDto Completion,
     IReadOnlyList<DocumentParticipantDto> Participants,
     bool CanDownloadXml,
-    DocumentResponsibleDto? Responsible = null);
+    DocumentResponsibleDto? Responsible = null,
+    // [fix(audit-2026-12-26-v2)] Признак архивности проекта документа для read-only блокировки на фронтенде.
+    bool ProjectIsArchived = false);
 
 /// <summary>Участник документа: застройщик, ГИП, специалист и т. д.</summary>
 public sealed record DocumentParticipantDto(

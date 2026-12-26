@@ -54,10 +54,13 @@ public sealed class SchemaVersionRepository(AppDbContext db)
     /// Виды активных версий: встроенные первыми, дальше по коду. Название берётся
     /// у версии, а если его не задавали — из домена.
     /// </summary>
-    public async Task<IReadOnlyList<DocumentKindItem>> GetKindsAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<DocumentKindItem>> GetKindsAsync(
+        CancellationToken cancellationToken = default,
+        bool includePrivate = true)
     {
+        // [fix(audit-2026-12-26-v2)] Скрываем виды, у которых есть только приватные схемы, от обычных пользователей.
         var rows = await Set.AsNoTracking()
-            .Where(version => version.IsActive)
+            .Where(version => version.IsActive && (includePrivate || version.IsPublic))
             .Select(version => new { version.Kind, version.KindTitle })
             .Distinct()
             .ToListAsync(cancellationToken);

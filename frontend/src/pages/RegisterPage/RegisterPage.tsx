@@ -16,6 +16,7 @@ export const RegisterPage: React.FC = () => {
   const [mode, setMode] = useState<RegisterMode>(
     initialInviteCode ? 'invite' : 'create-org'
   );
+  const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -37,7 +38,12 @@ export const RegisterPage: React.FC = () => {
     e.preventDefault();
     setError(null);
 
+    const trimmedFullName = fullName.trim();
     const trimmedEmail = email.trim();
+    if (!trimmedFullName) {
+      setError('Укажите ФИО');
+      return;
+    }
     if (!trimmedEmail) {
       setError('Укажите электронную почту');
       return;
@@ -51,9 +57,6 @@ export const RegisterPage: React.FC = () => {
       return;
     }
 
-    // Временное значение ФИО из email до уточнения контракта с бекендом
-    const fallbackFullName = trimmedEmail.split('@')[0] || 'Пользователь';
-
     if (mode === 'create-org') {
       const trimmedOrg = orgName.trim();
       if (!trimmedOrg) {
@@ -65,7 +68,7 @@ export const RegisterPage: React.FC = () => {
       const result = await registerWithOrg({
         email: trimmedEmail,
         password,
-        fullName: fallbackFullName,
+        fullName: trimmedFullName,
         orgName: trimmedOrg,
       });
       setIsSubmitting(false);
@@ -86,7 +89,7 @@ export const RegisterPage: React.FC = () => {
         code: trimmedCode,
         email: trimmedEmail,
         password,
-        fullName: fallbackFullName,
+        fullName: trimmedFullName,
       });
       setIsSubmitting(false);
 
@@ -128,6 +131,22 @@ export const RegisterPage: React.FC = () => {
       <h1 className={styles.title}>Создать учётную запись</h1>
 
       <form className={styles.form} onSubmit={handleSubmit} noValidate>
+        <div className={styles.field}>
+          <label className={styles.label} htmlFor="reg-fullname">
+            ФИО
+          </label>
+          <input
+            id="reg-fullname"
+            type="text"
+            autoComplete="name"
+            className={styles.input}
+            placeholder="Иванов Иван Иванович"
+            value={fullName}
+            onChange={(e) => setFullName(e.target.value)}
+            disabled={isSubmitting}
+          />
+        </div>
+
         <div className={styles.field}>
           <label className={styles.label} htmlFor="reg-email">
             Электронная почта

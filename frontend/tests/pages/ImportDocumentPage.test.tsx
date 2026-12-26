@@ -10,7 +10,7 @@ vi.mock('@/components/layout/DashboardLayout/DashboardLayout', () => ({
     id: 1,
     email: 'admin@example.ru',
     fullName: 'Администратор',
-    role: 'Admin',
+    role: 'OrgAdmin',
     isServiceAdmin: true,
     organizationId: 1,
   }),
@@ -73,7 +73,7 @@ describe('ImportDocumentPage', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByLabelText(/01\.07 - актуальная/i)).toBeChecked();
+      expect(screen.getByLabelText(/Определить автоматически по содержимому файла/i)).toBeChecked();
     });
 
     const fileInput = screen.getByLabelText(/Выберите XML-файл/i) as HTMLInputElement;

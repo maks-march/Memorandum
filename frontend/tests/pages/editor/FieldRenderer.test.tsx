@@ -159,4 +159,48 @@ describe('FieldRenderer', () => {
     expect(dtInput.type).toBe('datetime-local');
     expect(dtInput.value).toBe('2026-12-24T12:30');
   });
+
+  it('NumericTextInput корректно сохраняет дроби с нулём после точки (56.05 и 56,05) без порчи в 565', async () => {
+    let currentValue: unknown = '';
+    const onChange = vi.fn((next: unknown) => {
+      currentValue = next;
+    });
+
+    const { rerender } = render(
+      <FieldRenderer
+        field={makeField({ fieldId: 'coord.lat', label: 'Широта', kind: 'Number' })}
+        schemaCode="01.07"
+        value={currentValue}
+        readOnly={false}
+        attachments={[]}
+        onChange={onChange}
+        onUploadAttachment={vi.fn()}
+        onDeleteAttachment={vi.fn()}
+      />
+    );
+
+    const input = screen.getByLabelText(/Широта/i) as HTMLInputElement;
+    for (const ch of ['5', '6', '.', '0', '5']) {
+      await userEvent.type(input, ch);
+      rerender(
+        <FieldRenderer
+          field={makeField({ fieldId: 'coord.lat', label: 'Широта', kind: 'Number' })}
+          schemaCode="01.07"
+          value={currentValue}
+          readOnly={false}
+          attachments={[]}
+          onChange={onChange}
+          onUploadAttachment={vi.fn()}
+          onDeleteAttachment={vi.fn()}
+        />
+      );
+    }
+
+    expect(input.value).toBe('56.05');
+    expect(currentValue).toBe(56.05);
+
+    await userEvent.clear(input);
+    await userEvent.type(input, '12,05');
+    expect(currentValue).toBe(12.05);
+  });
 });

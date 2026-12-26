@@ -50,7 +50,8 @@ public sealed class DocumentValidationService(
     ICurrentUser currentUser,
     TimeProvider timeProvider,
     SchemaSetCache schemaSets,
-    IDictionaryCatalogService dictionaries) : IDocumentValidationService
+    IDictionaryCatalogService dictionaries,
+    IDictionaryRepository? dictionaryRepo = null) : IDocumentValidationService
 {
     public Task<Result<DocumentCheckDto>> ValidateAsync(
         long documentId,
@@ -110,10 +111,11 @@ public sealed class DocumentValidationService(
                 $"Раздел «{sectionCode}» не объявлен в версии схемы {schema?.Code ?? "—"}."));
 
         var isSectionCheck = sectionCode is { Length: > 0 };
-        // [fix(audit-2026-12-26)] Частичный прогон (один раздел или неполные контуры без fields/xsd)
-        // не может перевести документ в статус Verified и разблокировать выгрузку XML.
+        // [fix(audit-2026-12-26)] + [fix(audit-2026-12-26-v2)] Частичный прогон (один раздел или отсутствие любого
+        // из 3 обязательных контуров: fields/rules/xsd) не может перевести документ в Verified и открыть скачивание XML.
         var partialVerification = isSectionCheck
                                   || !request.Includes(DocumentContour.Fields)
+                                  || !request.Includes(DocumentContour.Rules)
                                   || !request.Includes(DocumentContour.Xsd);
         var activeObjectKind = document.Object.ObjectKind;
 
@@ -138,8 +140,9 @@ public sealed class DocumentValidationService(
         if (issues.Exists(issue => issue.IsError))
             contours = contours.Where(contour => contour != DocumentContour.Xsd).ToArray();
 
-        // XML собирается по всему документу, поэтому в режиме раздела схема не запускается.
-        if (request.Includes(DocumentContour.Xsd) && !isSectionCheck)
+        // [fix(audit-2026-12-26-v2)] Проверяем contours.Contains(Xsd), а не request.Includes(Xsd),
+        // чтобы XSD реально пропускался, если контуры fields/rules уже нашли ошибки.
+        if (contours.Contains(DocumentContour.Xsd) && !isSectionCheck)
         {
             var xml = new DocumentXmlValidator(schemaSets).Validate(document.DataJson, schema, activeObjectKind);
 
@@ -207,12 +210,30 @@ public sealed class DocumentValidationService(
         if (schema is null)
             return result;
 
+        // [fix(audit-2026-12-26-v2)] Загружаем все справочники версии схемы одним запросом вместо N+1 (30-50 SELECT на каждый /validate).
+        if (dictionaryRepo is not null)
+        {
+            var batch = await dictionaryRepo.GetReferencesAsync(schema.Code, cancellationToken);
+            foreach (var group in batch
+                .Where(item => !string.IsNullOrWhiteSpace(item.ReferenceCode))
+                .GroupBy(item => item.ReferenceCode!, StringComparer.OrdinalIgnoreCase))
+            {
+                var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var item in group)
+                    set.Add(item.Code);
+                if (set.Count > 0)
+                    result[group.Key] = set;
+            }
+        }
+
+        // Догружаем только отсутствующие в пакете справочники (например сервисные regions/oktmo или общие доменные).
         var codes = schema.Fields
             .Select(field => field.Dictionary?.Trim())
             .Where(code => !string.IsNullOrWhiteSpace(code))
             .Select(code => code!)
             .Concat(SchemaDictionaries.KnownCodes)
-            .Distinct(StringComparer.OrdinalIgnoreCase);
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(code => !result.ContainsKey(code));
 
         foreach (var code in codes)
         {
@@ -611,7 +632,7 @@ internal static class DocumentCheckRules
 
     private static bool TryNumber(string value, out decimal number) =>
         decimal.TryParse(
-            value.Replace(" ", string.Empty).Replace(',', '.'),
+            value.Replace(" ", string.Empty).Replace("\u00A0", string.Empty).Replace(',', '.'),
             NumberStyles.Number,
             CultureInfo.InvariantCulture,
             out number);
@@ -627,11 +648,8 @@ internal static class DocumentCheckRules
             "inn" => Guard.Inn().IsMatch(value),
             "snils" => Guard.Snils().IsMatch(value),
             "email" => IsValidEmail(value),
-            "date" or "datetime" => DateTime.TryParse(
-                value,
-                CultureInfo.InvariantCulture,
-                DateTimeStyles.None,
-                out _),
+            // [fix(audit-2026-12-26-v2)] Единый строгий парсер дат (ISO / ДД.ММ.ГГГГ) согласован с ValueKinds и DocumentXmlBuilder.
+            "date" or "datetime" => ValueKinds.Matches(value, FieldKind.Date),
             _ => true,
         };
 

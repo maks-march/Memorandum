@@ -146,6 +146,8 @@ function minSubtreeSortOrder(node: FieldGroupNode): number {
   return Math.min(...all.map((f) => f.sortOrder));
 }
 
+const EMPTY_ATTACHMENTS: DocumentAttachmentItem[] = [];
+
 interface GroupTreeCardProps {
   node: FieldGroupNode;
   depth: number;
@@ -161,6 +163,7 @@ interface GroupTreeCardProps {
   fieldErrors: Record<string, string>;
   containerErrors: Record<string, string>;
   jumpTargetPath?: string | null;
+  jumpTargetItemIndex?: number | null;
   readOnly: boolean;
   attachments: DocumentAttachmentItem[];
   normalizedQuery: string;
@@ -186,6 +189,7 @@ const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
   fieldErrors,
   containerErrors,
   jumpTargetPath,
+  jumpTargetItemIndex,
   readOnly,
   attachments,
   normalizedQuery,
@@ -201,20 +205,19 @@ const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
     : `${secKey}::${node.storagePath.toLowerCase()}`;
   const containerErrorText = containerErrorKey ? containerErrors[containerErrorKey] : undefined;
   const hasErrors = Boolean(containerErrorText) || groupNodeHasErrors(node, secKey, fieldErrors);
-  const mutableChoiceSpecs = choiceSpecs ? [...choiceSpecs] : null;
   const filledCount = countGroupNodeFilled(
     node,
     sectionCode,
     values,
     baseStoragePath,
-    mutableChoiceSpecs
+    choiceSpecs
   );
   const totalCount = countGroupNodeTotal(
     node,
     sectionCode,
     values,
     baseStoragePath,
-    mutableChoiceSpecs
+    choiceSpecs
   );
   const completed = isGroupNodeComplete(
     node,
@@ -222,7 +225,7 @@ const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
     values,
     baseStoragePath,
     hasErrors,
-    mutableChoiceSpecs
+    choiceSpecs
   );
 
   const isOpen =
@@ -314,10 +317,16 @@ const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
   useEffect(() => {
     if (!showGenericChoiceBar || !nodeChoiceSpec || !jumpTargetPath) return;
     const matchId = resolveJumpBranchId(nodeChoiceSpec);
-    if (matchId && matchId !== selectedChoiceId) {
+    if (!matchId) return;
+    if (node.repeatable) {
+      const targetIdx = jumpTargetItemIndex ?? 0;
+      setRepeatableChoiceIds((prev) =>
+        prev[targetIdx] === matchId ? prev : { ...prev, [targetIdx]: matchId }
+      );
+    } else if (matchId !== selectedChoiceId) {
       setSelectedChoiceId(matchId);
     }
-  }, [showGenericChoiceBar, nodeChoiceSpec, jumpTargetPath, resolveJumpBranchId, selectedChoiceId]);
+  }, [showGenericChoiceBar, nodeChoiceSpec, jumpTargetPath, jumpTargetItemIndex, node.repeatable, resolveJumpBranchId, selectedChoiceId]);
 
   const activeChoiceBranch = useMemo(() => {
     if (!showGenericChoiceBar || !nodeChoiceSpec) return null;
@@ -422,6 +431,16 @@ const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
 
   const handleRemoveRepeatableItem = (itemIdx: number) => {
     const next = displayedItems.filter((_, i) => i !== itemIdx);
+    // Переиндексируем выбранные ветки xs:choice оставшихся элементов, чтобы удалённый элемент не подменял ветку соседа
+    setRepeatableChoiceIds((prev) => {
+      const shifted: Record<number, string> = {};
+      for (const [keyStr, branchId] of Object.entries(prev)) {
+        const idx = Number(keyStr);
+        if (idx < itemIdx) shifted[idx] = branchId;
+        else if (idx > itemIdx) shifted[idx - 1] = branchId;
+      }
+      return shifted;
+    });
     onContainerValuesChange(writeContainerItems(values, relContainerPath, next));
   };
 
@@ -473,6 +492,7 @@ const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
       fieldErrors={fieldErrors}
       containerErrors={containerErrors}
       jumpTargetPath={jumpTargetPath}
+      jumpTargetItemIndex={jumpTargetItemIndex}
       readOnly={readOnly}
       attachments={attachments}
       normalizedQuery={normalizedQuery}
@@ -819,9 +839,10 @@ export const DocumentEditorPage: React.FC = () => {
   const [attachments, setAttachments] = useState<DocumentAttachmentItem[]>([]);
 
   const isViewer = Boolean(
-    currentUser && currentUser.role === 'Viewer' && !currentUser.isServiceAdmin
+    currentUser && currentUser.role !== 'OrgAdmin' && currentUser.role !== 'Editor'
   );
-  const readOnly = isViewer || details?.document.status === 'archived';
+  const isProjectArchived = Boolean(details?.projectIsArchived);
+  const readOnly = isViewer || details?.document.status === 'archived' || isProjectArchived;
   const [switchingSchema, setSwitchingSchema] = useState(false);
   const effectiveReadOnly = readOnly || switchingSchema;
 
@@ -845,6 +866,7 @@ export const DocumentEditorPage: React.FC = () => {
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
 
   const dirtySectionsRef = useRef<Set<string>>(new Set());
+  const autoDefaultSectionsRef = useRef<Set<string>>(new Set());
   const sectionRevRef = useRef<Map<string, number>>(new Map());
   const objectDirtyRef = useRef(false);
   const objectRevRef = useRef(0);
@@ -891,6 +913,28 @@ export const DocumentEditorPage: React.FC = () => {
   // Загрузка карточки документа, манифеста формы, вложений и последних ошибок проверки
   useEffect(() => {
     let active = true;
+    // Полный сброс состояния и рефов при переключении между документами (/documents/1/edit -> /documents/2/edit)
+    if (autosaveTimerRef.current !== null) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    dirtySectionsRef.current.clear();
+    autoDefaultSectionsRef.current.clear();
+    sectionRevRef.current.clear();
+    objectDirtyRef.current = false;
+    objectRevRef.current = 0;
+    titleDirtyRef.current = false;
+    titleRevRef.current = 0;
+    setFieldErrors({});
+    setContainerErrors({});
+    setNotice(null);
+    setSearchQuery('');
+    setExpandedGroups({});
+    setActiveGroupKey('');
+    setPendingJump(null);
+    setSaveStatus('idle');
+    setSwitchingSchema(false);
+
     if (!Number.isInteger(documentId) || documentId <= 0) {
       setError('Некорректный идентификатор документа');
       setLoading(false);
@@ -934,6 +978,8 @@ export const DocumentEditorPage: React.FC = () => {
 
       if (attachmentsRes.ok) {
         setAttachments(attachmentsRes.data);
+      } else {
+        setAttachments([]);
       }
 
       if (schemasRes.ok) {
@@ -976,9 +1022,12 @@ export const DocumentEditorPage: React.FC = () => {
         }
         setFieldErrors(nextErrors);
         setContainerErrors(nextContainerErrors);
+      } else {
+        setFieldErrors({});
+        setContainerErrors({});
       }
 
-      // Инициализация значений разделов (с восстановлением резервной копии после 401 если есть)
+      // Инициализация значений разделов (с восстановлением резервной копии после 401/навигации)
       const initialData: Record<string, SectionValues> = {};
       for (const sec of docDetails.sections) {
         initialData[sec.code.toLowerCase()] = parseSectionJson(sec.dataJson, sec.code);
@@ -987,11 +1036,41 @@ export const DocumentEditorPage: React.FC = () => {
       try {
         const backupRaw = sessionStorage.getItem(draftBackupKey(documentId));
         if (backupRaw) {
-          const backup = JSON.parse(backupRaw) as Record<string, SectionValues>;
-          Object.entries(backup).forEach(([code, vals]) => {
-            initialData[code] = { ...initialData[code], ...vals };
-            dirtySectionsRef.current.add(code);
-          });
+          const parsed: unknown = JSON.parse(backupRaw);
+          if (
+            parsed &&
+            typeof parsed === 'object' &&
+            '__v2' in parsed &&
+            (parsed as { __v2?: unknown }).__v2 === true
+          ) {
+            const v2 = parsed as {
+              __v2: true;
+              sections?: Record<string, SectionValues>;
+              objectInfo?: DocumentObjectInfo;
+              docTitle?: string;
+            };
+            // Заменяем целиком только грязные разделы (без shallow-merge поверх серверных ключей,
+            // чтобы не воскрешать удалённые ветки xs:choice).
+            if (v2.sections && typeof v2.sections === 'object') {
+              Object.entries(v2.sections).forEach(([code, vals]) => {
+                initialData[code] = vals;
+                dirtySectionsRef.current.add(code);
+              });
+            }
+            if (v2.objectInfo && typeof v2.objectInfo === 'object') {
+              setObjectInfo(v2.objectInfo);
+              objectDirtyRef.current = true;
+            }
+            if (typeof v2.docTitle === 'string' && v2.docTitle.trim()) {
+              setDocTitle(v2.docTitle);
+              titleDirtyRef.current = true;
+            }
+          } else if (parsed && typeof parsed === 'object') {
+            Object.entries(parsed as Record<string, SectionValues>).forEach(([code, vals]) => {
+              initialData[code] = vals;
+              dirtySectionsRef.current.add(code);
+            });
+          }
           sessionStorage.removeItem(draftBackupKey(documentId));
         }
       } catch {
@@ -999,11 +1078,12 @@ export const DocumentEditorPage: React.FC = () => {
       }
 
       // Универсальная автоподстановка XSD defaultValues, версии схемы и даты формирования XML (ExportDateTime).
-      // Для уже проверенных (verified) документов НЕ помечаем разделы как грязные, чтобы не сбросить статус проверки.
+      // Отслеживаем отдельно в autoDefaultSectionsRef, чтобы не вызывать ложный beforeunload до реальных правок.
       if (
         manifestRes.ok &&
         !isViewer &&
         docDetails.document.status !== 'archived' &&
+        !docDetails.projectIsArchived &&
         docDetails.document.status !== 'verified'
       ) {
         const schemaCodeVal = docDetails.document.schemaCode?.trim() || '';
@@ -1047,7 +1127,7 @@ export const DocumentEditorPage: React.FC = () => {
 
           if (changed) {
             initialData[secKey] = secVals;
-            dirtySectionsRef.current.add(secKey);
+            autoDefaultSectionsRef.current.add(secKey);
           }
         }
       }
@@ -1078,17 +1158,33 @@ export const DocumentEditorPage: React.FC = () => {
       setLoading(false);
     })();
 
+    const saveDraftBackup = () => {
+      const hasDirty =
+        dirtySectionsRef.current.size > 0 || objectDirtyRef.current || titleDirtyRef.current;
+      if (!hasDirty) return;
+      try {
+        const dirtySecs: Record<string, SectionValues> = {};
+        for (const code of dirtySectionsRef.current) {
+          dirtySecs[code] = sectionDataRef.current[code] ?? {};
+        }
+        sessionStorage.setItem(
+          draftBackupKey(documentId),
+          JSON.stringify({
+            __v2: true,
+            sections: Object.keys(dirtySecs).length > 0 ? dirtySecs : undefined,
+            objectInfo: objectDirtyRef.current ? objectInfoRef.current ?? undefined : undefined,
+            docTitle: titleDirtyRef.current ? docTitleRef.current : undefined,
+          })
+        );
+      } catch {
+        // ignore
+      }
+    };
+
     mountedRef.current = true;
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       if (dirtySectionsRef.current.size > 0 || objectDirtyRef.current || titleDirtyRef.current) {
-        try {
-          sessionStorage.setItem(
-            draftBackupKey(documentId),
-            JSON.stringify(sectionDataRef.current)
-          );
-        } catch {
-          // ignore
-        }
+        saveDraftBackup();
         event.preventDefault();
         event.returnValue = '';
       }
@@ -1102,16 +1198,7 @@ export const DocumentEditorPage: React.FC = () => {
       if (autosaveTimerRef.current !== null) {
         window.clearTimeout(autosaveTimerRef.current);
       }
-      if (dirtySectionsRef.current.size > 0) {
-        try {
-          sessionStorage.setItem(
-            draftBackupKey(documentId),
-            JSON.stringify(sectionDataRef.current)
-          );
-        } catch {
-          // ignore
-        }
-      }
+      saveDraftBackup();
     };
   }, [documentId]);
 
@@ -1190,16 +1277,37 @@ export const DocumentEditorPage: React.FC = () => {
     let resolvedFieldId: string | null = null;
 
     if (rawField) {
-      for (const sec of sections) {
-        const matched = sec.fields.find(
-          (f) =>
-            f.fieldId.toLowerCase() === rawField.toLowerCase() ||
-            canonicalFieldPath(f).toLowerCase() === rawField.toLowerCase()
-        );
-        if (matched) {
-          ownerSection = sec;
-          resolvedFieldId = matched.fieldId;
-          break;
+      const lowerRaw = rawField.toLowerCase();
+      // Поддержка переходов к полям ObjectFieldsBlock (object.address, object.name и др.),
+      // которых нет в manifest.sections[0].fields
+      const objectFieldAliases: Record<string, string> = {
+        'object.objectname': 'object.name',
+        'object.name': 'object.name',
+        'object.worktype': 'object.workType',
+        'object.objectkind': 'object.objectKind',
+        'object.addresstext': 'object.address',
+        'object.address': 'object.address',
+        'object.regioncode': 'object.region',
+        'object.region': 'object.region',
+        'object.oktmocode': 'object.oktmo',
+        'object.oktmo': 'object.oktmo',
+      };
+      if (objectFieldAliases[lowerRaw]) {
+        ownerSection =
+          sections.find((s) => s.code.toLowerCase() === 'object') ?? sections[0];
+        resolvedFieldId = objectFieldAliases[lowerRaw];
+      } else {
+        for (const sec of sections) {
+          const matched = sec.fields.find(
+            (f) =>
+              f.fieldId.toLowerCase() === lowerRaw ||
+              canonicalFieldPath(f).toLowerCase() === lowerRaw
+          );
+          if (matched) {
+            ownerSection = sec;
+            resolvedFieldId = matched.fieldId;
+            break;
+          }
         }
       }
     }
@@ -1352,10 +1460,17 @@ export const DocumentEditorPage: React.FC = () => {
   }, [pendingJump]);
 
   // Сохранение изменённых сведений об объекте и разделов (с защитой от параллельных вызовов)
-  const flushDirtySections = useCallback(async (): Promise<boolean> => {
+  const flushDirtySections = useCallback(async (includeAutoDefaults = false): Promise<boolean> => {
     if (readOnly) return true;
-    if (inFlightFlushRef.current) {
+    while (inFlightFlushRef.current) {
       await inFlightFlushRef.current;
+    }
+
+    if (includeAutoDefaults && autoDefaultSectionsRef.current.size > 0) {
+      for (const secCode of autoDefaultSectionsRef.current) {
+        dirtySectionsRef.current.add(secCode);
+      }
+      autoDefaultSectionsRef.current.clear();
     }
 
     const dirtyCodes = Array.from(dirtySectionsRef.current);
@@ -1385,7 +1500,7 @@ export const DocumentEditorPage: React.FC = () => {
           if (!mountedRef.current) return false;
           if (!titleRes.ok) {
             if (titleRes.status === 401) {
-              navigate('/login');
+              // Редирект с сохранением returnUrl и уведомлением делает глобальный unauthorizedHandler в DashboardLayout
               return false;
             }
             setTitleError(titleRes.error);
@@ -1408,7 +1523,6 @@ export const DocumentEditorPage: React.FC = () => {
         if (!mountedRef.current) return false;
         if (!objRes.ok) {
           if (objRes.status === 401) {
-            navigate('/login');
             return false;
           }
           setError(objRes.error);
@@ -1454,14 +1568,22 @@ export const DocumentEditorPage: React.FC = () => {
           allOk = false;
           if (res.status === 401) {
             try {
+              const dirtySecs: Record<string, SectionValues> = {};
+              for (const dc of dirtySectionsRef.current) {
+                dirtySecs[dc] = sectionDataRef.current[dc] ?? {};
+              }
               sessionStorage.setItem(
                 draftBackupKey(documentId),
-                JSON.stringify(sectionDataRef.current)
+                JSON.stringify({
+                  __v2: true,
+                  sections: dirtySecs,
+                  objectInfo: objectDirtyRef.current ? objectInfoRef.current ?? undefined : undefined,
+                  docTitle: titleDirtyRef.current ? docTitleRef.current : undefined,
+                })
               );
             } catch {
               // ignore
             }
-            navigate('/login');
             return false;
           }
           setError(res.error);
@@ -1536,7 +1658,7 @@ export const DocumentEditorPage: React.FC = () => {
         inFlightFlushRef.current = null;
       }
     }
-  }, [documentId, navigate, readOnly]);
+  }, [documentId, readOnly]);
 
   const scheduleAutosave = useCallback(() => {
     if (autosaveTimerRef.current !== null) {
@@ -1551,12 +1673,14 @@ export const DocumentEditorPage: React.FC = () => {
     (sectionCode: string, nextValues: SectionValues) => {
       if (effectiveReadOnly) return;
       const key = sectionCode.toLowerCase();
+      const prevValues = sectionDataRef.current[key] ?? {};
       sectionRevRef.current.set(key, (sectionRevRef.current.get(key) ?? 0) + 1);
       setSectionData((prev) => ({
         ...prev,
         [key]: nextValues,
       }));
-      // Мгновенно снимаем устаревшие серверные ошибки раздела для полей, которые теперь заполнены
+      // Снимаем серверную ошибку ТОЛЬКО для тех полей, чьё значение реально изменилось при этой правке,
+      // чтобы редактирование поля Б не скрывало ошибку формата на нетронутом поле А.
       setFieldErrors((prev) => {
         const sec = sectionsRef.current.find((s) => s.code.toLowerCase() === key);
         if (!sec) return prev;
@@ -1566,7 +1690,30 @@ export const DocumentEditorPage: React.FC = () => {
           if (errKey.startsWith(`${key}::`)) {
             const fid = errKey.slice(key.length + 2);
             const matched = sec.fields.find((f) => f.fieldId.toLowerCase() === fid);
-            if (matched && isValueFilled(readFieldValue(nextValues, sec.code, canonicalFieldPath(matched)))) {
+            if (matched) {
+              const fPath = canonicalFieldPath(matched);
+              const oldVal = readFieldValue(prevValues, sec.code, fPath);
+              const newVal = readFieldValue(nextValues, sec.code, fPath);
+              if (JSON.stringify(oldVal) !== JSON.stringify(newVal)) {
+                changed = true;
+                continue;
+              }
+            }
+          }
+          next[errKey] = msg;
+        }
+        return changed ? next : prev;
+      });
+      // Сбрасываем containerErrors, если изменилось содержимое соответствующего контейнера
+      setContainerErrors((prev) => {
+        let changed = false;
+        const next: Record<string, string> = {};
+        for (const [errKey, msg] of Object.entries(prev)) {
+          if (errKey.startsWith(`${key}::`)) {
+            const storagePath = errKey.slice(key.length + 2);
+            const oldNode = readRelativeValue(prevValues, storagePath);
+            const newNode = readRelativeValue(nextValues, storagePath);
+            if (JSON.stringify(oldNode) !== JSON.stringify(newNode)) {
               changed = true;
               continue;
             }
@@ -1576,6 +1723,7 @@ export const DocumentEditorPage: React.FC = () => {
         return changed ? next : prev;
       });
       dirtySectionsRef.current.add(key);
+      autoDefaultSectionsRef.current.delete(key);
       setSaveStatus('dirty');
       scheduleAutosave();
     },
@@ -1583,23 +1731,26 @@ export const DocumentEditorPage: React.FC = () => {
   );
 
   const handleFieldChange = useCallback(
-    (sectionCode: string, fieldId: string, nextValue: unknown) => {
+    (sectionCode: string, fieldPath: string, nextValue: unknown, rawFieldId?: string) => {
       if (effectiveReadOnly) return;
       const key = sectionCode.toLowerCase();
       sectionRevRef.current.set(key, (sectionRevRef.current.get(key) ?? 0) + 1);
       setSectionData((prev) => ({
         ...prev,
-        [key]: writeFieldValue(prev[key] ?? {}, sectionCode, fieldId, nextValue),
+        [key]: writeFieldValue(prev[key] ?? {}, sectionCode, fieldPath, nextValue),
       }));
-      // Сбрасываем устаревшую серверную ошибку редактируемого поля сразу при вводе
-      const errKey = `${key}::${fieldId.toLowerCase()}`;
+      // Сбрасываем устаревшую серверную ошибку редактируемого поля (учитывая и усечённый ~N fieldId)
+      const pathKey = `${key}::${fieldPath.toLowerCase()}`;
+      const rawKey = rawFieldId ? `${key}::${rawFieldId.toLowerCase()}` : null;
       setFieldErrors((prev) => {
-        if (!(errKey in prev)) return prev;
+        if (!(pathKey in prev) && !(rawKey && rawKey in prev)) return prev;
         const next = { ...prev };
-        delete next[errKey];
+        delete next[pathKey];
+        if (rawKey) delete next[rawKey];
         return next;
       });
       dirtySectionsRef.current.add(key);
+      autoDefaultSectionsRef.current.delete(key);
       setSaveStatus('dirty');
       scheduleAutosave();
     },
@@ -1675,17 +1826,24 @@ export const DocumentEditorPage: React.FC = () => {
   );
 
   const handleSaveManual = async () => {
+    if (switchingSchema) return;
     if (autosaveTimerRef.current !== null) {
       window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
     }
-    const ok = await flushDirtySections();
+    const ok = await flushDirtySections(true);
     if (ok) {
       setSaveStatus('saved');
     }
   };
 
   const handleSaveAndExit = async () => {
-    const ok = await flushDirtySections();
+    if (switchingSchema) return;
+    if (autosaveTimerRef.current !== null) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    const ok = await flushDirtySections(true);
     if (!ok) return;
     const projectUrl = details
       ? `/projects/${details.document.projectId}/documents`
@@ -1696,13 +1854,34 @@ export const DocumentEditorPage: React.FC = () => {
   };
 
   const handleRunFullCheck = async () => {
+    if (switchingSchema) return;
     if (readOnly) {
       navigate(`/documents/${documentId}/check`);
       return;
     }
-    const ok = await flushDirtySections();
+    if (autosaveTimerRef.current !== null) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    const ok = await flushDirtySections(true);
     if (!ok) return;
     navigate(`/documents/${documentId}/check?run=1`);
+  };
+
+  const handleOpenPreview = async (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+      return;
+    }
+    e.preventDefault();
+    if (!readOnly && !switchingSchema) {
+      if (autosaveTimerRef.current !== null) {
+        window.clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+      const ok = await flushDirtySections(true);
+      if (!ok) return;
+    }
+    navigate(`/documents/${documentId}/preview`);
   };
 
   const handleOpenVersions = async (e: React.MouseEvent<HTMLAnchorElement>) => {
@@ -1713,8 +1892,9 @@ export const DocumentEditorPage: React.FC = () => {
     if (!readOnly) {
       if (autosaveTimerRef.current !== null) {
         window.clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
       }
-      const ok = await flushDirtySections();
+      const ok = await flushDirtySections(true);
       if (!ok) return;
     }
     navigate(`/documents/${documentId}/versions`);
@@ -1753,7 +1933,6 @@ export const DocumentEditorPage: React.FC = () => {
     if (!patchRes.ok) {
       setSwitchingSchema(false);
       if (patchRes.status === 401) {
-        navigate('/login');
         return;
       }
       setError(patchRes.error);
@@ -1858,6 +2037,77 @@ export const DocumentEditorPage: React.FC = () => {
   const doc = details?.document;
   const projectDocsUrl = doc ? `/projects/${doc.projectId}/documents` : '/documents';
 
+  // Мемоизируем отфильтрованные деревья разделов, вложения и коллбеки,
+  // чтобы ввод одного символа не перестраивал всё дерево из 150+ полей и не ломал React.memo.
+  const filteredSectionTrees = useMemo(() => {
+    if (!normalizedQuery) return sectionTrees;
+    const map = new Map<string, ReturnType<typeof buildSectionGroupTree>>();
+    for (const sec of sections) {
+      const matchingFields = sec.fields.filter(
+        (f) =>
+          f.label.toLowerCase().includes(normalizedQuery) ||
+          f.fieldId.toLowerCase().includes(normalizedQuery) ||
+          (f.group?.toLowerCase().includes(normalizedQuery) ?? false) ||
+          (f.group
+            ?.split('.')
+            .some((seg) => humanizeGroupSegment(seg).toLowerCase().includes(normalizedQuery)) ??
+            false)
+      );
+      map.set(
+        sec.code.toLowerCase(),
+        buildSectionGroupTree(sec.code, matchingFields, {
+          repeatablePaths: manifest?.repeatablePaths,
+          activeObjectBranch,
+          choiceSpecs: manifest?.choiceSpecs,
+        })
+      );
+    }
+    return map;
+  }, [normalizedQuery, sectionTrees, sections, manifest?.repeatablePaths, manifest?.choiceSpecs, activeObjectBranch]);
+
+  const attachmentsBySection = useMemo(() => {
+    const map = new Map<string, DocumentAttachmentItem[]>();
+    for (const att of attachments) {
+      const key = att.section.toLowerCase();
+      const bucket = map.get(key);
+      if (bucket) bucket.push(att);
+      else map.set(key, [att]);
+    }
+    return map;
+  }, [attachments]);
+
+  const sectionChangeHandlers = useMemo(() => {
+    const map = new Map<string, (nextVals: SectionValues) => void>();
+    for (const sec of sections) {
+      const code = sec.code;
+      map.set(code.toLowerCase(), (nextVals: SectionValues) =>
+        handleSectionValuesChange(code, nextVals)
+      );
+    }
+    return map;
+  }, [sections, handleSectionValuesChange]);
+
+  const sectionCompletionMap = useMemo(() => {
+    const map = new Map<string, boolean>();
+    const hasExplicitObjectSection = sections.some((s) => s.code.toLowerCase() === 'object');
+    sections.forEach((section, idx) => {
+      const secKey = section.code.toLowerCase();
+      const values = sectionData[secKey] ?? {};
+      const isObj = secKey === 'object' || (idx === 0 && !hasExplicitObjectSection);
+      const isPart = secKey === 'participants';
+      const done = isObj
+        ? Boolean(objectInfo?.objectName?.trim() && objectInfo?.addressText?.trim()) &&
+          (section.fields.length === 0 ||
+            isSectionComplete(section, values, activeObjectBranch, manifest?.choiceSpecs))
+        : isPart
+          ? participants.length > 0 ||
+            isSectionComplete(section, values, activeObjectBranch, manifest?.choiceSpecs)
+          : isSectionComplete(section, values, activeObjectBranch, manifest?.choiceSpecs);
+      map.set(secKey, done);
+    });
+    return map;
+  }, [sections, sectionData, objectInfo, participants.length, activeObjectBranch, manifest?.choiceSpecs]);
+
   const schemaOptions = useMemo(() => {
     const list: SchemaVersionItem[] = [...schemaVersions];
     if (
@@ -1957,11 +2207,18 @@ export const DocumentEditorPage: React.FC = () => {
           )}
           {!readOnly ? (
             <>
+              <a
+                href={`/documents/${documentId}/preview`}
+                className={styles.secondaryPillButton}
+                onClick={(e) => void handleOpenPreview(e)}
+              >
+                Предпросмотр
+              </a>
               <button
                 type="button"
                 className={styles.secondaryPillButton}
                 onClick={() => void handleSaveManual()}
-                disabled={saveStatus === 'saving'}
+                disabled={saveStatus === 'saving' || switchingSchema}
               >
                 Сохранить
               </button>
@@ -1969,7 +2226,7 @@ export const DocumentEditorPage: React.FC = () => {
                 type="button"
                 className={styles.primaryPillButton}
                 onClick={() => void handleRunFullCheck()}
-                disabled={loading || saveStatus === 'saving'}
+                disabled={loading || saveStatus === 'saving' || switchingSchema}
               >
                 Проверить
               </button>
@@ -1989,7 +2246,9 @@ export const DocumentEditorPage: React.FC = () => {
         <div className={styles.readOnlyBanner} role="status">
           {details?.document.status === 'archived'
             ? 'Документ находится в архиве и открыт только для чтения. Чтобы вносить изменения, восстановите его в списке документов.'
-            : 'У вашей роли «Наблюдатель» доступ только для чтения.'}
+            : isProjectArchived
+              ? 'Проект документа находится в архиве и открыт только для чтения. Чтобы вносить изменения, восстановите проект.'
+              : 'У вашей роли «Наблюдатель» доступ только для чтения.'}
         </div>
       )}
 
@@ -2106,46 +2365,26 @@ export const DocumentEditorPage: React.FC = () => {
                 (sectionIdx === 0 && !sections.some((s) => s.code.toLowerCase() === 'object'));
               const isParticipantsSection = secKey === 'participants';
 
-              const completed = isObjectSection
-                ? Boolean(objectInfo?.objectName?.trim() && objectInfo?.addressText?.trim()) &&
-                  (section.fields.length === 0 ||
-                    isSectionComplete(section, values, activeObjectBranch, manifest?.choiceSpecs))
-                : isParticipantsSection
-                  ? participants.length > 0 ||
-                    isSectionComplete(section, values, activeObjectBranch, manifest?.choiceSpecs)
-                  : isSectionComplete(section, values, activeObjectBranch, manifest?.choiceSpecs);
-
-              const matchingFields = normalizedQuery
-                ? section.fields.filter(
-                    (f) =>
-                      f.label.toLowerCase().includes(normalizedQuery) ||
-                      f.fieldId.toLowerCase().includes(normalizedQuery) ||
-                      (f.group?.toLowerCase().includes(normalizedQuery) ?? false) ||
-                      (f.group
-                        ?.split('.')
-                        .some((seg) =>
-                          humanizeGroupSegment(seg).toLowerCase().includes(normalizedQuery)
-                        ) ?? false)
-                  )
-                : section.fields;
+              const completed = Boolean(sectionCompletionMap.get(secKey));
+              const tree = (normalizedQuery ? filteredSectionTrees.get(secKey) : sectionTrees.get(secKey)) ?? {
+                rootFields: [],
+                groups: [],
+              };
 
               if (
                 normalizedQuery &&
-                matchingFields.length === 0 &&
+                tree.rootFields.length === 0 &&
+                tree.groups.length === 0 &&
                 !section.title.toLowerCase().includes(normalizedQuery)
               ) {
                 return null;
               }
 
               const isOpen = normalizedQuery ? true : Boolean(expandedSections[secKey]);
-              const tree = buildSectionGroupTree(section.code, matchingFields, {
-                repeatablePaths: manifest?.repeatablePaths,
-                activeObjectBranch,
-                choiceSpecs: manifest?.choiceSpecs,
-              });
-              const sectionAttachments = attachments.filter(
-                (a) => a.section.toLowerCase() === secKey
-              );
+              const sectionAttachments = attachmentsBySection.get(secKey) ?? EMPTY_ATTACHMENTS;
+              const onSectionChange =
+                sectionChangeHandlers.get(secKey) ??
+                ((nextVals: SectionValues) => handleSectionValuesChange(section.code, nextVals));
               const rawExtraEntries =
                 section.fields.length === 0 && !isObjectSection && !isParticipantsSection
                   ? Object.entries(values)
@@ -2231,7 +2470,7 @@ export const DocumentEditorPage: React.FC = () => {
                               repeatableLeaf={isFieldRepeatableLeaf(field, manifest?.repeatablePaths)}
                               attachments={sectionAttachments}
                               onChange={(next) =>
-                                handleFieldChange(section.code, canonicalFieldPath(field), next)
+                                handleFieldChange(section.code, canonicalFieldPath(field), next, field.fieldId)
                               }
                               onUploadAttachment={(fId, file) =>
                                 handleUploadAttachment(section.code, fId, file)
@@ -2244,7 +2483,7 @@ export const DocumentEditorPage: React.FC = () => {
 
                       {tree.groups.map((groupNode, groupIdx) => (
                         <GroupTreeCard
-                          key={groupNode.pathKey}
+                          key={`${doc?.schemaCode ?? ''}::${groupNode.pathKey}`}
                           node={groupNode}
                           depth={0}
                           index={groupIdx}
@@ -2259,14 +2498,13 @@ export const DocumentEditorPage: React.FC = () => {
                           fieldErrors={mergedFieldErrors}
                           containerErrors={containerErrors}
                           jumpTargetPath={jumpTargetStoragePath}
+                          jumpTargetItemIndex={pendingJump?.itemIndex ?? null}
                           readOnly={effectiveReadOnly}
                           attachments={sectionAttachments}
                           normalizedQuery={normalizedQuery}
                           expandedGroups={expandedGroups}
                           onToggleGroup={handleToggleGroup}
-                          onContainerValuesChange={(nextVals) =>
-                            handleSectionValuesChange(section.code, nextVals)
-                          }
+                          onContainerValuesChange={onSectionChange}
                           onUploadAttachment={handleUploadAttachment}
                           onDeleteAttachment={handleDeleteAttachment}
                         />
@@ -2315,7 +2553,7 @@ export const DocumentEditorPage: React.FC = () => {
                     type="button"
                     className={styles.secondaryPillButton}
                     onClick={() => void handleSaveAndExit()}
-                    disabled={saveStatus === 'saving'}
+                    disabled={saveStatus === 'saving' || switchingSchema}
                   >
                     Сохранить и выйти
                   </button>
@@ -2323,7 +2561,7 @@ export const DocumentEditorPage: React.FC = () => {
                     type="button"
                     className={styles.primaryPillButton}
                     onClick={() => void handleRunFullCheck()}
-                    disabled={saveStatus === 'saving'}
+                    disabled={saveStatus === 'saving' || switchingSchema}
                   >
                     Проверить
                   </button>
@@ -2389,18 +2627,7 @@ export const DocumentEditorPage: React.FC = () => {
                 : sections.map((section, idx) => {
                     const secKey = section.code.toLowerCase();
                     const values = sectionData[secKey] ?? {};
-                    const isObj =
-                      secKey === 'object' ||
-                      (idx === 0 && !sections.some((s) => s.code.toLowerCase() === 'object'));
-                    const isPart = secKey === 'participants';
-                    const completed = isObj
-                      ? Boolean(objectInfo?.objectName?.trim() && objectInfo?.addressText?.trim()) &&
-                        (section.fields.length === 0 ||
-                          isSectionComplete(section, values, activeObjectBranch, manifest?.choiceSpecs))
-                      : isPart
-                        ? participants.length > 0 ||
-                          isSectionComplete(section, values, activeObjectBranch, manifest?.choiceSpecs)
-                        : isSectionComplete(section, values, activeObjectBranch, manifest?.choiceSpecs);
+                    const completed = Boolean(sectionCompletionMap.get(secKey));
                     const isActive = activeSectionCode === secKey;
                     const secTree = sectionTrees.get(secKey);
 

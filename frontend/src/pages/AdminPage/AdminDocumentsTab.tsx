@@ -4,6 +4,7 @@ import {
   archiveDocument,
   deleteDocument,
   getAdminDocuments,
+  getAdminSchemaVersions,
   unarchiveDocument,
   type AdminOrganizationItem,
   type DocumentItem,
@@ -46,16 +47,31 @@ export const AdminDocumentsTab: React.FC<AdminDocumentsTabProps> = React.memo(({
   const [openMenuDocId, setOpenMenuDocId] = useState<number | null>(null);
   const [pendingDeleteDoc, setPendingDeleteDoc] = useState<DocumentItem | null>(null);
   const [deletingDoc, setDeletingDoc] = useState(false);
+  const [schemaOptionsFromApi, setSchemaOptionsFromApi] = useState<string[]>([]);
 
   const menuAnchorRef = useRef<HTMLTableCellElement | null>(null);
   const menuPopupRef = useRef<HTMLDivElement | null>(null);
   const deleteDocDialogRef = useRef<HTMLDialogElement | null>(null);
+  const fetchReqIdRef = useRef(0);
+
+  useEffect(() => {
+    let active = true;
+    getAdminSchemaVersions().then((res) => {
+      if (active && res.ok) {
+        setSchemaOptionsFromApi(res.data.map((s) => s.code));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     setPage(1);
   }, [search, orgFilter, statusFilter, schemaFilter, sort]);
 
   const fetchDocuments = useCallback(async () => {
+    const reqId = ++fetchReqIdRef.current;
     setLoading(true);
     setError(null);
     const res = await getAdminDocuments({
@@ -67,6 +83,7 @@ export const AdminDocumentsTab: React.FC<AdminDocumentsTabProps> = React.memo(({
       page,
       pageSize,
     });
+    if (fetchReqIdRef.current !== reqId) return;
     if (res.ok) {
       setDocuments(res.data.items);
       setTotal(res.data.total);
@@ -148,12 +165,12 @@ export const AdminDocumentsTab: React.FC<AdminDocumentsTabProps> = React.memo(({
   }, [documents]);
 
   const docSchemas = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>(schemaOptionsFromApi);
     documents.forEach((d) => {
       if (d.schemaCode) set.add(d.schemaCode);
     });
     return Array.from(set).sort((a, b) => b.localeCompare(a, 'ru'));
-  }, [documents]);
+  }, [documents, schemaOptionsFromApi]);
 
   const visibleDocuments = useMemo(() => {
     if (authorFilter === 'all') return documents;
@@ -297,7 +314,9 @@ export const AdminDocumentsTab: React.FC<AdminDocumentsTabProps> = React.memo(({
               <th scope="col" className={styles.th}>Автор</th>
               <th scope="col" className={styles.th}>Статус</th>
               <th scope="col" className={styles.th}>Схема</th>
-              <th scope="col" className={styles.thMore} />
+              <th scope="col" className={styles.thMore}>
+                <span className={styles.visuallyHidden}>Действия</span>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -344,6 +363,8 @@ export const AdminDocumentsTab: React.FC<AdminDocumentsTabProps> = React.memo(({
                         type="button"
                         className={styles.moreButton}
                         aria-label={`Действия для ${doc.title}`}
+                        aria-expanded={isOpen}
+                        aria-haspopup="menu"
                         onClick={() => setOpenMenuDocId(isOpen ? null : doc.id)}
                       >
                         <svg
@@ -360,10 +381,18 @@ export const AdminDocumentsTab: React.FC<AdminDocumentsTabProps> = React.memo(({
                       </button>
 
                       {isOpen && (() => {
-                        const isOwnOrg = Boolean(
-                          currentUser?.organizationName &&
-                            doc.organizationName === currentUser.organizationName
-                        );
+                        const isOwnOrg =
+                          typeof doc.organizationId === 'number' &&
+                          doc.organizationId > 0 &&
+                          typeof currentUser?.organizationId === 'number'
+                            ? doc.organizationId === currentUser.organizationId
+                            : Boolean(
+                                currentUser?.organizationName &&
+                                  doc.organizationName === currentUser.organizationName
+                              );
+                        const canWriteOwn =
+                          isOwnOrg &&
+                          (currentUser?.role === 'OrgAdmin' || currentUser?.role === 'Editor');
                         const crossOrgHint =
                           'Документ принадлежит другой организации (изолирован по ТЗ)';
                         return (
@@ -405,25 +434,29 @@ export const AdminDocumentsTab: React.FC<AdminDocumentsTabProps> = React.memo(({
                                 >
                                   История версий
                                 </button>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  className={`${styles.rowMenuItem} ${styles.rowMenuItemArchive}`}
-                                  onClick={() => void handleArchiveToggle(doc)}
-                                >
-                                  {doc.status === 'archived' ? 'Восстановить' : 'Архивировать'}
-                                </button>
-                                <button
-                                  type="button"
-                                  role="menuitem"
-                                  className={`${styles.rowMenuItem} ${styles.rowMenuItemDelete}`}
-                                  onClick={() => {
-                                    setOpenMenuDocId(null);
-                                    setPendingDeleteDoc(doc);
-                                  }}
-                                >
-                                  Удалить
-                                </button>
+                                {canWriteOwn && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      className={`${styles.rowMenuItem} ${styles.rowMenuItemArchive}`}
+                                      onClick={() => void handleArchiveToggle(doc)}
+                                    >
+                                      {doc.status === 'archived' ? 'Восстановить' : 'Архивировать'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      className={`${styles.rowMenuItem} ${styles.rowMenuItemDelete}`}
+                                      onClick={() => {
+                                        setOpenMenuDocId(null);
+                                        setPendingDeleteDoc(doc);
+                                      }}
+                                    >
+                                      Удалить
+                                    </button>
+                                  </>
+                                )}
                               </>
                             )}
                           </div>

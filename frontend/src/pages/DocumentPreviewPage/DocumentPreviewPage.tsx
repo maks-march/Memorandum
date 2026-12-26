@@ -44,7 +44,7 @@ export const DocumentPreviewPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const user = useDashboardUser();
   const documentId = Number(id);
-  const isViewer = Boolean(user && user.role === 'Viewer' && !user.isServiceAdmin);
+  const isViewer = Boolean(user && user.role !== 'OrgAdmin' && user.role !== 'Editor');
 
   const [details, setDetails] = useState<DocumentDetails | null>(null);
   const [html, setHtml] = useState<string | null>(null);
@@ -100,7 +100,9 @@ export const DocumentPreviewPage: React.FC = () => {
     setDownloading(true);
     setError(null);
     const safeName = `${details.document.title || 'zapiska'}.xml`.replace(/[\\/:*?"<>|]+/g, '_');
-    const res = await generateAndDownloadXml(documentId, safeName, { skipBuild: isViewer });
+    const res = await generateAndDownloadXml(documentId, safeName, {
+      skipBuild: isViewer || Boolean(details.projectIsArchived),
+    });
     setDownloading(false);
     if (!res.ok) {
       setError(res.error);

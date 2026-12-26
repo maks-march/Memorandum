@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import type { FormChoiceGroupSpec, FormField, FormManifest, FormSection } from '@/api';
 import {
@@ -17,6 +18,7 @@ import {
   parseSectionJson,
   readContainerItems,
   readFieldValue,
+  relativeStoragePath,
   resolveActiveChoiceBranchId,
   storageFieldKey,
   writeContainerItems,
@@ -533,5 +535,11 @@ describe('editorData', () => {
     );
     expect(patternErrors['construction::construction.address.region']).toContain('2 цифры');
     expect(patternErrors['construction::construction.owner.organization.email']).toContain('электронной почты');
+  });
+
+  it('relativeStoragePath возвращает пустую строку при совпадении путей (регрессия счётчиков повторяемых choice)', () => {
+    expect(relativeStoragePath('ObjectParts.ObjectPart', 'ObjectParts.ObjectPart')).toBe('');
+    expect(relativeStoragePath('ObjectParts.ObjectPart.Name', 'ObjectParts.ObjectPart')).toBe('Name');
+    expect(relativeStoragePath('Other', 'ObjectParts')).toBe('Other');
   });
 });

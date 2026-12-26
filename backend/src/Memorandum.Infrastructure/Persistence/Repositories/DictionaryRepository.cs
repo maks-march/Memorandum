@@ -34,6 +34,8 @@ public sealed class DictionaryRepository(AppDbContext db) : IDictionaryRepositor
 
     public async Task<IReadOnlyList<Dictionary>> GetReferencesAsync(CancellationToken cancellationToken = default) =>
         await db.Dictionaries
+            // [fix(audit-2026-12-26-v2)] Списки справочников читаются без изменений — отключаем change tracking.
+            .AsNoTracking()
             .Where(item => item.ReferenceCode != null)
             .OrderBy(item => item.ReferenceCode)
             .ThenBy(item => item.SortOrder)
@@ -43,7 +45,9 @@ public sealed class DictionaryRepository(AppDbContext db) : IDictionaryRepositor
         string? version = null,
         CancellationToken cancellationToken = default)
     {
-        var items = db.Dictionaries.Where(item => item.ReferenceCode != null);
+        var items = db.Dictionaries
+            .AsNoTracking()
+            .Where(item => item.ReferenceCode != null);
 
         if (!string.IsNullOrWhiteSpace(version))
             items = items.Where(item => item.Version == version);

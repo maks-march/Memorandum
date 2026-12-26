@@ -21,7 +21,8 @@ public sealed class DocumentService(
     ICurrentUser currentUser,
     TimeProvider timeProvider,
     IValidator<DocumentPageRequest> pageValidator,
-    IValidator<CreateDocumentRequest> createValidator) : IDocumentService
+    IValidator<CreateDocumentRequest> createValidator,
+    IUserRepository? users = null) : IDocumentService
 {
     public async Task<Result<DocumentPageDto>> GetPageAsync(
         DocumentPageRequest request,
@@ -92,13 +93,14 @@ public sealed class DocumentService(
         CreateDocumentRequest request,
         CancellationToken cancellationToken = default)
     {
-        var validation = await createValidator.ValidateAsync(request, cancellationToken);
-        if (!validation.IsValid)
-            return Result<DocumentListItemDto>.Failure(validation.ToError());
-
+        // [fix(audit-2026-12-26-v2)] Сначала проверяем доступ/роль (403 для Viewer), затем валидируем тело запроса.
         var access = await ResolveProjectAsync(projectId, requireWrite: true, cancellationToken);
         if (access.IsFailure)
             return Result<DocumentListItemDto>.Failure(access.Error);
+
+        var validation = await createValidator.ValidateAsync(request, cancellationToken);
+        if (!validation.IsValid)
+            return Result<DocumentListItemDto>.Failure(validation.ToError());
 
         var (project, membership) = access.Value;
 
@@ -120,6 +122,16 @@ public sealed class DocumentService(
         }
 
         var schema = await schemas.GetByCodeAsync(kind, request.SchemaCode!.Trim(), cancellationToken);
+
+        // [fix(audit-2026-12-26-v2)] Приватные схемы (IsPublic = false) недоступны обычным пользователям при создании документа.
+        if (schema is not null && !schema.IsPublic)
+        {
+            var isServiceAdmin = currentUser.Id is { } uid
+                                 && users is not null
+                                 && (await users.GetByIdAsync(uid, cancellationToken)) is { IsActive: true, IsServiceAdmin: true };
+            if (!isServiceAdmin)
+                schema = null;
+        }
 
         if (schema is null)
             return Result<DocumentListItemDto>.Failure(Error.Business(
@@ -216,6 +228,12 @@ public sealed class DocumentService(
         // можно перебрать документы других организаций.
         if (document is null || document.OrganizationId != access.Value.OrganizationId || document.IsDeleted)
             return Result<(Document, ActiveMembership)>.Failure(Error.NotFound("Документ", documentId));
+
+        // [fix(audit-2026-12-26-v2)] В архивном проекте запрещено архивировать/разархивировать документы.
+        if (requireWrite && document.Project?.IsArchived == true)
+            return Result<(Document, ActiveMembership)>.Failure(Error.Business(
+                ErrorCodes.ProjectArchived,
+                "Нельзя изменять документы в архивном проекте."));
 
         return Result<(Document, ActiveMembership)>.Success((document, access.Value));
     }

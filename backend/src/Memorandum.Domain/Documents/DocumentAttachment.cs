@@ -46,6 +46,10 @@ public sealed class DocumentAttachment : AuditableEntity
         (".tif", ["image/tiff"]),
         (".tiff", ["image/tiff"]),
         (".zip", ["application/zip", "application/x-zip-compressed", "application/octet-stream"]),
+        // [fix(audit-2026-12-26-v2)] Поддержка файлов отсоединённой электронной подписи (.sig/.sgn/.p7s) для формы состава ПД.
+        (".sig", ["application/pgp-signature", "application/pkcs7-signature", "application/octet-stream", "text/plain"]),
+        (".sgn", ["application/pgp-signature", "application/pkcs7-signature", "application/octet-stream", "text/plain"]),
+        (".p7s", ["application/pkcs7-signature", "application/x-pkcs7-signature", "application/octet-stream"]),
     ];
 
     /// <summary>Исполняемые расширения запрещены: проверки на вирусы в сервисе нет.</summary>

@@ -151,10 +151,17 @@ public sealed class DocumentXmlService(
                            : null);
 
         if (artifact is null)
+        {
+            // [fix(audit-2026-12-26-v2)] Если документ проверен без ошибок (CanDownloadXml = true), но артефакт ещё не сохранялся
+            // через POST /xml (например, скачивает Наблюдатель или документ в архивном проекте), отдаём проверенный check.XmlText.
+            if (check.XmlText is { Length: > 0 } verifiedXml)
+                return Result<DocumentXmlDto>.Success(Preview(document, verifiedXml));
+
             return Result<DocumentXmlDto>.Failure(
                 Error.Business(
                     ErrorCodes.DocumentNotVerified,
                     "XML ещё не сохранён: сначала сохраните выгрузку по проверке."));
+        }
 
         return Result<DocumentXmlDto>.Success(ToDto(artifact, artifact.Content));
     }

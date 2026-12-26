@@ -164,13 +164,15 @@ export const ResetPasswordPage: React.FC = () => {
           {isSubmitting ? 'Сохранение...' : 'Подтвердить и вернуться ко входу'}
         </button>
 
-        {!hasLinkParams && (
-          <div className={styles.retryWrap}>
-            <Link to="/forgot-password" className={styles.retryLink}>
-              Запросить новый код
-            </Link>
-          </div>
-        )}
+        <div className={styles.retryWrap}>
+          <Link to="/forgot-password" className={styles.retryLink}>
+            Запросить новый код
+          </Link>
+          <span aria-hidden="true"> · </span>
+          <Link to="/login" className={styles.retryLink}>
+            Вернуться ко входу
+          </Link>
+        </div>
       </form>
     </section>
   );

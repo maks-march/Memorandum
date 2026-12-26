@@ -8,6 +8,7 @@ namespace Memorandum.Api.Contracts.Documents;
 /// <param name="Completion">Прогресс заполнения.</param>
 /// <param name="Participants">Участники документа: застройщик, ГИП, специалисты.</param>
 /// <param name="CanDownloadXml">XML можно выгрузить: документ проверен без ошибок.</param>
+/// <param name="ProjectIsArchived">Проект документа находится в архиве (только чтение).</param>
 public sealed record DocumentDetailsHttpResponse(
     DocumentHttpResponse Document,
     DocumentObjectHttpResponse Object,
@@ -15,7 +16,9 @@ public sealed record DocumentDetailsHttpResponse(
     IReadOnlyList<DocumentSectionHttpResponse> Sections,
     DocumentCompletionHttpResponse Completion,
     IReadOnlyList<DocumentParticipantHttpResponse> Participants,
-    bool CanDownloadXml)
+    bool CanDownloadXml,
+    // [fix(audit-2026-12-26-v2)] Передаём признак архивности проекта для read-only режима редактора и проверки.
+    bool ProjectIsArchived = false)
 {
     /// <summary>Карточка из сценария: участники и признак выгрузки XML приходят из домена.</summary>
     public static DocumentDetailsHttpResponse From(
@@ -28,7 +31,8 @@ public sealed record DocumentDetailsHttpResponse(
             dto.Sections.Select(DocumentSectionHttpResponse.From).ToArray(),
             DocumentCompletionHttpResponse.From(dto.Completion),
             dto.Participants.Select(DocumentParticipantHttpResponse.From).ToArray(),
-            dto.CanDownloadXml);
+            dto.CanDownloadXml,
+            dto.ProjectIsArchived);
 
     /// <summary>Моковая карточка для <c>/api/v1/mocks/documents/{id}</c>.</summary>
     public static DocumentDetailsHttpResponse Mock(long id = 1) =>
@@ -39,5 +43,6 @@ public sealed record DocumentDetailsHttpResponse(
             DocumentSectionHttpResponse.MockList(),
             DocumentCompletionHttpResponse.Mock(),
             [DocumentParticipantHttpResponse.Mock()],
-            CanDownloadXml: false);
+            CanDownloadXml: false,
+            ProjectIsArchived: false);
 }

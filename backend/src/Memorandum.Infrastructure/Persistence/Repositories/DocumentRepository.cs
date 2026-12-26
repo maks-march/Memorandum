@@ -51,21 +51,27 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
                 document.UpdatedBy == author.FullName || document.UpdatedBy == author.Email);
         }
 
-        if (query.Search is { Length: > 0 } search)
-        {
-            var pattern = $"%{Escape(search.Trim())}%";
-            documents = documents.Where(document => EF.Functions.ILike(document.Title, pattern));
-        }
-
-        var total = await documents.CountAsync(cancellationToken);
-
-        // Названия проекта и организации и ФИО автора берутся соединением:
-        // таблица показывает их в каждой строке.
-        var projected = documents
+        // [fix(audit-2026-12-26-v2)] Соединяем с Projects ДО поиска, чтобы поиск по ТЗ п. 5.16 искал
+        // как по названию документа, так и по названию проекта.
+        var withProject = documents
             .Join(Db.Projects.AsNoTracking(),
                 document => document.ProjectId,
                 project => project.Id,
-                (document, project) => new { document, project })
+                (document, project) => new { document, project });
+
+        if (query.Search is { Length: > 0 } search)
+        {
+            var pattern = $"%{Escape(search.Trim())}%";
+            withProject = withProject.Where(pair =>
+                EF.Functions.ILike(pair.document.Title, pattern)
+                || EF.Functions.ILike(pair.project.Name, pattern));
+        }
+
+        var total = await withProject.CountAsync(cancellationToken);
+
+        // Названия проекта и организации и ФИО автора берутся соединением:
+        // таблица показывает их в каждой строке.
+        var projected = withProject
             .Join(Db.Organizations.AsNoTracking(),
                 pair => pair.document.OrganizationId,
                 organization => organization.Id,
@@ -139,20 +145,25 @@ public sealed class DocumentRepository(AppDbContext db) : EfRepository<Document>
             documents = documents.Where(document => document.SchemaVersion!.Code == schemaCode);
         }
 
-        if (query.Search is { Length: > 0 } search)
-        {
-            var pattern = $"%{Escape(search.Trim())}%";
-            documents = documents.Where(document => EF.Functions.ILike(document.Title, pattern));
-        }
-
-        var total = await documents.CountAsync(cancellationToken);
-
-        // Организация нужна в строке: перечень не ограничен одной организацией.
-        var ordered = documents
+        // [fix(audit-2026-12-26-v2)] В админском списке также ищем по названию документа и названию проекта.
+        var withProject = documents
             .Join(Db.Projects.AsNoTracking(),
                 document => document.ProjectId,
                 project => project.Id,
-                (document, project) => new { document, project })
+                (document, project) => new { document, project });
+
+        if (query.Search is { Length: > 0 } search)
+        {
+            var pattern = $"%{Escape(search.Trim())}%";
+            withProject = withProject.Where(pair =>
+                EF.Functions.ILike(pair.document.Title, pattern)
+                || EF.Functions.ILike(pair.project.Name, pattern));
+        }
+
+        var total = await withProject.CountAsync(cancellationToken);
+
+        // Организация нужна в строке: перечень не ограничен одной организацией.
+        var ordered = withProject
             .Join(Db.Organizations.AsNoTracking(),
                 pair => pair.document.OrganizationId,
                 organization => organization.Id,

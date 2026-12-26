@@ -36,7 +36,8 @@ public sealed class FileSystemAttachmentStorage(IOptions<AttachmentStorageOption
         if (File.Exists(path))
             return;
 
-        var temporary = path + ".tmp";
+        // [fix(audit-2026-12-26-v2)] Уникальное имя временного файла исключает гонки при параллельной записи того же хеша.
+        var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
 
         await File.WriteAllBytesAsync(temporary, content, cancellationToken);
         File.Move(temporary, path, overwrite: true);

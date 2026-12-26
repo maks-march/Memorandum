@@ -223,14 +223,35 @@ export async function getCurrentUser(forceRefresh = false): Promise<UserProfile 
     return userInFlight;
   }
 
-  userInFlight = (async () => {
+  let request: Promise<UserProfile | null> | null = null;
+  request = (async () => {
     const res = await apiGet<UserProfile>('/api/v1/me');
     const profile = res.ok ? normalizeUserProfile(res.data) : null;
-    cachedUser = profile;
-    cachedUserTs = Date.now();
-    userInFlight = null;
+    if (userInFlight === request) {
+      cachedUser = profile;
+      cachedUserTs = Date.now();
+      userInFlight = null;
+    }
     return profile;
   })();
 
-  return userInFlight;
+  userInFlight = request;
+  return request;
+}
+
+/** Обновить ФИО или телефон текущего пользователя (PATCH /api/v1/me). */
+export async function updateCurrentUserProfile(input: {
+  fullName?: string;
+  phone?: string | null;
+}): Promise<ApiResult<UserProfile>> {
+  const res = await apiMutate<UserProfile>('/api/v1/me', {
+    method: 'PATCH',
+    jsonBody: input,
+  });
+  if (!res.ok) return res;
+  const profile = normalizeUserProfile(res.data);
+  cachedUser = profile;
+  cachedUserTs = Date.now();
+  userInFlight = null;
+  return { ok: true, data: profile };
 }

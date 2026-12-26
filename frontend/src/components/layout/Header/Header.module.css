@@ -49,11 +49,6 @@
   flex-shrink: 0;
 }
 
-.bracket {
-  font-weight: 800;
-  color: var(--color-text-primary, #1d1d1f);
-}
-
 .logoText {
   margin: 0 0.35rem;
   font-weight: 700;
@@ -105,4 +100,24 @@
 
 .registerButton:active {
   transform: scale(0.99);
+}
+
+@media (max-width: 480px) {
+  .container {
+    padding: 0 1rem;
+  }
+
+  .logo {
+    font-size: 1.05rem;
+  }
+
+  .actions {
+    gap: 0.75rem;
+  }
+
+  .registerButton {
+    height: 36px;
+    padding: 0 0.9rem;
+    font-size: 0.8125rem;
+  }
 }

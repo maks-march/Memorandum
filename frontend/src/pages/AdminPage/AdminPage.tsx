@@ -3,18 +3,20 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { getAdminOrganizations, type AdminOrganizationItem } from '@/api';
 import { useDashboardUser } from '@/components/layout/DashboardLayout/DashboardLayout';
 import { AdminDocumentsTab } from './AdminDocumentsTab';
+import { AdminErrorsTab } from './AdminErrorsTab';
 import { AdminOrganizationsTab } from './AdminOrganizationsTab';
 import { AdminSchemasTab } from './AdminSchemasTab';
 import { AdminUsersTab } from './AdminUsersTab';
 import styles from './AdminPage.module.css';
 
-type AdminTab = 'users' | 'organizations' | 'documents' | 'schemas';
+type AdminTab = 'users' | 'organizations' | 'documents' | 'schemas' | 'errors';
 
 const TABS: Array<{ code: AdminTab; label: string }> = [
   { code: 'users', label: 'Пользователи' },
   { code: 'organizations', label: 'Организации' },
   { code: 'documents', label: 'Документы' },
   { code: 'schemas', label: 'XML-схемы' },
+  { code: 'errors', label: 'Ошибки' },
 ];
 
 export const AdminPage: React.FC = () => {
@@ -131,6 +133,8 @@ export const AdminPage: React.FC = () => {
       {activeTab === 'schemas' && (
         <AdminSchemasTab onActionError={setActionError} />
       )}
+
+      {activeTab === 'errors' && <AdminErrorsTab />}
     </div>
   );
 };

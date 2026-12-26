@@ -278,18 +278,12 @@ describe('DocumentCheckPage & DocumentPreviewPage', () => {
     const user = userEvent.setup();
 
     let capturedSearch = '';
-    const CaptureEditRoute = () => {
-      capturedSearch = window.location.search;
-      return <div data-testid="edit-landed">Редактор открыт</div>;
-    };
-
     const { useLocation } = await import('react-router-dom');
     const CaptureRouterLocation = () => {
       const loc = useLocation();
       capturedSearch = loc.search;
       return <div data-testid="edit-landed">{loc.search}</div>;
     };
-    void CaptureEditRoute;
 
     render(
       <MemoryRouter initialEntries={['/documents/10/check']}>

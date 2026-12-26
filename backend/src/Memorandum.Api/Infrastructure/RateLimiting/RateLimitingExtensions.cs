@@ -32,6 +32,21 @@ internal static class RateLimitingExtensions
         {
             limiter.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
 
+            // [fix(audit-2026-12-26-v2)] Подключаем глобальный лимит запросов GlobalLimiter по IP
+            // (GlobalPermitLimit <= 0 отключает лимит); ранее политика GlobalPolicy была зарегистрирована, но не применялась.
+            limiter.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context =>
+                options.GlobalPermitLimit <= 0
+                    ? RateLimitPartition.GetNoLimiter("disabled")
+                    : RateLimitPartition.GetFixedWindowLimiter(
+                        PartitionKey(context, "global"),
+                        _ => new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = options.GlobalPermitLimit,
+                            Window = TimeSpan.FromSeconds(options.GlobalWindowSeconds),
+                            QueueLimit = 0,
+                            AutoReplenishment = true,
+                        }));
+
             limiter.AddPolicy(AuthPolicy, context => RateLimitPartition.GetFixedWindowLimiter(
                 PartitionKey(context, "auth"),
                 _ => new FixedWindowRateLimiterOptions

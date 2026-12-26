@@ -204,7 +204,7 @@ public sealed class DocumentEditorService(
         var schema = document.SchemaVersion
                      ?? await schemas.GetByCodeAsync(document.Kind, document.SchemaVersion?.Code ?? string.Empty, cancellationToken);
 
-        return Result<DocumentCompletionDto>.Success(Completion(document, schema));
+        return Result<DocumentCompletionDto>.Success(Completion(document, schema, schemaSets?.Get(schema)));
     }
 
     public async Task<Result<IReadOnlyList<DocumentVersionDto>>> GetVersionsAsync(
@@ -600,8 +600,8 @@ public sealed class DocumentEditorService(
             StringComparer.OrdinalIgnoreCase);
 
         var oldSections = DocumentFields.Sections(dataJson);
-        var oldNodesByXmlPath = new Dictionary<string, JsonNode>(StringComparer.OrdinalIgnoreCase);
-        var oldContainerNodesByXmlPath = new Dictionary<string, JsonNode>(StringComparer.OrdinalIgnoreCase);
+        var oldNodesByXmlPath = new Dictionary<string, (JsonNode Node, string SourceSection)>(StringComparer.OrdinalIgnoreCase);
+        var oldContainerNodesByXmlPath = new Dictionary<string, (JsonNode Node, string SourceSection)>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var field in oldSchema.Fields)
         {
@@ -614,9 +614,9 @@ public sealed class DocumentEditorService(
             if (TryExtractSubtree(secData, field, out var node, out var containerPath, out var containerNode))
             {
                 if (containerPath is not null && containerNode is not null)
-                    oldContainerNodesByXmlPath.TryAdd(containerPath, containerNode);
+                    oldContainerNodesByXmlPath.TryAdd(containerPath, (containerNode, field.Section));
                 if (node is not null)
-                    oldNodesByXmlPath.TryAdd(xmlPath, node);
+                    oldNodesByXmlPath.TryAdd(xmlPath, (node, field.Section));
             }
         }
 
@@ -633,22 +633,26 @@ public sealed class DocumentEditorService(
             var hadTargetSection = preExistingSections.Contains(targetField.Section);
 
             // 1. Сначала пробуем перенести повторяющийся контейнер (массив объектов MainTEI[], ObjectPart[] и т.д.) целиком.
-            if (!hadTargetSection)
+            // [fix(audit-2026-12-26-v2)] Обновляем целевой раздел из oldSchema даже при обратном переключении (A -> B -> правка B -> A),
+            // если исходный и целевой разделы различаются.
+            foreach (var (cPath, (cNode, cSourceSection)) in oldContainerNodesByXmlPath)
             {
-                foreach (var (cPath, cNode) in oldContainerNodesByXmlPath)
-                {
-                    if (!xmlPath.StartsWith(cPath + "/", StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    if (!copiedContainers.Add($"{targetField.Section}::{cPath}"))
-                        continue;
+                if (!xmlPath.StartsWith(cPath + "/", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (hadTargetSection && string.Equals(cSourceSection, targetField.Section, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (!copiedContainers.Add($"{targetField.Section}::{cPath}"))
+                    continue;
 
-                    SetSubtreeInSection(root, targetField.Section, cPath, cNode.DeepClone());
-                    changed = true;
-                }
+                SetSubtreeInSection(root, targetField.Section, cPath, cNode.DeepClone());
+                changed = true;
             }
 
-            if (!oldNodesByXmlPath.TryGetValue(xmlPath, out var sourceNode))
+            if (!oldNodesByXmlPath.TryGetValue(xmlPath, out var sourceEntry))
                 continue;
+
+            var (sourceNode, sourceSection) = sourceEntry;
+            var crossSectionUpdate = !string.Equals(sourceSection, targetField.Section, StringComparison.OrdinalIgnoreCase);
 
             if (isMetaVersion)
             {
@@ -659,7 +663,7 @@ public sealed class DocumentEditorService(
                     SetNodeInSection(root, targetField, JsonValue.Create(desiredVersion)!);
                     changed = true;
                 }
-                else if (!hadTargetSection)
+                else if (!hadTargetSection || crossSectionUpdate)
                 {
                     SetNodeInSection(root, targetField, sourceNode.DeepClone());
                     changed = true;
@@ -667,7 +671,7 @@ public sealed class DocumentEditorService(
                 continue;
             }
 
-            if (!hadTargetSection)
+            if (!hadTargetSection || crossSectionUpdate)
             {
                 SetNodeInSection(root, targetField, sourceNode.DeepClone());
                 changed = true;
@@ -873,7 +877,7 @@ public sealed class DocumentEditorService(
             listItem,
             DocumentObjectDto.From(document.Object),
             Sections(document),
-            Completion(document, schema),
+            Completion(document, schema, schemaSets?.Get(schema)),
             document.Participants
                 .OrderBy(participant => participant.Order)
                 .Select(participant => new DocumentParticipantDto(
@@ -888,7 +892,8 @@ public sealed class DocumentEditorService(
                     participant.Order))
                 .ToArray(),
             document.CanDownloadXml,
-            responsible);
+            responsible,
+            ProjectIsArchived: project?.IsArchived ?? false);
     }
 
     /// <summary>Подпись раздела ПЗ: у комплекта без манифеста разделов другого источника нет.</summary>
@@ -922,7 +927,10 @@ public sealed class DocumentEditorService(
     /// считается по разделам — заполнен раздел или нет, — иначе экран показывал бы 0 %
     /// у документа, в котором всё заполнено.
     /// </remarks>
-    private static DocumentCompletionDto Completion(Document document, Domain.Schemas.SchemaVersion? schema)
+    private static DocumentCompletionDto Completion(
+        Document document,
+        Domain.Schemas.SchemaVersion? schema,
+        CompiledSchema? compiled = null)
     {
         var objects = ParseSections(document.DataJson);
         var sections = new List<DocumentSectionCompletionDto>();
@@ -945,10 +953,10 @@ public sealed class DocumentEditorService(
                 continue;
             }
 
-            // [fix(form-validation)] Учитываем только поля активной ветки ObjectDescription,
-            // чтобы прогресс заполнения не занижался из-за невыбранных типов объекта.
+            // [fix(form-validation)] + [fix(audit-2026-12-26-v2)] Передаём compiled и code в IsInactiveBranch,
+            // чтобы прогресс заполнения учитывал все одиночные xs:choice (а не только ObjectDescription).
             var activeFields = fields
-                .Where(field => !ObjectDescriptionScope.IsInactiveBranch(field, document.Object.ObjectKind, data))
+                .Where(field => !ObjectDescriptionScope.IsInactiveBranch(field, document.Object.ObjectKind, data, compiled, code))
                 .ToArray();
 
             var sectionFilled = activeFields.Count(field => DocumentFields.HasValue(data, code, field));
@@ -1053,15 +1061,15 @@ public sealed class DocumentEditorService(
 
         try
         {
-            // Незаданное поле остаётся прежним: правят обычно одно-два значения.
+            // [fix(audit-2026-12-26-v2)] Пустая строка "" очищает опциональное поле (null = не передано, оставить прежним).
             document.Object.Change(
                 request.ObjectName ?? document.Object.ObjectName,
                 request.WorkType is { } workType ? ParseWorkType(workType) : document.Object.WorkType,
                 request.ObjectKind is { } objectKind ? ParseObjectKind(objectKind) : document.Object.ObjectKind,
-                request.AddressText ?? document.Object.AddressText,
-                request.RegionCode ?? document.Object.RegionCode,
-                request.OktmoCode ?? document.Object.OktmoCode,
-                request.OktmoName ?? document.Object.OktmoName);
+                ClearOrKeep(request.AddressText, document.Object.AddressText),
+                ClearOrKeep(request.RegionCode, document.Object.RegionCode),
+                ClearOrKeep(request.OktmoCode, document.Object.OktmoCode),
+                ClearOrKeep(request.OktmoName, document.Object.OktmoName));
 
             document.MarkContentChanged(timeProvider.GetUtcNow().UtcDateTime, currentUser.Name);
         }
@@ -1088,12 +1096,12 @@ public sealed class DocumentEditorService(
 
         var document = access.Value.Document;
 
-        if (!Enum.TryParse<DocumentParticipantKind>(request.Kind, ignoreCase: true, out var kind))
+        if (!Enum.TryParse<DocumentParticipantKind>(request.Kind, ignoreCase: true, out var kind) || !Enum.IsDefined(kind))
             return Result<IReadOnlyList<DocumentParticipantDto>>.Failure(Error.Business(
                 ErrorCodes.Validation,
                 $"Роль участника: допустимые значения — {string.Join(", ", Enum.GetNames<DocumentParticipantKind>())}."));
 
-        if (!Enum.TryParse<PartyType>(request.PartyType, ignoreCase: true, out var partyType))
+        if (!Enum.TryParse<PartyType>(request.PartyType, ignoreCase: true, out var partyType) || !Enum.IsDefined(partyType))
             return Result<IReadOnlyList<DocumentParticipantDto>>.Failure(Error.Business(
                 ErrorCodes.Validation,
                 $"Тип стороны: допустимые значения — {string.Join(", ", Enum.GetNames<PartyType>())}."));
@@ -1135,7 +1143,7 @@ public sealed class DocumentEditorService(
 
         var document = access.Value.Document;
 
-        if (!Enum.TryParse<DocumentParticipantKind>(kindCode, ignoreCase: true, out var kind))
+        if (!Enum.TryParse<DocumentParticipantKind>(kindCode, ignoreCase: true, out var kind) || !Enum.IsDefined(kind))
             return Result<IReadOnlyList<DocumentParticipantDto>>.Failure(Error.Business(
                 ErrorCodes.Validation,
                 $"Роль участника: допустимые значения — {string.Join(", ", Enum.GetNames<DocumentParticipantKind>())}."));
@@ -1155,11 +1163,12 @@ public sealed class DocumentEditorService(
                 || request.Snils is not null
                 || request.NrsNopriz is not null)
             {
+                // [fix(audit-2026-12-26-v2)] Пустая строка "" очищает опциональные поля участника (должность/СНИЛС/НРС).
                 participant.Change(
                     request.FullName ?? participant.FullName,
-                    request.Position ?? participant.Position,
-                    request.Snils ?? participant.Snils,
-                    request.NrsNopriz ?? participant.NrsNopriz,
+                    ClearOrKeep(request.Position, participant.Position),
+                    ClearOrKeep(request.Snils, participant.Snils),
+                    ClearOrKeep(request.NrsNopriz, participant.NrsNopriz),
                     now,
                     currentUser.Name);
             }
@@ -1192,7 +1201,7 @@ public sealed class DocumentEditorService(
 
         var document = access.Value.Document;
 
-        if (!Enum.TryParse<DocumentParticipantKind>(kindCode, ignoreCase: true, out var kind))
+        if (!Enum.TryParse<DocumentParticipantKind>(kindCode, ignoreCase: true, out var kind) || !Enum.IsDefined(kind))
             return Result<IReadOnlyList<DocumentParticipantDto>>.Failure(Error.Business(
                 ErrorCodes.Validation,
                 $"Роль участника: допустимые значения — {string.Join(", ", Enum.GetNames<DocumentParticipantKind>())}."));
@@ -1229,13 +1238,16 @@ public sealed class DocumentEditorService(
                 participant.Order))
             .ToArray();
 
+    private static string? ClearOrKeep(string? incoming, string? current) =>
+        incoming is null ? current : (string.IsNullOrWhiteSpace(incoming) ? null : incoming.Trim());
+
     private static WorkType ParseWorkType(string value) =>
-        Enum.TryParse<WorkType>(value, ignoreCase: true, out var workType)
+        Enum.TryParse<WorkType>(value, ignoreCase: true, out var workType) && Enum.IsDefined(workType)
             ? workType
             : throw ProjectKinds.InvalidWorkType();
 
     private static ObjectKind ParseObjectKind(string value) =>
-        Enum.TryParse<ObjectKind>(value, ignoreCase: true, out var objectKind)
+        Enum.TryParse<ObjectKind>(value, ignoreCase: true, out var objectKind) && Enum.IsDefined(objectKind)
             ? objectKind
             : throw ProjectKinds.InvalidObjectKind();
 }

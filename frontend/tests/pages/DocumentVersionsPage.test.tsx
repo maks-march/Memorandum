@@ -61,6 +61,8 @@ function withUserOutlet(user: UserProfile) {
 
 describe('DocumentVersionsPage', () => {
   const fetchMock = vi.fn<typeof fetch>();
+  const origShowModal = HTMLDialogElement.prototype.showModal;
+  const origClose = HTMLDialogElement.prototype.close;
 
   beforeEach(() => {
     vi.stubGlobal('fetch', fetchMock);
@@ -74,6 +76,8 @@ describe('DocumentVersionsPage', () => {
   });
 
   afterEach(() => {
+    HTMLDialogElement.prototype.showModal = origShowModal;
+    HTMLDialogElement.prototype.close = origClose;
     vi.unstubAllGlobals();
   });
 

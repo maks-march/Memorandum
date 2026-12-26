@@ -162,6 +162,51 @@ export async function createProject(input: CreateProjectInput): Promise<ApiResul
   };
 }
 
+export interface UpdateProjectInput {
+  name?: string;
+  objectName?: string;
+  objectKind?: string;
+  addressText?: string;
+  workType?: string;
+  responsibleUserId?: number | null;
+  code?: string | null;
+}
+
+export async function updateProject(
+  projectId: number,
+  input: UpdateProjectInput
+): Promise<ApiResult<ProjectItem>> {
+  const body: Record<string, unknown> = {};
+  if (input.name !== undefined) body.name = input.name.trim();
+  if (input.objectName !== undefined) body.objectName = input.objectName.trim();
+  if (input.objectKind !== undefined) body.objectKind = input.objectKind;
+  if (input.addressText !== undefined) body.addressText = input.addressText.trim();
+  if (input.workType !== undefined) {
+    body.workType = WORK_TYPE_CODES[input.workType] || input.workType;
+  }
+  if (input.responsibleUserId !== undefined) body.responsibleUserId = input.responsibleUserId;
+  if (input.code !== undefined) body.code = input.code;
+
+  const res = await apiMutate<{ project: BackendProjectDto } | BackendProjectDto>(
+    `/api/v1/projects/${projectId}`,
+    {
+      method: 'PATCH',
+      jsonBody: body,
+    }
+  );
+  if (!res.ok) return res;
+
+  const dto = res.data && 'project' in res.data ? res.data.project : res.data;
+  if (dto && typeof dto.id === 'number') {
+    return { ok: true, data: mapBackendProject(dto) };
+  }
+
+  return {
+    ok: false,
+    error: 'Некорректный ответ сервера при обновлении проекта.',
+  };
+}
+
 export async function archiveProject(projectId: number): Promise<ApiResult<void>> {
   return apiMutate<void>(`/api/v1/projects/${projectId}/archive`, { method: 'POST', jsonBody: {} });
 }

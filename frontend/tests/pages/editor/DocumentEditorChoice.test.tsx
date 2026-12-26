@@ -10,7 +10,7 @@ vi.mock('@/components/layout/DashboardLayout/DashboardLayout', () => ({
     id: 1,
     email: 'admin@example.ru',
     fullName: 'Администратор',
-    role: 'Admin',
+    role: 'OrgAdmin',
     isServiceAdmin: true,
     organizationId: 1,
   }),

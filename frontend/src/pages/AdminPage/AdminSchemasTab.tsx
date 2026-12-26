@@ -28,6 +28,8 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
   const [saving, setSaving] = useState(false);
 
   const editDialogRef = useRef<HTMLDialogElement | null>(null);
+  const editingSchemaRef = useRef<AdminSchemaVersionItem | null>(null);
+  editingSchemaRef.current = editingSchema;
 
   const loadSchemas = useCallback(async (): Promise<AdminSchemaVersionItem[]> => {
     setLoading(true);
@@ -65,6 +67,8 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
 
   const syncEditingSchema = useCallback(
     (latest: AdminSchemaVersionItem[], target: AdminSchemaVersionItem) => {
+      // Не открываем диалог повторно, если пользователь уже закрыл его во время запроса
+      if (!editingSchemaRef.current) return;
       const updated = latest.find(
         (item) => item.kind === target.kind && item.code === target.code
       );
@@ -199,7 +203,9 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
               <th scope="col" className={styles.th}>Доступность</th>
               <th scope="col" className={styles.th}>Документов</th>
               <th scope="col" className={styles.th}>Загрузил</th>
-              <th scope="col" className={styles.thAction} />
+              <th scope="col" className={styles.thAction}>
+                <span className={styles.visuallyHidden}>Действия</span>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -440,6 +446,7 @@ export const AdminSchemasTab: React.FC<AdminSchemasTabProps> = React.memo(({ onA
                 type="button"
                 autoFocus
                 className={styles.secondaryPillSmall}
+                disabled={saving}
                 onClick={handleCloseEdit}
               >
                 Отмена

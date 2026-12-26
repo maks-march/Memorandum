@@ -22,7 +22,7 @@ export const HomePage: React.FC = () => {
   return (
     <div className={styles.page}>
       {/* Фирменный геометрический фон с шевронами < > из Figma */}
-      <div className={styles.backgroundPattern}>
+      <div className={styles.backgroundPattern} aria-hidden="true">
         {/* Левый шеврон < */}
         <svg
           className={styles.chevronSvg}
@@ -30,6 +30,7 @@ export const HomePage: React.FC = () => {
           fill="none"
           xmlns="http://www.w3.org/2000/svg"
           preserveAspectRatio="none"
+          aria-hidden="true"
         >
           <path
             d="M 280 0 L 80 400 L 280 800 L 480 800 L 280 400 L 480 0 Z"
@@ -45,6 +46,7 @@ export const HomePage: React.FC = () => {
           fill="none"
           xmlns="http://www.w3.org/2000/svg"
           preserveAspectRatio="none"
+          aria-hidden="true"
         >
           <path
             d="M 220 0 L 420 400 L 220 800 L 20 800 L 220 400 L 20 0 Z"
@@ -82,9 +84,9 @@ export const HomePage: React.FC = () => {
         <div className={styles.cardsGrid}>
           {/* Карточка 1 */}
           <div className={styles.card}>
-            <h3 className={styles.cardTitle}>
+            <h2 className={styles.cardTitle}>
               Формы вместо XML
-            </h3>
+            </h2>
             <p className={styles.cardText}>
               Заполняйте сведения об объекте, участниках и ТЭП в привычных формах.
             </p>
@@ -92,9 +94,9 @@ export const HomePage: React.FC = () => {
 
           {/* Карточка 2 */}
           <div className={styles.card}>
-            <h3 className={styles.cardTitle}>
+            <h2 className={styles.cardTitle}>
               Проверка по XSD
-            </h3>
+            </h2>
             <p className={styles.cardText}>
               Обязательные поля и структура проверяются по выбранной версии схемы.
             </p>
@@ -102,9 +104,9 @@ export const HomePage: React.FC = () => {
 
           {/* Карточка 3 */}
           <div className={styles.card}>
-            <h3 className={styles.cardTitle}>
+            <h2 className={styles.cardTitle}>
               Версии и история
-            </h3>
+            </h2>
             <p className={styles.cardText}>
               Храните редакции документов и возвращайтесь к любой из них.
             </p>

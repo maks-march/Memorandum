@@ -24,7 +24,7 @@ export const DocumentCheckPage: React.FC = () => {
   const navigate = useNavigate();
   const user = useDashboardUser();
   const documentId = Number(id);
-  const isViewer = Boolean(user && user.role === 'Viewer' && !user.isServiceAdmin);
+  const isViewer = Boolean(user && user.role !== 'OrgAdmin' && user.role !== 'Editor');
 
   const [details, setDetails] = useState<DocumentDetails | null>(null);
   const [manifest, setManifest] = useState<FormManifest | null>(null);
@@ -33,6 +33,8 @@ export const DocumentCheckPage: React.FC = () => {
   const [validating, setValidating] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const activeDocIdRef = useRef(documentId);
+  activeDocIdRef.current = documentId;
 
   // Фиксируем ?run=1 через ref, чтобы очистка URL (setSearchParams) не перезапускала загрузку и не гонялась с validateDocument.
   const runParamRef = useRef(searchParams.get('run') === '1');
@@ -48,6 +50,7 @@ export const DocumentCheckPage: React.FC = () => {
 
   const runValidation = useCallback(async () => {
     if (!Number.isInteger(documentId) || documentId <= 0) return;
+    const reqDocId = documentId;
     setValidating(true);
     setError(null);
 
@@ -55,6 +58,7 @@ export const DocumentCheckPage: React.FC = () => {
       contours: ['fields', 'rules', 'xsd'],
       force: true,
     });
+    if (activeDocIdRef.current !== reqDocId) return;
     setValidating(false);
 
     if (!res.ok) {
@@ -64,6 +68,7 @@ export const DocumentCheckPage: React.FC = () => {
 
     setCheck(res.data);
     const refreshed = await getDocumentDetails(documentId);
+    if (activeDocIdRef.current !== reqDocId) return;
     if (refreshed.ok) {
       setDetails(refreshed.data);
     }
@@ -71,6 +76,9 @@ export const DocumentCheckPage: React.FC = () => {
 
   useEffect(() => {
     let active = true;
+    setCheck(null);
+    setDetails(null);
+    setManifest(null);
     if (!Number.isInteger(documentId) || documentId <= 0) {
       setError('Некорректный идентификатор документа');
       setLoading(false);
@@ -105,7 +113,8 @@ export const DocumentCheckPage: React.FC = () => {
         setManifest(manifestRes.data);
       }
 
-      const isArchived = detailsRes.data.document.status === 'archived';
+      const isArchived =
+        detailsRes.data.document.status === 'archived' || Boolean(detailsRes.data.projectIsArchived);
       const canRunCheck = !isViewer && !isArchived;
 
       if (shouldRunNow) {
@@ -158,7 +167,9 @@ export const DocumentCheckPage: React.FC = () => {
     setDownloading(true);
     setError(null);
     const safeName = `${details.document.title || 'zapiska'}.xml`.replace(/[\\/:*?"<>|]+/g, '_');
-    const res = await generateAndDownloadXml(documentId, safeName, { skipBuild: isViewer });
+    const res = await generateAndDownloadXml(documentId, safeName, {
+      skipBuild: isViewer || Boolean(details.projectIsArchived),
+    });
     setDownloading(false);
     if (!res.ok) {
       setError(res.error);
@@ -167,7 +178,7 @@ export const DocumentCheckPage: React.FC = () => {
 
   const doc = details?.document;
   const projectDocsUrl = doc ? `/projects/${doc.projectId}/documents` : '/documents';
-  const isArchived = doc?.status === 'archived';
+  const isArchived = doc?.status === 'archived' || Boolean(details?.projectIsArchived);
   const canValidate = !isViewer && !isArchived;
   const errorsList = check?.errors ?? [];
   const blockingErrorsCount = errorsList.filter((e) => e.severity !== 'Warning').length;

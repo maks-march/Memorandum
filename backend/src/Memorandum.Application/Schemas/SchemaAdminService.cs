@@ -58,9 +58,10 @@ public sealed class SchemaAdminService(
 
         // Собранный набор заменяет прежний в кэше: пересборка нужна именно затем,
         // чтобы проверка увидела текущий комплект, а не прошлый.
-        schemaSets.Invalidate(version.Code);
+        schemaSets.Invalidate(version.Code, version.Kind);
 
-        var compiled = CompiledSchema.Compile(version);
+        // [fix(audit-2026-12-26-v2)] Используем кэшированный SchemaSetCache вместо повторной компиляции XSD.
+        var compiled = schemaSets.Get(version) ?? CompiledSchema.Compile(version);
 
         if (compiled is null)
             return Result<SchemaCompileDto>.Failure(
@@ -118,7 +119,8 @@ public sealed class SchemaAdminService(
             return Result<SchemaCatalogDto>.Failure(
                 Error.Business(ErrorCodes.SchemaNoXsd, $"У версии {version.Code} нет загруженного комплекта."));
 
-        var compiled = CompiledSchema.Compile(version);
+        // [fix(audit-2026-12-26-v2)] Используем кэшированный SchemaSetCache вместо повторной компиляции XSD.
+        var compiled = schemaSets.Get(version) ?? CompiledSchema.Compile(version);
 
         if (compiled is null)
             return Result<SchemaCatalogDto>.Failure(
@@ -202,18 +204,21 @@ public sealed class SchemaAdminService(
         string? kind = null,
         CancellationToken cancellationToken = default)
     {
-        var found = await ResolveAsync(code, kind, withPackage: false, cancellationToken);
+        // [fix(audit-2026-12-26-v2)] Фильтруем видимые схемы (IsPublic || isServiceAdmin) ДО проверки неоднозначности,
+        // чтобы приватная схема с тем же кодом не раскрывалась через 409 SCHEMA_AMBIGUOUS.
+        var isServiceAdmin = await EnsureServiceAdminAsync(cancellationToken) is null;
+        var found = await ResolveAsync(
+            code,
+            kind,
+            withPackage: false,
+            cancellationToken,
+            includeInactive: isServiceAdmin,
+            includePrivate: isServiceAdmin);
 
         if (found.IsFailure)
             return Result<SchemaManifestDto>.Failure(found.Error);
 
         var version = found.Value!;
-        if (!version.IsPublic)
-        {
-            var forbidden = await EnsureServiceAdminAsync(cancellationToken);
-            if (forbidden is not null)
-                return Result<SchemaManifestDto>.Failure(Error.NotFound("Версия схемы", code));
-        }
 
         return Result<SchemaManifestDto>.Success(
             new SchemaManifestDto(
@@ -231,7 +236,9 @@ public sealed class SchemaAdminService(
         string code,
         string? kind,
         bool withPackage,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool includeInactive = true,
+        bool includePrivate = true)
     {
         if (!string.IsNullOrWhiteSpace(kind))
         {
@@ -250,14 +257,19 @@ public sealed class SchemaAdminService(
                 ? await schemas.GetWithPackageAsync(parsed, code, cancellationToken)
                 : await schemas.GetByCodeAsync(parsed, code, cancellationToken);
 
-            return exact is null
-                ? Result<SchemaVersion?>.Failure(Error.NotFound("Версия схемы", code))
-                : Result<SchemaVersion?>.Success(exact);
+            if (exact is null || (!includePrivate && !exact.IsPublic) || (!includeInactive && !exact.IsActive))
+                return Result<SchemaVersion?>.Failure(Error.NotFound("Версия схемы", code));
+
+            return Result<SchemaVersion?>.Success(exact);
         }
 
-        var all = await schemas.GetActiveAsync(cancellationToken: cancellationToken);
+        // [fix(audit-2026-12-26-v2)] Для админки ищем среди всех версий (включая неактивные), для пользователей — только активные публичные.
+        var all = includeInactive
+            ? await schemas.GetAllAsync(cancellationToken)
+            : await schemas.GetActiveAsync(cancellationToken: cancellationToken);
         var matches = all
-            .Where(version => string.Equals(version.Code, code, StringComparison.OrdinalIgnoreCase))
+            .Where(version => string.Equals(version.Code, code, StringComparison.OrdinalIgnoreCase)
+                              && (includePrivate || version.IsPublic))
             .ToArray();
 
         if (matches.Length > 1)
@@ -271,10 +283,10 @@ public sealed class SchemaAdminService(
             return Result<SchemaVersion?>.Failure(Error.NotFound("Версия схемы", code));
 
         // Вид найден — версию берём тем же запросом, что и при явном виде: у админки
-        // он тянет файлы комплекта, без которых пересборка и каталог не работают.
+        // он тянет файлы комплекта и поля (GetAllAsync не делает Include(Fields)).
         var version = withPackage
             ? await schemas.GetWithPackageAsync(matches[0].Kind, code, cancellationToken)
-            : matches[0];
+            : await schemas.GetByCodeAsync(matches[0].Kind, code, cancellationToken);
 
         return version is null
             ? Result<SchemaVersion?>.Failure(Error.NotFound("Версия схемы", code))
