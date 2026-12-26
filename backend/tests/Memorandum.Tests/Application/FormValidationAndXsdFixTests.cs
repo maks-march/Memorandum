@@ -813,4 +813,73 @@ public sealed class FormValidationAndXsdFixTests
         Assert.EndsWith("…", group.Branches[1].Label);
         Assert.DoesNotContain("символо…", group.Branches[1].Label);
     }
+
+    // [fix(versions-schema-xsd)] Проверяем, что неполный составной блок DesignerNote (только @Title без SubTitle/Text/Table)
+    // возвращает понятную русскую ошибку и корректный раздел/XmlPath как в fields-контуре, так и в XSD-валидаторе.
+    [Fact]
+    public void DesignerNote_incomplete_content_reports_informative_russian_error_and_section()
+    {
+        const string xsd = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:complexType name="tTextBlockTable">
+                <xs:sequence>
+                  <xs:choice maxOccurs="unbounded">
+                    <xs:element name="SubTitle" type="xs:string" maxOccurs="unbounded">
+                      <xs:annotation><xs:documentation>Подзаголовок</xs:documentation></xs:annotation>
+                    </xs:element>
+                    <xs:element name="Text" type="xs:string" maxOccurs="unbounded">
+                      <xs:annotation><xs:documentation>Произвольное текстовое описание</xs:documentation></xs:annotation>
+                    </xs:element>
+                    <xs:element name="Table" type="xs:string" maxOccurs="unbounded">
+                      <xs:annotation><xs:documentation>Произвольная таблица</xs:documentation></xs:annotation>
+                    </xs:element>
+                  </xs:choice>
+                </xs:sequence>
+                <xs:attribute name="Title" type="xs:string" use="optional" />
+              </xs:complexType>
+              <xs:element name="Construction">
+                <xs:complexType>
+                  <xs:sequence>
+                    <xs:element name="DesignerNote" type="tTextBlockTable" minOccurs="0" maxOccurs="unbounded" />
+                  </xs:sequence>
+                </xs:complexType>
+              </xs:element>
+            </xs:schema>
+            """;
+
+        var bytes = Encoding.UTF8.GetBytes(xsd);
+        var archive = SchemaPackage.Read(bytes, "note.xsd", null);
+        Assert.True(archive.IsValid, archive.CompileError);
+        var schema = SchemaVersion.Register(DocumentKinds.Default, null, "01.97", "DesignerNote test", TestHelpers.Now, TestHelpers.Now);
+        schema.ReplacePackage(
+            [new Memorandum.Domain.Schemas.SchemaPackageFile(SchemaFileKind.Xsd, "note.xsd", "application/xml", bytes, TestHelpers.Now)],
+            TestHelpers.Now);
+        schema.MarkCompiled(archive.EntryPoint, archive.TargetNamespace, archive.Fields, TestHelpers.Now, sections: archive.Sections);
+        var compiled = CompiledSchema.Compile(schema)!;
+
+        // Только атрибут @Title без SubTitle/Text/Table
+        const string badData = """
+            {
+              "construction": {
+                "DesignerNote": [{ "@Title": "Пояснения" }]
+              }
+            }
+            """;
+
+        var fieldIssues = DocumentCheckRules.Inspect(badData, schema, only: null, activeObjectKind: null, compiled: compiled);
+        var fieldIssue = Assert.Single(fieldIssues, i => i.IsError);
+        Assert.Equal("construction", fieldIssue.SectionCode);
+        Assert.Equal("/Construction/DesignerNote", fieldIssue.XmlPath);
+        Assert.Contains("Подзаголовок", fieldIssue.Message);
+
+        var xsdResult = XmlValidator.Validate(badData, schema);
+        var xsdIssue = Assert.Single(xsdResult.Issues);
+        Assert.Equal(DocumentIssueCodes.XsdIncomplete, xsdIssue.Code);
+        Assert.Equal("construction", xsdIssue.SectionCode);
+        Assert.Equal("/Construction/DesignerNote", xsdIssue.XmlPath);
+        Assert.Contains("Примечание разработчика", xsdIssue.Message);
+        Assert.Contains("SubTitle", xsdIssue.Message);
+        Assert.DoesNotContain("Документ: значение не соответствует типу данных", xsdIssue.Message);
+    }
 }

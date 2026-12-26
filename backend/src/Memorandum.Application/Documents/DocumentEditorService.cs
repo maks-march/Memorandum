@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Memorandum.Application.Abstractions;
 using Memorandum.Application.Common;
 using Memorandum.Application.Documents.Models;
@@ -7,6 +8,7 @@ using Memorandum.Domain.Common;
 using Memorandum.Domain.Documents;
 using Memorandum.Domain.Interfaces;
 using Memorandum.Domain.Projects;
+using Memorandum.Domain.Schemas;
 
 namespace Memorandum.Application.Documents;
 
@@ -66,6 +68,28 @@ public sealed class DocumentEditorService(
 
             if (request.ResponsibleUserId is { } responsibleId)
                 document.AssignResponsible(responsibleId, now, currentUser.Name);
+
+            // [fix(versions-schema-xsd)] Смена активной XML-схемы существующего документа с неразрушающим переносом данных.
+            if (request.SchemaCode is { } rawSchemaCode)
+            {
+                var targetSchemaResult = await ResolveTargetSchemaAsync(
+                    document,
+                    rawSchemaCode,
+                    request.Kind,
+                    cancellationToken);
+                if (targetSchemaResult.IsFailure)
+                    return Result<DocumentDetailsDto>.Failure(targetSchemaResult.Error);
+
+                var targetSchema = targetSchemaResult.Value;
+                if (targetSchema.Id != document.SchemaVersionId)
+                {
+                    var oldSchema = document.SchemaVersion;
+                    var remapped = RemapDataForSchemaSwitch(document.DataJson, oldSchema, targetSchema);
+                    document.ChangeSchema(targetSchema, now, currentUser.Name);
+                    if (!string.Equals(remapped, document.DataJson, StringComparison.Ordinal))
+                        document.ReplaceData(remapped, now, currentUser.Name);
+                }
+            }
         }
         catch (DomainException exception)
         {
@@ -187,16 +211,13 @@ public sealed class DocumentEditorService(
         if (access.IsFailure)
             return Result<IReadOnlyList<DocumentVersionDto>>.Failure(access.Error);
 
+        var document = access.Value.Document;
+        var activeNumber = ResolveActiveVersionNumber(document);
+
         return Result<IReadOnlyList<DocumentVersionDto>>.Success(
-            access.Value.Document.Versions
+            document.Versions
                 .OrderByDescending(version => version.Number)
-                .Select(version => new DocumentVersionDto(
-                    version.Number,
-                    version.CreatedAt,
-                    version.UpdatedBy,
-                    version.Comment,
-                    version.IsAuto,
-                    DocumentStatusCodes.ToCode(version.Status)))
+                .Select(version => ToVersionDto(document, version, activeNumber))
                 .ToArray());
     }
 
@@ -209,11 +230,15 @@ public sealed class DocumentEditorService(
         if (access.IsFailure)
             return Result<DocumentVersionDetailsDto>.Failure(access.Error);
 
-        var version = access.Value.Document.Versions.FirstOrDefault(item => item.Number == number);
+        var document = access.Value.Document;
+        var version = document.Versions.FirstOrDefault(item => item.Number == number);
 
         if (version is null)
             return Result<DocumentVersionDetailsDto>.Failure(Error.NotFound("Версия документа", number));
 
+        var activeNumber = ResolveActiveVersionNumber(document);
+
+        // [fix(versions-schema-xsd)] Возвращаем чистый JSON без __meta, а код схемы и признак текущей — отдельными полями.
         return Result<DocumentVersionDetailsDto>.Success(new DocumentVersionDetailsDto(
             version.Number,
             version.CreatedAt,
@@ -221,7 +246,10 @@ public sealed class DocumentEditorService(
             version.Comment,
             version.IsAuto,
             DocumentStatusCodes.ToCode(version.Status),
-            version.DataJson));
+            DocumentData.StripMeta(version.DataJson),
+            version.SchemaCode ?? document.SchemaVersion?.Code ?? string.Empty,
+            activeNumber.HasValue && version.Number == activeNumber.Value,
+            version.UpdatedAt));
     }
 
     public async Task<Result<DocumentVersionDto>> CreateVersionAsync(
@@ -253,13 +281,41 @@ public sealed class DocumentEditorService(
         if (saved.IsFailure)
             return Result<DocumentVersionDto>.Failure(saved.Error);
 
-        return Result<DocumentVersionDto>.Success(new DocumentVersionDto(
-            version.Number,
-            version.CreatedAt,
-            version.UpdatedBy,
-            version.Comment,
-            version.IsAuto,
-            DocumentStatusCodes.ToCode(version.Status)));
+        return Result<DocumentVersionDto>.Success(ToVersionDto(document, version, version.Number));
+    }
+
+    /// <summary>[fix(versions-schema-xsd)] Обновляет указанную версию текущим содержимым и текущей схемой документа.</summary>
+    public async Task<Result<DocumentVersionDto>> UpdateVersionAsync(
+        long documentId,
+        int number,
+        UpdateVersionRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var access = await ResolveAsync(documentId, requireWrite: true, cancellationToken);
+        if (access.IsFailure)
+            return Result<DocumentVersionDto>.Failure(access.Error);
+
+        var document = access.Value.Document;
+        DocumentVersion version;
+
+        try
+        {
+            version = document.UpdateVersion(
+                number,
+                timeProvider.GetUtcNow().UtcDateTime,
+                request.Comment,
+                currentUser.Name);
+        }
+        catch (DomainException exception)
+        {
+            return Result<DocumentVersionDto>.Failure(Error.FromDomainException(exception));
+        }
+
+        var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+        if (saved.IsFailure)
+            return Result<DocumentVersionDto>.Failure(saved.Error);
+
+        return Result<DocumentVersionDto>.Success(ToVersionDto(document, version, version.Number));
     }
 
     public async Task<Result<IReadOnlyList<DocumentImportHistoryDto>>> GetImportsAsync(
@@ -390,9 +446,28 @@ public sealed class DocumentEditorService(
 
         var document = access.Value.Document;
 
+        // [fix(versions-schema-xsd)] Если версия сохранялась с другой XML-схемой, подгружаем отслеживаемую SchemaVersion
+        // и возвращаем документ к ней вместе с содержимым снимка, не создавая лишних автоснапшотов.
+        SchemaVersion? targetSchema = null;
+        var existingVersion = document.Versions.FirstOrDefault(item => item.Number == number);
+        if (existingVersion?.SchemaCode is { Length: > 0 } versionSchemaCode
+            && !string.Equals(versionSchemaCode, document.SchemaVersion?.Code, StringComparison.OrdinalIgnoreCase))
+        {
+            var versionKind = existingVersion.SchemaKind ?? document.Kind;
+            targetSchema = await schemas.GetWithPackageAsync(versionKind, versionSchemaCode, cancellationToken);
+            if (targetSchema is null)
+            {
+                var all = await schemas.GetAllAsync(cancellationToken);
+                var match = all.FirstOrDefault(s =>
+                    string.Equals(s.Code, versionSchemaCode, StringComparison.OrdinalIgnoreCase));
+                if (match is not null)
+                    targetSchema = await schemas.GetWithPackageAsync(match.Kind, match.Code, cancellationToken);
+            }
+        }
+
         try
         {
-            document.RestoreVersion(number, timeProvider.GetUtcNow().UtcDateTime, currentUser.Name);
+            document.RestoreVersion(number, timeProvider.GetUtcNow().UtcDateTime, currentUser.Name, targetSchema);
         }
         catch (DomainException exception)
         {
@@ -403,6 +478,185 @@ public sealed class DocumentEditorService(
         return saved.IsFailure
             ? Result<DocumentDetailsDto>.Failure(saved.Error)
             : Result<DocumentDetailsDto>.Success(await ToDetailsAsync(document, cancellationToken));
+    }
+
+    private static int? ResolveActiveVersionNumber(Document document)
+    {
+        if (document.ActiveVersionNumber is { } num && document.Versions.Any(v => v.Number == num))
+            return num;
+
+        return document.Versions.Count > 0
+            ? document.Versions.Max(v => v.Number)
+            : null;
+    }
+
+    private static DocumentVersionDto ToVersionDto(Document document, DocumentVersion version, int? activeNumber) =>
+        new(
+            version.Number,
+            version.CreatedAt,
+            version.UpdatedBy,
+            version.Comment,
+            version.IsAuto,
+            DocumentStatusCodes.ToCode(version.Status),
+            version.SchemaCode ?? document.SchemaVersion?.Code ?? string.Empty,
+            activeNumber.HasValue && version.Number == activeNumber.Value,
+            version.UpdatedAt);
+
+    private async Task<Result<SchemaVersion>> ResolveTargetSchemaAsync(
+        Document document,
+        string rawSchemaCode,
+        string? rawKind,
+        CancellationToken cancellationToken)
+    {
+        var code = rawSchemaCode.Trim();
+        if (code.Length == 0)
+            return Result<SchemaVersion>.Failure(Error.Business(ErrorCodes.Required, "Укажите код версии схемы."));
+
+        if (!string.IsNullOrWhiteSpace(rawKind))
+        {
+            string kind;
+            try
+            {
+                kind = DocumentKinds.ParseOrThrow(rawKind);
+            }
+            catch (DomainException ex)
+            {
+                return Result<SchemaVersion>.Failure(Error.FromDomainException(ex));
+            }
+
+            var exact = await schemas.GetWithPackageAsync(kind, code, cancellationToken);
+            return exact is null
+                ? Result<SchemaVersion>.Failure(Error.NotFound("Версия схемы", code))
+                : Result<SchemaVersion>.Success(exact);
+        }
+
+        var sameKind = await schemas.GetWithPackageAsync(document.Kind, code, cancellationToken);
+        if (sameKind is not null)
+            return Result<SchemaVersion>.Success(sameKind);
+
+        // GetActiveAsync использует AsNoTracking — найденную версию обязательно перезагружаем отслеживаемой.
+        var active = await schemas.GetActiveAsync(kind: null, cancellationToken);
+        var matches = active
+            .Where(s => string.Equals(s.Code, code, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        if (matches.Length == 0)
+            return Result<SchemaVersion>.Failure(Error.NotFound("Версия схемы", code));
+
+        if (matches.Length > 1)
+            return Result<SchemaVersion>.Failure(Error.Business(
+                ErrorCodes.SchemaAmbiguous,
+                $"Код схемы «{code}» используется в нескольких видах документов — уточните вид."));
+
+        var tracked = await schemas.GetWithPackageAsync(matches[0].Kind, matches[0].Code, cancellationToken);
+        return tracked is null
+            ? Result<SchemaVersion>.Failure(Error.NotFound("Версия схемы", code))
+            : Result<SchemaVersion>.Success(tracked);
+    }
+
+    /// <summary>
+    /// [fix(versions-schema-xsd)] Неразрушающий перенос значений при смене XML-схемы документа:
+    /// сохраняет существующие разделы, переносит совпадающие по XmlPath значения в новые коды разделов
+    /// и синхронизирует /Meta/File/Version, если там был записан прежний код схемы.
+    /// </summary>
+    private static string RemapDataForSchemaSwitch(
+        string? dataJson,
+        SchemaVersion? oldSchema,
+        SchemaVersion newSchema)
+    {
+        if (string.IsNullOrWhiteSpace(dataJson) || oldSchema is null)
+            return dataJson ?? "{}";
+
+        JsonObject root;
+        try
+        {
+            root = JsonNode.Parse(dataJson) as JsonObject ?? [];
+        }
+        catch (JsonException)
+        {
+            return dataJson;
+        }
+
+        var oldSections = DocumentFields.Sections(dataJson);
+        var oldValuesByXmlPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var field in oldSchema.Fields)
+        {
+            if (string.IsNullOrWhiteSpace(field.XmlPath))
+                continue;
+            if (oldSections.TryGetValue(field.Section, out var secData)
+                && DocumentFields.TryGetText(secData, field.Section, field, out var text))
+            {
+                oldValuesByXmlPath.TryAdd(field.XmlPath.Trim(), text);
+            }
+        }
+
+        var changed = false;
+        foreach (var targetField in newSchema.Fields)
+        {
+            if (string.IsNullOrWhiteSpace(targetField.XmlPath))
+                continue;
+
+            var xmlPath = targetField.XmlPath.Trim();
+            var isMetaVersion = xmlPath.EndsWith("/Meta/File/Version", StringComparison.OrdinalIgnoreCase);
+
+            // Если структура разделов различается и нового раздела ещё нет — переносим совпадающие поля по XmlPath.
+            if (oldValuesByXmlPath.TryGetValue(xmlPath, out var value))
+            {
+                var nextVal = isMetaVersion
+                              && string.Equals(value, oldSchema.Code, StringComparison.OrdinalIgnoreCase)
+                    ? newSchema.Code
+                    : value;
+
+                var hasTargetSection = root[targetField.Section] is JsonObject;
+                if (!hasTargetSection || (isMetaVersion && !string.Equals(nextVal, value, StringComparison.Ordinal)))
+                {
+                    SetFieldInSection(root, targetField, nextVal);
+                    changed = true;
+                }
+            }
+        }
+
+        return changed
+            ? root.ToJsonString(new JsonSerializerOptions
+            {
+                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+            })
+            : dataJson;
+    }
+
+    private static void SetFieldInSection(JsonObject root, SchemaField field, string value)
+    {
+        var sectionObj = root[field.Section] as JsonObject;
+        if (sectionObj is null)
+        {
+            sectionObj = [];
+            root[field.Section] = sectionObj;
+        }
+
+        var canonical = DocumentFields.CanonicalFieldId(field);
+        var prefix = field.Section + ".";
+        var rel = canonical.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            ? canonical[prefix.Length..]
+            : canonical;
+
+        var parts = rel.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0)
+            return;
+
+        var current = sectionObj;
+        for (var i = 0; i < parts.Length - 1; i++)
+        {
+            var seg = parts[i];
+            if (current[seg] is not JsonObject next)
+            {
+                next = [];
+                current[seg] = next;
+            }
+            current = next;
+        }
+
+        current[parts[^1]] = value;
     }
 
     /// <summary>Карточка: список, снимок объекта, разделы, прогресс и участники.</summary>
@@ -539,7 +793,12 @@ public sealed class DocumentEditorService(
                 return result;
 
             foreach (var property in document.RootElement.EnumerateObject())
+            {
+                // [fix(versions-schema-xsd)] Пропускаем служебный ключ метаданных __meta.
+                if (string.Equals(property.Name, DocumentData.MetaKey, StringComparison.OrdinalIgnoreCase))
+                    continue;
                 result[property.Name] = property.Value.Clone();
+            }
         }
         catch (JsonException)
         {

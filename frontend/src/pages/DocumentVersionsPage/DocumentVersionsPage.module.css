@@ -64,7 +64,7 @@
   width: 100%;
   border-collapse: collapse;
   text-align: left;
-  min-width: 640px;
+  min-width: 720px;
 }
 
 .tableHeadRow {
@@ -80,7 +80,7 @@
 }
 
 .thActions {
-  width: 240px;
+  width: 260px;
   text-align: right;
 }
 
@@ -116,6 +116,19 @@
 .versionTitle {
   font-weight: 600;
   color: var(--color-text-primary);
+}
+
+.schemaBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 9999px;
+  background-color: var(--color-bg-secondary);
+  border: 1px solid var(--color-border-subtle);
+  color: var(--color-text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .currentBadge {
@@ -240,6 +253,11 @@
 
 .secondaryPillButton:hover:not(:disabled) {
   background-color: var(--color-primary-light-hover);
+}
+
+.secondaryPillButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .primaryPillButton {

@@ -11,6 +11,7 @@ import {
   type ValidationResult,
 } from '@/api';
 import { useDashboardUser } from '@/components/layout/DashboardLayout/DashboardLayout';
+import { humanizeXmlPath, normalizeXmlPath } from '@/pages/DocumentEditorPage/editorData';
 import styles from './DocumentCheckPage.module.css';
 
 export const DocumentCheckPage: React.FC = () => {
@@ -130,7 +131,11 @@ export const DocumentCheckPage: React.FC = () => {
     const map = new Map<string, string>();
     manifest?.fields.forEach((f) => {
       map.set(f.fieldId, f.label);
-      map.set(f.xmlPath, f.label);
+      map.set(f.fieldId.toLowerCase(), f.label);
+      if (f.xmlPath) {
+        map.set(f.xmlPath, f.label);
+        map.set(normalizeXmlPath(f.xmlPath).toLowerCase(), f.label);
+      }
     });
     return map;
   }, [manifest]);
@@ -253,22 +258,37 @@ export const DocumentCheckPage: React.FC = () => {
               </thead>
               <tbody>
                 {errorsList.map((item, idx) => {
+                  const normalizedPath = normalizeXmlPath(item.xmlPath);
+                  const matchedFieldByPath = normalizedPath
+                    ? manifest?.fields.find(
+                        (f) =>
+                          normalizeXmlPath(f.xmlPath).toLowerCase() === normalizedPath.toLowerCase() ||
+                          normalizeXmlPath(f.xmlPath).toLowerCase().startsWith(`${normalizedPath.toLowerCase()}/`)
+                      )
+                    : undefined;
+                  const effectiveSection = item.section || matchedFieldByPath?.section || '';
                   const sectionTitle =
-                    sectionTitleMap.get(item.section.toLowerCase()) || item.section || 'Документ';
+                    sectionTitleMap.get(effectiveSection.toLowerCase()) ||
+                    effectiveSection ||
+                    'Документ';
                   const fieldTitle =
                     fieldLabelMap.get(item.fieldId) ||
+                    fieldLabelMap.get(item.fieldId.toLowerCase()) ||
                     fieldLabelMap.get(item.xmlPath) ||
+                    fieldLabelMap.get(normalizedPath.toLowerCase()) ||
+                    humanizeXmlPath(item.xmlPath) ||
                     item.fieldId ||
                     item.xmlPath ||
                     '—';
 
                   const targetParams = new URLSearchParams();
-                  if (item.section) targetParams.set('section', item.section);
+                  if (effectiveSection) targetParams.set('section', effectiveSection);
                   if (item.fieldId) targetParams.set('field', item.fieldId);
+                  if (item.xmlPath) targetParams.set('xmlPath', item.xmlPath);
 
                   return (
                     <tr
-                      key={`${item.section}-${item.fieldId}-${item.code}-${idx}`}
+                      key={`${item.section}-${item.fieldId}-${item.xmlPath}-${item.code}-${idx}`}
                       className={styles.tableRow}
                     >
                       <td className={styles.td}>{sectionTitle}</td>

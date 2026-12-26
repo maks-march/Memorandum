@@ -39,6 +39,10 @@ public sealed class DocumentVersionConfiguration : IEntityTypeConfiguration<Docu
             .HasConversion<string>()
             .IsRequired();
 
+        // [fix(versions-schema-xsd)] Вычисляемые поля схемы снимка читаются из DataJson.__meta без миграций БД.
+        builder.Ignore(version => version.SchemaCode);
+        builder.Ignore(version => version.SchemaKind);
+
         builder.HasOne(version => version.Document)
             .WithMany(document => document.Versions)
             .HasForeignKey(version => version.DocumentId)

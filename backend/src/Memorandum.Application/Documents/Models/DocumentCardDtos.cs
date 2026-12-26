@@ -95,14 +95,17 @@ public sealed record DocumentParticipantDto(
     string? NrsNopriz,
     int Order);
 
-/// <summary>Версия документа в списке: номер, автор и комментарий.</summary>
+/// <summary>Версия документа в списке: номер, автор, комментарий, схема и признак текущей.</summary>
 public sealed record DocumentVersionDto(
     int Number,
     DateTime CreatedAt,
     string? CreatedBy,
     string? Comment,
     bool IsAuto,
-    string Status);
+    string Status,
+    string SchemaCode = "",
+    bool IsCurrent = false,
+    DateTime? UpdatedAt = null);
 
 /// <summary>Замечание проверки: где и что не так.</summary>
 /// <param name="FieldId">Поле каталога; пусто у замечаний схемы.</param>
@@ -144,4 +147,7 @@ public sealed record DocumentVersionDetailsDto(
     string? Comment,
     bool IsAuto,
     string Status,
-    string DataJson);
+    string DataJson,
+    string SchemaCode = "",
+    bool IsCurrent = false,
+    DateTime? UpdatedAt = null);

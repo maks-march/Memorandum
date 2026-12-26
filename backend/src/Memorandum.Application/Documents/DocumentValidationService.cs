@@ -471,6 +471,64 @@ internal static class DocumentCheckRules
                 }
             }
         }
+
+        // [fix(versions-schema-xsd)] Проверяем обязательные xs:choice внутри заполненных контейнеров
+        // (например DesignerNote с заполненным атрибутом @Title, но без SubTitle/Text/Table).
+        foreach (var choiceSpec in compiled.ChoiceSpecs)
+        {
+            if (!choiceSpec.Required || choiceSpec.Branches.Count == 0)
+                continue;
+
+            if (ObjectDescriptionScope.IsInactivePath(choiceSpec.ParentPath, compiled, activeObjectKind, sectionData, sectionCode))
+                continue;
+
+            var containerDotPath = choiceSpec.ParentPath.Trim('/').Replace('/', '.');
+            var instances = DocumentFields.GetContainerInstances(sectionData, sectionCode, containerDotPath);
+            if (instances.Count == 0)
+                continue;
+
+            var prefix = choiceSpec.ParentPath + "/";
+            var belongsToSection = activeFields.Any(f =>
+                f.XmlPath is { Length: > 0 } xp
+                && xp.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+            if (!belongsToSection)
+                continue;
+
+            var isMulti = instances.Count > 1;
+            var blockSegment = choiceSpec.ParentPath.Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? choiceSpec.ParentPath;
+            var branchLabels = string.Join(", ", choiceSpec.Branches
+                .Select(b => string.IsNullOrWhiteSpace(b.Label) ? string.Join("/", b.Elements) : b.Label));
+
+            for (var idx = 0; idx < instances.Count; idx++)
+            {
+                var inst = instances[idx];
+                if (!DocumentFields.HasAnyScalarValue(inst))
+                    continue;
+
+                var anyBranchFilled = choiceSpec.Branches.Any(branch =>
+                    branch.Elements.Any(el =>
+                        DocumentFields.TryGetPropertyIgnoreCase(inst, el, out var childNode)
+                        && DocumentFields.HasAnyScalarValue(childNode)));
+
+                if (anyBranchFilled)
+                    continue;
+
+                var dedupeKey = $"choice:{choiceSpec.ParentPath}#{idx}";
+                if (!reportedKeys.Add(dedupeKey))
+                    continue;
+
+                var suffix = isMulti ? $" (элемент #{idx + 1})" : string.Empty;
+                yield return new DocumentCheckIssue(
+                    DocumentIssueSeverity.Error,
+                    DocumentIssueCodes.RequiredMissing,
+                    $"Блок «{blockSegment}»{suffix}: заполните хотя бы один из вариантов ({branchLabels}) или очистите блок.",
+                    DocumentSections.ParseCode(sectionCode),
+                    field: null,
+                    DocumentContour.Fields,
+                    choiceSpec.ParentPath,
+                    sectionCode);
+            }
+        }
     }
 
     private static bool IsUnderOptionalAncestor(string xmlPath, CompiledSchema compiled)

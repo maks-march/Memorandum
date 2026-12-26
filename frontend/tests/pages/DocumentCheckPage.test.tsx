@@ -208,4 +208,111 @@ describe('DocumentCheckPage & DocumentPreviewPage', () => {
       expect(srcDoc).toContain('>ГИП<');
     });
   });
+
+  it('DocumentCheckPage показывает русское название блока для XSD-ошибки без fieldId и передаёт xmlPath при «Перейти»', async () => {
+    const editor: UserProfile = {
+      id: 2,
+      email: 'editor@example.ru',
+      fullName: 'Редактор',
+      phone: null,
+      position: null,
+      organizationId: 1,
+      organizationName: 'ООО Проект',
+      role: 'Editor',
+      isServiceAdmin: false,
+    };
+
+    fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/form-manifest')) {
+        return jsonResponse({
+          schemaCode: '01.07',
+          schemaTitle: '01.07',
+          sections: [{ code: 'construction', title: 'Пояснительная записка', order: 1, fields: [] }],
+          fields: [
+            {
+              fieldId: 'Construction.DesignerNote.Text.#text',
+              section: 'construction',
+              label: 'Текст примечания',
+              kind: 'Text',
+              required: false,
+              dictionary: null,
+              format: null,
+              hint: null,
+              group: 'Construction.DesignerNote.Text',
+              xmlPath: '/Construction/DesignerNote/Text/#text',
+              sortOrder: 1,
+            },
+          ],
+        });
+      }
+      if (url.endsWith('/checks')) {
+        return jsonResponse([
+          {
+            id: 2,
+            ok: false,
+            schemaCode: '01.07',
+            checkedAt: '2026-12-26T12:00:00Z',
+            checkedBy: 'Редактор',
+            errors: [
+              {
+                fieldId: '',
+                section: 'construction',
+                code: 'xsd_incomplete',
+                severity: 'Error',
+                message: 'Блок «Примечание разработчика» (DesignerNote): заполнен не полностью.',
+                xmlPath: '/Construction[1]/DesignerNote[1]',
+                contour: 'xsd',
+              },
+            ],
+            counts: { errors: 1, warnings: 0 },
+            contours: ['fields', 'rules', 'xsd'],
+            dataVersion: 1,
+          },
+        ]);
+      }
+      return jsonResponse(sampleDetails);
+    });
+
+    const { default: userEvent } = await import('@testing-library/user-event');
+    const user = userEvent.setup();
+
+    let capturedSearch = '';
+    const CaptureEditRoute = () => {
+      capturedSearch = window.location.search;
+      return <div data-testid="edit-landed">Редактор открыт</div>;
+    };
+
+    const { useLocation } = await import('react-router-dom');
+    const CaptureRouterLocation = () => {
+      const loc = useLocation();
+      capturedSearch = loc.search;
+      return <div data-testid="edit-landed">{loc.search}</div>;
+    };
+    void CaptureEditRoute;
+
+    render(
+      <MemoryRouter initialEntries={['/documents/10/check']}>
+        <Routes>
+          <Route element={withUserOutlet(editor)()}>
+            <Route path="/documents/:id/check" element={<DocumentCheckPage />} />
+            <Route path="/documents/:id/edit" element={<CaptureRouterLocation />} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Примечание разработчика')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Пояснительная записка')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Перейти' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('edit-landed')).toBeInTheDocument();
+    });
+    expect(capturedSearch).toContain('section=construction');
+    expect(capturedSearch).toContain('xmlPath=%2FConstruction%5B1%5D%2FDesignerNote%5B1%5D');
+  });
 });

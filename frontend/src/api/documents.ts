@@ -134,10 +134,13 @@ export interface ValidationResult {
 export interface DocumentVersionItem {
   number: number;
   createdAt: string;
+  updatedAt?: string | null;
   createdBy: string | null;
   comment: string | null;
   isAuto: boolean;
   status: DocumentStatus;
+  schemaCode?: string;
+  isCurrent?: boolean;
 }
 
 export interface DocumentVersionSnapshot extends DocumentVersionItem {
@@ -293,7 +296,12 @@ export async function getDocumentDetails(documentId: number): Promise<ApiResult<
 
 export async function updateDocument(
   documentId: number,
-  patch: { title?: string; responsibleUserId?: number | null }
+  patch: {
+    title?: string;
+    responsibleUserId?: number | null;
+    schemaCode?: string;
+    kind?: string;
+  }
 ): Promise<ApiResult<DocumentDetails>> {
   const res = await apiMutate<BackendDocumentDetailsDto>(
     `/api/v1/documents/${documentId}`,
@@ -527,6 +535,25 @@ export async function createDocumentVersion(
     `/api/v1/documents/${documentId}/versions`,
     {
       method: 'POST',
+      jsonBody: comment?.trim() ? { comment: comment.trim() } : {},
+    }
+  );
+  if (!res.ok) return res;
+  return {
+    ok: true,
+    data: { ...res.data, status: normalizeDocumentStatus(res.data.status) },
+  };
+}
+
+export async function updateDocumentVersion(
+  documentId: number,
+  versionNumber: number,
+  comment?: string
+): Promise<ApiResult<DocumentVersionItem>> {
+  const res = await apiMutate<Omit<DocumentVersionItem, 'status'> & { status: string }>(
+    `/api/v1/documents/${documentId}/versions/${versionNumber}`,
+    {
+      method: 'PUT',
       jsonBody: comment?.trim() ? { comment: comment.trim() } : {},
     }
   );

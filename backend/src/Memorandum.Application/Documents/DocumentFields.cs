@@ -33,7 +33,12 @@ internal static class DocumentFields
                 return result;
 
             foreach (var property in document.RootElement.EnumerateObject())
+            {
+                // [fix(versions-schema-xsd)] Пропускаем служебный ключ метаданных __meta.
+                if (string.Equals(property.Name, Domain.Documents.DocumentData.MetaKey, StringComparison.OrdinalIgnoreCase))
+                    continue;
                 result[property.Name] = property.Value.Clone();
+            }
         }
         catch (JsonException)
         {

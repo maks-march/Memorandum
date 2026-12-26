@@ -648,6 +648,32 @@ export function humanizeGroupSegment(segment: string): string {
     .trim();
 }
 
+/** Нормализует XPath, убирая числовые индексы [1] (например /Construction[1]/DesignerNote[1] -> /Construction/DesignerNote). */
+export function normalizeXmlPath(xmlPath: string | null | undefined): string {
+  if (!xmlPath) return '';
+  const segs = xmlPath
+    .split('/')
+    .map((seg) => {
+      const trimmed = seg.trim();
+      const idx = trimmed.indexOf('[');
+      return idx >= 0 ? trimmed.slice(0, idx) : trimmed;
+    })
+    .filter(Boolean);
+  return segs.length > 0 ? `/${segs.join('/')}` : '';
+}
+
+/** Преобразует XPath контейнера/узла в понятное русское название для таблицы ошибок. */
+export function humanizeXmlPath(xmlPath: string | null | undefined): string {
+  const normalized = normalizeXmlPath(xmlPath);
+  if (!normalized) return '';
+  const segs = normalized.split('/').filter(Boolean);
+  if (segs.length === 0) return '';
+  const meaningful = segs.length > 1 ? segs.slice(1) : segs;
+  const labels = meaningful.map((seg) => humanizeGroupSegment(seg.replace(/^@/, '')));
+  if (labels.length === 1) return labels[0];
+  return labels.slice(-2).join(' → ');
+}
+
 function resolveGroupSegments(
   sectionCode: string,
   field: Pick<FormField, 'fieldId' | 'group' | 'xmlPath'>
@@ -979,6 +1005,76 @@ export function findFieldGroupAncestorKeys(
     }
   }
   return [];
+}
+
+/**
+ * Находит цепочку pathKey групп по XPath ошибки (например /Construction[1]/DesignerNote[1]),
+ * чтобы кнопка «Перейти» открывала и скроллила нужный контейнер даже без leaf fieldId.
+ */
+export function findGroupAncestorKeysByXmlPath(
+  nodes: FieldGroupNode[],
+  sectionCode: string,
+  xmlPath: string
+): string[] {
+  const normalized = normalizeXmlPath(xmlPath);
+  if (!normalized) return [];
+
+  const segs = normalized.split('/').filter(Boolean);
+  const lowerSec = sectionCode.trim().toLowerCase();
+  const withoutSec = lowerSec && segs[0]?.toLowerCase() === lowerSec ? segs.slice(1) : segs;
+  const targetDot = withoutSec.join('.').toLowerCase();
+  const fullDot = segs.join('.').toLowerCase();
+  const lastSeg = (withoutSec[withoutSec.length - 1] ?? segs[segs.length - 1] ?? '').toLowerCase();
+
+  const search = (list: FieldGroupNode[]): string[] => {
+    for (const node of list) {
+      const storageLower = node.storagePath.toLowerCase();
+      const keyLower = node.pathKey.toLowerCase();
+      const exactMatch =
+        !node.virtualGroup &&
+        (storageLower === targetDot ||
+          storageLower === fullDot ||
+          keyLower === targetDot ||
+          keyLower === fullDot);
+      if (exactMatch) {
+        return [node.pathKey];
+      }
+
+      const nested = search(node.children);
+      if (nested.length > 0) {
+        return [node.pathKey, ...nested];
+      }
+
+      // Если XPath указывает глубже в поддерево этого узла (например на дочернее поле/атрибут)
+      if (
+        !node.virtualGroup &&
+        storageLower &&
+        (targetDot.startsWith(`${storageLower}.`) || fullDot.startsWith(`${storageLower}.`))
+      ) {
+        return [node.pathKey];
+      }
+    }
+    return [];
+  };
+
+  const direct = search(nodes);
+  if (direct.length > 0) return direct;
+
+  // Фолбэк по последнему сегменту пути (например DesignerNote)
+  const searchByLeaf = (list: FieldGroupNode[]): string[] => {
+    for (const node of list) {
+      if (!node.virtualGroup && node.rawName.toLowerCase() === lastSeg) {
+        return [node.pathKey];
+      }
+      const nested = searchByLeaf(node.children);
+      if (nested.length > 0) {
+        return [node.pathKey, ...nested];
+      }
+    }
+    return [];
+  };
+
+  return lastSeg ? searchByLeaf(nodes) : [];
 }
 
 export function isAttachmentField(field: FormField): boolean {

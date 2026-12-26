@@ -6,6 +6,7 @@ import {
   getDocumentChecks,
   getDocumentDetails,
   getFormManifest,
+  getSchemaVersions,
   saveDocumentSection,
   updateDocument,
   updateDocumentObject,
@@ -18,6 +19,7 @@ import {
   type FormChoiceGroupSpec,
   type FormManifest,
   type FormSection,
+  type SchemaVersionItem,
 } from '@/api';
 import { useDashboardUser } from '@/components/layout/DashboardLayout/DashboardLayout';
 import {
@@ -29,6 +31,7 @@ import {
   countGroupNodeFilled,
   findChoiceSpecForNode,
   findFieldGroupAncestorKeys,
+  findGroupAncestorKeysByXmlPath,
   formatChoiceBranchLabel,
   formatChoiceBranchTooltip,
   groupNodeHasErrors,
@@ -38,6 +41,7 @@ import {
   isObjectKindChoiceSpec,
   isSectionComplete,
   isValueFilled,
+  normalizeXmlPath,
   objectKindToBranch,
   parseSectionJson,
   readContainerItems,
@@ -68,6 +72,49 @@ function draftBackupKey(documentId: number): string {
 
 function groupAnchorId(sectionCodeLower: string, pathKey: string): string {
   return `group-${sectionCodeLower}-${pathKey.replace(/[^A-Za-z0-9_-]+/g, '-')}`;
+}
+
+/**
+ * Программно прокручивает к элементу и дожидается завершения анимации скролла
+ * (нативный Promise в поддерживаемых браузерах, иначе scrollend + idle-таймер).
+ */
+function scrollIntoViewAsync(element: Element, options: ScrollIntoViewOptions): Promise<void> {
+  if (typeof element.scrollIntoView !== 'function') {
+    return Promise.resolve();
+  }
+  const maybePromise = element.scrollIntoView(options) as unknown;
+  if (maybePromise instanceof Promise) {
+    return maybePromise as Promise<void>;
+  }
+
+  return new Promise((resolve) => {
+    let timerId = 0;
+    const finish = () => {
+      window.clearTimeout(timerId);
+      window.removeEventListener('scrollend', finish);
+      window.removeEventListener('scroll', onScroll);
+      resolve();
+    };
+    const onScroll = () => {
+      window.clearTimeout(timerId);
+      timerId = window.setTimeout(finish, 120);
+    };
+    window.addEventListener('scrollend', finish, { once: true });
+    window.addEventListener('scroll', onScroll, { passive: true });
+    timerId = window.setTimeout(finish, 120);
+  });
+}
+
+function schemaOptionKey(kind: string | undefined, code: string): string {
+  return `${(kind ?? '').trim()}::${code.trim()}`;
+}
+
+interface PendingJumpTarget {
+  secKey: string;
+  fieldId: string | null;
+  groupPathKey: string | null;
+  xmlPath: string | null;
+  token: number;
 }
 
 function currentLocalIsoDateTime(): string {
@@ -101,6 +148,8 @@ interface GroupTreeCardProps {
   choiceSpecs?: readonly FormChoiceGroupSpec[] | null;
   hasObjectKindHeader: boolean;
   fieldErrors: Record<string, string>;
+  containerErrors: Record<string, string>;
+  jumpTargetPath?: string | null;
   readOnly: boolean;
   attachments: DocumentAttachmentItem[];
   normalizedQuery: string;
@@ -124,6 +173,8 @@ const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
   choiceSpecs,
   hasObjectKindHeader,
   fieldErrors,
+  containerErrors,
+  jumpTargetPath,
   readOnly,
   attachments,
   normalizedQuery,
@@ -134,7 +185,11 @@ const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
   onDeleteAttachment,
 }) => {
   const groupKey = `${secKey}::${node.pathKey}`;
-  const hasErrors = groupNodeHasErrors(node, secKey, fieldErrors);
+  const containerErrorKey = node.virtualGroup
+    ? ''
+    : `${secKey}::${node.storagePath.toLowerCase()}`;
+  const containerErrorText = containerErrorKey ? containerErrors[containerErrorKey] : undefined;
+  const hasErrors = Boolean(containerErrorText) || groupNodeHasErrors(node, secKey, fieldErrors);
   const filledCount = countGroupNodeFilled(node, sectionCode, values, baseStoragePath);
   const completed = isGroupNodeComplete(node, sectionCode, values, baseStoragePath, hasErrors);
 
@@ -198,6 +253,24 @@ const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
       }
     }
   }, [showGenericChoiceBar, nodeChoiceSpec, values, node.storagePath, baseStoragePath, selectedChoiceId]);
+
+  // Автопереключение ветки xs:choice при переходе к полю с ошибкой из «Проверки документа».
+  useEffect(() => {
+    if (!showGenericChoiceBar || !nodeChoiceSpec || !jumpTargetPath) return;
+    const normalizedJump = jumpTargetPath.toLowerCase();
+    const storagePrefix = node.storagePath ? `${node.storagePath.toLowerCase()}.` : '';
+    const rel = storagePrefix && normalizedJump.startsWith(storagePrefix)
+      ? normalizedJump.slice(storagePrefix.length)
+      : normalizedJump;
+    const firstSeg = rel.split('.')[0];
+    if (!firstSeg) return;
+    const matchingBranch = nodeChoiceSpec.branches.find((b) =>
+      b.elements.some((el) => el.toLowerCase() === firstSeg)
+    );
+    if (matchingBranch && matchingBranch.id !== selectedChoiceId) {
+      setSelectedChoiceId(matchingBranch.id);
+    }
+  }, [showGenericChoiceBar, nodeChoiceSpec, jumpTargetPath, node.storagePath, selectedChoiceId]);
 
   const activeChoiceBranch = useMemo(() => {
     if (!showGenericChoiceBar || !nodeChoiceSpec) return null;
@@ -351,6 +424,8 @@ const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
       choiceSpecs={choiceSpecs}
       hasObjectKindHeader={hasObjectKindHeader}
       fieldErrors={fieldErrors}
+      containerErrors={containerErrors}
+      jumpTargetPath={jumpTargetPath}
       readOnly={readOnly}
       attachments={attachments}
       normalizedQuery={normalizedQuery}
@@ -434,6 +509,11 @@ const GroupTreeCard: React.FC<GroupTreeCardProps> = React.memo(({
 
       {isOpen && (
         <div className={bodyClass}>
+          {containerErrorText && (
+            <p className={styles.groupErrorBanner} role="alert">
+              {containerErrorText}
+            </p>
+          )}
           {node.repeatable ? (
             <div className={styles.repeatableList}>
               {displayedItems.length === 0 ? (
@@ -592,6 +672,7 @@ export const DocumentEditorPage: React.FC = () => {
 
   const [details, setDetails] = useState<DocumentDetails | null>(null);
   const [manifest, setManifest] = useState<FormManifest | null>(null);
+  const [schemaVersions, setSchemaVersions] = useState<SchemaVersionItem[]>([]);
   const [attachments, setAttachments] = useState<DocumentAttachmentItem[]>([]);
 
   const isViewer = Boolean(
@@ -605,11 +686,15 @@ export const DocumentEditorPage: React.FC = () => {
   const [docTitle, setDocTitle] = useState('');
   const [titleError, setTitleError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [containerErrors, setContainerErrors] = useState<Record<string, string>>({});
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({});
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [activeSectionCode, setActiveSectionCode] = useState<string>('');
   const [activeGroupKey, setActiveGroupKey] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [pendingJump, setPendingJump] = useState<PendingJumpTarget | null>(null);
+  const [switchingSchema, setSwitchingSchema] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -624,10 +709,13 @@ export const DocumentEditorPage: React.FC = () => {
   const sectionDataRef = useRef<Record<string, SectionValues>>({});
   const autosaveTimerRef = useRef<number | null>(null);
   const inFlightFlushRef = useRef<Promise<boolean> | null>(null);
+  const scrollOpRef = useRef(0);
+  const jumpTokenRef = useRef(0);
   const mountedRef = useRef(true);
 
   const titleInputId = useId();
   const titleErrorId = useId();
+  const schemaSelectId = useId();
 
   useEffect(() => {
     sectionDataRef.current = sectionData;
@@ -682,10 +770,11 @@ export const DocumentEditorPage: React.FC = () => {
       setObjectInfo(docDetails.object);
       setParticipants(docDetails.participants ?? []);
 
-      const [manifestRes, attachmentsRes, checksRes] = await Promise.all([
+      const [manifestRes, attachmentsRes, checksRes, schemasRes] = await Promise.all([
         getFormManifest(docDetails.document.schemaCode, docDetails.document.kind),
         getDocumentAttachments(documentId),
         getDocumentChecks(documentId),
+        getSchemaVersions(),
       ]);
       if (!active) return;
 
@@ -699,16 +788,46 @@ export const DocumentEditorPage: React.FC = () => {
         setAttachments(attachmentsRes.data);
       }
 
-      // Подгружаем ошибки последней проверки для подсветки полей
+      if (schemasRes.ok) {
+        setSchemaVersions(schemasRes.data);
+      }
+
+      // Подгружаем ошибки последней проверки для подсветки полей и составных блоков
       if (checksRes.ok && checksRes.data.length > 0) {
         const latest = checksRes.data[0];
         const nextErrors: Record<string, string> = {};
+        const nextContainerErrors: Record<string, string> = {};
         for (const err of latest.errors) {
+          const errSec = err.section.toLowerCase();
           if (err.fieldId) {
-            nextErrors[`${err.section.toLowerCase()}::${err.fieldId.toLowerCase()}`] = err.message;
+            nextErrors[`${errSec}::${err.fieldId.toLowerCase()}`] = err.message;
+          } else if (err.xmlPath) {
+            const norm = normalizeXmlPath(err.xmlPath);
+            const segs = norm.split('/').filter(Boolean);
+            const stripped = errSec && segs[0]?.toLowerCase() === errSec ? segs.slice(1) : segs;
+            const storageKey = stripped.join('.').toLowerCase();
+            if (storageKey) {
+              const targetSec =
+                errSec ||
+                (manifestRes.ok
+                  ? manifestRes.data.sections
+                      .find((s) =>
+                        s.fields.some((f) =>
+                          normalizeXmlPath(f.xmlPath)
+                            .toLowerCase()
+                            .startsWith(`${norm.toLowerCase()}/`)
+                        )
+                      )
+                      ?.code.toLowerCase() ?? ''
+                  : '');
+              if (targetSec) {
+                nextContainerErrors[`${targetSec}::${storageKey}`] = err.message;
+              }
+            }
           }
         }
         setFieldErrors(nextErrors);
+        setContainerErrors(nextContainerErrors);
       }
 
       // Инициализация значений разделов (с восстановлением резервной копии после 401 если есть)
@@ -868,62 +987,169 @@ export const DocumentEditorPage: React.FC = () => {
     return sectionTrees.get(sections[0].code.toLowerCase()) ?? null;
   }, [sections, sectionTrees]);
 
-  // Переход и фокус на конкретное поле из экрана «Проверка документа» (?section=...&field=...)
+  // Фаза 1 перехода из «Проверки документа» (?section=...&field=...&xmlPath=...):
+  // определяем целевой раздел, поле или составной контейнер, раскрываем все родительские блоки.
   useEffect(() => {
     if (loading || sections.length === 0) return;
-    const targetSection = searchParams.get('section')?.toLowerCase();
-    const targetField = searchParams.get('field');
-    if (!targetSection && !targetField) return;
+    const rawSection = searchParams.get('section')?.trim() || '';
+    const rawField = searchParams.get('field')?.trim() || '';
+    const rawXmlPath = searchParams.get('xmlPath')?.trim() || '';
+    if (!rawSection && !rawField && !rawXmlPath) return;
 
-    if (targetSection) {
-      setExpandedSections((prev) => ({ ...prev, [targetSection]: true }));
-      setActiveSectionCode(targetSection);
-    }
+    const normalizedXml = normalizeXmlPath(rawXmlPath);
+    const normalizedXmlLower = normalizedXml.toLowerCase();
 
-    if (targetField) {
-      const ownerSection = sections.find((s) =>
-        s.fields.some((f) => f.fieldId.toLowerCase() === targetField.toLowerCase())
-      );
-      if (ownerSection) {
-        const secCode = ownerSection.code.toLowerCase();
-        setExpandedSections((prev) => ({ ...prev, [secCode]: true }));
-        setActiveSectionCode(secCode);
-        const tree = buildSectionGroupTree(ownerSection.code, ownerSection.fields, {
-          repeatablePaths: manifest?.repeatablePaths,
-          activeObjectBranch,
-          choiceSpecs: manifest?.choiceSpecs,
-        });
-        const ancestorKeys = findFieldGroupAncestorKeys(tree.groups, targetField);
-        if (ancestorKeys.length > 0) {
-          setExpandedGroups((prev) => {
-            const next = { ...prev };
-            for (const pathKey of ancestorKeys) {
-              next[`${secCode}::${pathKey}`] = true;
-            }
-            return next;
-          });
-          setActiveGroupKey(`${secCode}::${ancestorKeys[0]}`);
+    let ownerSection: FormSection | undefined;
+    let resolvedFieldId: string | null = null;
+
+    if (rawField) {
+      for (const sec of sections) {
+        const matched = sec.fields.find(
+          (f) =>
+            f.fieldId.toLowerCase() === rawField.toLowerCase() ||
+            canonicalFieldPath(f).toLowerCase() === rawField.toLowerCase()
+        );
+        if (matched) {
+          ownerSection = sec;
+          resolvedFieldId = matched.fieldId;
+          break;
         }
       }
     }
 
-    window.setTimeout(() => {
-      const selector = targetField
-        ? `[data-field-id="${CSS.escape(targetField)}"]`
-        : targetSection
-          ? `#section-${CSS.escape(targetSection)}`
-          : null;
-      if (!selector) return;
-      const el = document.querySelector(selector);
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        const focusable = el.querySelector<HTMLElement>('input, select, textarea');
-        focusable?.focus();
+    if (!ownerSection && normalizedXmlLower) {
+      // Сначала точное совпадение листового поля (или mixed #text)
+      for (const sec of sections) {
+        const exactField = sec.fields.find((f) => {
+          const xp = normalizeXmlPath(f.xmlPath).toLowerCase();
+          return xp === normalizedXmlLower || xp === `${normalizedXmlLower}/#text`;
+        });
+        if (exactField) {
+          ownerSection = sec;
+          resolvedFieldId = exactField.fieldId;
+          break;
+        }
       }
-    }, 120);
 
+      // Если XPath указывает на составной контейнер (например /Construction[1]/DesignerNote[1])
+      if (!ownerSection) {
+        ownerSection = sections.find((sec) =>
+          sec.fields.some((f) =>
+            normalizeXmlPath(f.xmlPath).toLowerCase().startsWith(`${normalizedXmlLower}/`)
+          )
+        );
+      }
+    }
+
+    if (!ownerSection && rawSection) {
+      ownerSection = sections.find(
+        (s) => s.code.toLowerCase() === rawSection.toLowerCase()
+      );
+    }
+
+    const secKey = (ownerSection?.code || rawSection || sections[0]?.code || '').toLowerCase();
+    let deepestGroupPathKey: string | null = null;
+
+    if (secKey) {
+      setExpandedSections((prev) => ({ ...prev, [secKey]: true }));
+      setActiveSectionCode(secKey);
+
+      const tree = sectionTrees.get(secKey);
+      if (tree) {
+        let ancestorKeys: string[] = [];
+        if (resolvedFieldId) {
+          ancestorKeys = findFieldGroupAncestorKeys(tree.groups, resolvedFieldId);
+        }
+        if (ancestorKeys.length === 0 && normalizedXml) {
+          ancestorKeys = findGroupAncestorKeysByXmlPath(
+            tree.groups,
+            ownerSection?.code || secKey,
+            normalizedXml
+          );
+        }
+
+        if (ancestorKeys.length > 0) {
+          setExpandedGroups((prev) => {
+            const next = { ...prev };
+            for (const pathKey of ancestorKeys) {
+              next[`${secKey}::${pathKey}`] = true;
+            }
+            return next;
+          });
+          setActiveGroupKey(`${secKey}::${ancestorKeys[0]}`);
+          deepestGroupPathKey = ancestorKeys[ancestorKeys.length - 1];
+        }
+      }
+    }
+
+    setPendingJump({
+      secKey,
+      fieldId: resolvedFieldId,
+      groupPathKey: deepestGroupPathKey,
+      xmlPath: normalizedXml || null,
+      token: ++jumpTokenRef.current,
+    });
     setSearchParams({}, { replace: true });
-  }, [loading, sections, searchParams, setSearchParams]);
+  }, [loading, sections, sectionTrees, searchParams, setSearchParams]);
+
+  // Фаза 2 перехода: после коммита раскрытых блоков выполняем скролл (с ожиданием завершения)
+  // и устанавливаем фокус с { preventScroll: true } и подсветкой.
+  useEffect(() => {
+    if (!pendingJump) return;
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
+    let highlightTimer = 0;
+
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        if (cancelled) return;
+        const { secKey, fieldId, groupPathKey } = pendingJump;
+        const candidates: Array<Element | null> = [];
+        if (fieldId) {
+          candidates.push(document.querySelector(`[data-field-id="${CSS.escape(fieldId)}"]`));
+        }
+        if (groupPathKey && secKey) {
+          candidates.push(document.getElementById(groupAnchorId(secKey, groupPathKey)));
+        }
+        if (secKey) {
+          candidates.push(document.getElementById(`section-${secKey}`));
+        }
+
+        const targetEl = candidates.find((el): el is Element => el !== null) ?? null;
+        setPendingJump(null);
+        if (!targetEl) return;
+
+        const opId = ++scrollOpRef.current;
+        void (async () => {
+          await scrollIntoViewAsync(targetEl, { behavior: 'smooth', block: 'center' });
+          if (cancelled || opId !== scrollOpRef.current) return;
+
+          targetEl.classList.add(styles.jumpHighlight);
+          highlightTimer = window.setTimeout(() => {
+            targetEl.classList.remove(styles.jumpHighlight);
+          }, 2200);
+
+          const focusable = targetEl.querySelector<HTMLElement>(
+            'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])'
+          );
+          if (focusable) {
+            focusable.focus({ preventScroll: true });
+          } else if (targetEl instanceof HTMLElement) {
+            targetEl.tabIndex = -1;
+            targetEl.focus({ preventScroll: true });
+          }
+        })();
+      });
+    });
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+      window.clearTimeout(highlightTimer);
+    };
+  }, [pendingJump]);
 
   // Сохранение изменённых сведений об объекте и разделов (с защитой от параллельных вызовов)
   const flushDirtySections = useCallback(async (): Promise<boolean> => {
@@ -1034,7 +1260,7 @@ export const DocumentEditorPage: React.FC = () => {
 
         dirtySectionsRef.current.delete(code);
 
-        // Быстрая проверка раздела для мгновенной подсветки ошибок полей
+        // Быстрая проверка раздела для мгновенной подсветки ошибок полей и контейнеров
         const checkRes = await validateDocumentSection(documentId, code);
         if (!mountedRef.current) return true;
         if (checkRes.ok) {
@@ -1046,6 +1272,23 @@ export const DocumentEditorPage: React.FC = () => {
             for (const err of checkRes.data.errors) {
               if (err.fieldId) {
                 next[`${code}::${err.fieldId.toLowerCase()}`] = err.message;
+              }
+            }
+            return next;
+          });
+          setContainerErrors((prev) => {
+            const next: Record<string, string> = {};
+            for (const [key, msg] of Object.entries(prev)) {
+              if (!key.startsWith(`${code}::`)) next[key] = msg;
+            }
+            for (const err of checkRes.data.errors) {
+              if (!err.fieldId && err.xmlPath) {
+                const segs = normalizeXmlPath(err.xmlPath).split('/').filter(Boolean);
+                const stripped = segs[0]?.toLowerCase() === code ? segs.slice(1) : segs;
+                const storageKey = stripped.join('.').toLowerCase();
+                if (storageKey) {
+                  next[`${code}::${storageKey}`] = err.message;
+                }
               }
             }
             return next;
@@ -1205,6 +1448,110 @@ export const DocumentEditorPage: React.FC = () => {
     navigate(`/documents/${documentId}/check?run=1`);
   };
 
+  const handleOpenVersions = async (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+      return;
+    }
+    e.preventDefault();
+    if (!readOnly) {
+      if (autosaveTimerRef.current !== null) {
+        window.clearTimeout(autosaveTimerRef.current);
+      }
+      const ok = await flushDirtySections();
+      if (!ok) return;
+    }
+    navigate(`/documents/${documentId}/versions`);
+  };
+
+  const handleSchemaChange = async (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const selectedValue = e.target.value;
+    if (readOnly || switchingSchema || !details) return;
+    const sepIdx = selectedValue.indexOf('::');
+    const nextKind = sepIdx >= 0 ? selectedValue.slice(0, sepIdx) : (details.document.kind ?? '');
+    const nextCode = sepIdx >= 0 ? selectedValue.slice(sepIdx + 2) : selectedValue;
+    if (
+      !nextCode ||
+      (nextCode === details.document.schemaCode &&
+        (!nextKind || nextKind === (details.document.kind ?? '')))
+    ) {
+      return;
+    }
+
+    if (autosaveTimerRef.current !== null) {
+      window.clearTimeout(autosaveTimerRef.current);
+    }
+    const flushed = await flushDirtySections();
+    if (!flushed) return;
+
+    setSwitchingSchema(true);
+    setError(null);
+    setNotice(null);
+
+    const patchRes = await updateDocument(documentId, {
+      schemaCode: nextCode,
+      kind: nextKind || undefined,
+    });
+    if (!mountedRef.current) return;
+
+    if (!patchRes.ok) {
+      setSwitchingSchema(false);
+      if (patchRes.status === 401) {
+        navigate('/login');
+        return;
+      }
+      setError(patchRes.error);
+      return;
+    }
+
+    const updatedDetails = patchRes.data;
+    const manifestRes = await getFormManifest(
+      updatedDetails.document.schemaCode,
+      updatedDetails.document.kind
+    );
+    if (!mountedRef.current) return;
+
+    setDetails(updatedDetails);
+    setDocTitle(updatedDetails.document.title);
+    setObjectInfo(updatedDetails.object);
+    setParticipants(updatedDetails.participants ?? []);
+    if (manifestRes.ok) {
+      setManifest(manifestRes.data);
+    } else {
+      setManifest(null);
+      setError(manifestRes.error);
+    }
+
+    const nextData: Record<string, SectionValues> = {};
+    for (const sec of updatedDetails.sections) {
+      nextData[sec.code.toLowerCase()] = parseSectionJson(sec.dataJson, sec.code);
+    }
+    setSectionData(nextData);
+    setFieldErrors({});
+    setContainerErrors({});
+
+    const nextSections =
+      manifestRes.ok && manifestRes.data.sections.length > 0
+        ? manifestRes.data.sections
+        : updatedDetails.sections.map((s, idx) => ({
+            code: s.code,
+            title: s.title,
+            order: idx + 1,
+            fields: [],
+          }));
+    const firstCode = nextSections[0]?.code.toLowerCase() ?? '';
+    setActiveSectionCode(firstCode);
+    const firstRichIdx = nextSections.findIndex((s) => s.fields.length > 2);
+    const nextExpanded: Record<string, boolean> = {};
+    nextSections.forEach((s, idx) => {
+      nextExpanded[s.code.toLowerCase()] = idx === 0 || idx === firstRichIdx;
+    });
+    setExpandedSections(nextExpanded);
+    setExpandedGroups({});
+    setSaveStatus('saved');
+    setNotice(`Версия XML-схемы документа изменена на ${updatedDetails.document.schemaCode}.`);
+    setSwitchingSchema(false);
+  };
+
   const handleToggleGroup = useCallback((groupKey: string, nextOpen: boolean) => {
     setExpandedGroups((prev) => ({ ...prev, [groupKey]: nextOpen }));
     if (nextOpen) {
@@ -1240,6 +1587,63 @@ export const DocumentEditorPage: React.FC = () => {
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const doc = details?.document;
   const projectDocsUrl = doc ? `/projects/${doc.projectId}/documents` : '/documents';
+
+  const schemaOptions = useMemo(() => {
+    const list: SchemaVersionItem[] = [...schemaVersions];
+    if (
+      doc?.schemaCode &&
+      !list.some(
+        (item) =>
+          item.code === doc.schemaCode &&
+          (!doc.kind || !item.kind || item.kind === doc.kind)
+      )
+    ) {
+      list.unshift({
+        code: doc.schemaCode,
+        title: doc.schemaCode,
+        effectiveFrom: '',
+        isDefault: false,
+        kind: doc.kind,
+        kindTitle: doc.kindTitle,
+      });
+    }
+    return list;
+  }, [schemaVersions, doc?.schemaCode, doc?.kind, doc?.kindTitle]);
+
+  const distinctSchemaKindsCount = useMemo(
+    () => new Set(schemaOptions.map((s) => s.kind ?? '')).size,
+    [schemaOptions]
+  );
+
+  const selectedSchemaKey = doc
+    ? schemaOptionKey(
+        schemaOptions.find(
+          (s) =>
+            s.code === doc.schemaCode &&
+            (!doc.kind || !s.kind || s.kind === doc.kind)
+        )?.kind ?? doc.kind,
+        doc.schemaCode
+      )
+    : '';
+
+  const jumpTargetStoragePath = useMemo(() => {
+    if (!pendingJump) return null;
+    if (pendingJump.xmlPath) {
+      const segs = pendingJump.xmlPath.split('/').filter(Boolean);
+      const stripped =
+        pendingJump.secKey && segs[0]?.toLowerCase() === pendingJump.secKey
+          ? segs.slice(1)
+          : segs;
+      return stripped.join('.');
+    }
+    if (pendingJump.fieldId) {
+      const prefix = `${pendingJump.secKey}.`;
+      return pendingJump.fieldId.toLowerCase().startsWith(prefix)
+        ? pendingJump.fieldId.slice(prefix.length)
+        : pendingJump.fieldId;
+    }
+    return null;
+  }, [pendingJump]);
 
   const saveStatusText =
     saveStatus === 'saving'
@@ -1325,6 +1729,12 @@ export const DocumentEditorPage: React.FC = () => {
         </div>
       )}
 
+      {notice && (
+        <div role="status" className={styles.noticeBanner}>
+          {notice}
+        </div>
+      )}
+
       {!loading && doc && (
         <div className={styles.docMetaCard}>
           <div className={styles.docTitleField}>
@@ -1353,12 +1763,45 @@ export const DocumentEditorPage: React.FC = () => {
             )}
           </div>
 
-          {doc.schemaCode && (
+          <div className={styles.docMetaControls}>
             <div className={styles.docMetaSchema}>
-              <span className={styles.docMetaSchemaLabel}>Версия схемы</span>
-              <span className={styles.docMetaSchemaValue}>{doc.schemaCode}</span>
+              <label htmlFor={schemaSelectId} className={styles.docMetaSchemaLabel}>
+                Версия схемы
+              </label>
+              <select
+                id={schemaSelectId}
+                name="schemaCode"
+                className={styles.docMetaSchemaSelect}
+                value={selectedSchemaKey}
+                disabled={readOnly || switchingSchema || schemaOptions.length === 0}
+                onChange={(e) => void handleSchemaChange(e)}
+              >
+                {schemaOptions.map((item) => {
+                  const key = schemaOptionKey(item.kind, item.code);
+                  const suffix =
+                    distinctSchemaKindsCount > 1 && item.kindTitle
+                      ? ` — ${item.kindTitle}`
+                      : item.title && item.title !== item.code
+                        ? ` — ${item.title}`
+                        : '';
+                  return (
+                    <option key={key} value={key}>
+                      {item.code}
+                      {suffix}
+                    </option>
+                  );
+                })}
+              </select>
             </div>
-          )}
+
+            <a
+              href={`/documents/${documentId}/versions`}
+              className={styles.docMetaHistoryLink}
+              onClick={(e) => void handleOpenVersions(e)}
+            >
+              История версий
+            </a>
+          </div>
         </div>
       )}
 
@@ -1543,6 +1986,8 @@ export const DocumentEditorPage: React.FC = () => {
                           choiceSpecs={manifest?.choiceSpecs}
                           hasObjectKindHeader={Boolean(objectInfo)}
                           fieldErrors={mergedFieldErrors}
+                          containerErrors={containerErrors}
+                          jumpTargetPath={jumpTargetStoragePath}
                           readOnly={readOnly}
                           attachments={sectionAttachments}
                           normalizedQuery={normalizedQuery}

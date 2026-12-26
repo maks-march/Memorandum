@@ -2,12 +2,18 @@ using Memorandum.Application.Documents.Models;
 
 namespace Memorandum.Api.Contracts.Documents;
 
-/// <summary>Правка документа: заголовок и ответственный.</summary>
+/// <summary>Правка документа: заголовок, ответственный и XML-схема.</summary>
 /// <param name="Title">Новый заголовок; не передан — остаётся прежним.</param>
 /// <param name="ResponsibleUserId">Ответственный за документ; должен быть участником проекта.</param>
-public sealed record UpdateDocumentHttpRequest(string? Title = null, long? ResponsibleUserId = null)
+/// <param name="SchemaCode">[fix(versions-schema-xsd)] Код новой активной версии XML-схемы; не передан — схема прежняя.</param>
+/// <param name="Kind">[fix(versions-schema-xsd)] Вид документа для уточнения версии схемы при совпадении кодов.</param>
+public sealed record UpdateDocumentHttpRequest(
+    string? Title = null,
+    long? ResponsibleUserId = null,
+    string? SchemaCode = null,
+    string? Kind = null)
 {
-    public UpdateDocumentRequest ToRequest() => new(Title, ResponsibleUserId);
+    public UpdateDocumentRequest ToRequest() => new(Title, ResponsibleUserId, SchemaCode, Kind);
 }
 
 /// <summary>Автосохранение раздела: <c>PUT /api/v1/documents/{id}/sections/{section}</c>.</summary>
@@ -17,6 +23,10 @@ public sealed record FillSectionHttpRequest(string? DataJson);
 /// <summary>Ручной снапшот содержимого.</summary>
 /// <param name="Comment">Комментарий к версии.</param>
 public sealed record CreateVersionHttpRequest(string? Comment = null);
+
+/// <summary>[fix(versions-schema-xsd)] Обновление существующей версии текущим содержимым документа.</summary>
+/// <param name="Comment">Новый комментарий; если пусто — сохраняется прежний.</param>
+public sealed record UpdateVersionHttpRequest(string? Comment = null);
 
 /// <summary>Участник документа в ответе API.</summary>
 public sealed record DocumentParticipantHttpResponse(
@@ -44,10 +54,13 @@ public sealed record DocumentVersionDetailsHttpResponse(
     string? Comment,
     bool IsAuto,
     string Status,
-    string DataJson)
+    string DataJson,
+    string SchemaCode = "",
+    bool IsCurrent = false,
+    DateTime? UpdatedAt = null)
 {
     public static DocumentVersionDetailsHttpResponse From(DocumentVersionDetailsDto dto) =>
-        new(dto.Number, dto.CreatedAt, dto.CreatedBy, dto.Comment, dto.IsAuto, dto.Status, dto.DataJson);
+        new(dto.Number, dto.CreatedAt, dto.CreatedBy, dto.Comment, dto.IsAuto, dto.Status, dto.DataJson, dto.SchemaCode, dto.IsCurrent, dto.UpdatedAt);
 }
 
 /// <summary>Правка снимка сведений об объекте: незаданное поле остаётся прежним.</summary>

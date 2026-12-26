@@ -93,6 +93,9 @@ public sealed class Document : AuditableEntity
 
     public bool IsDeleted => DeletedAt is not null;
 
+    /// <summary>[fix(versions-schema-xsd)] Номер текущей выбранной версии в истории документа.</summary>
+    public int? ActiveVersionNumber => DocumentData.GetActiveVersionNumber(DataJson);
+
     /// <summary>Есть ли успешная проверка, по которой можно выгружать XML.</summary>
     public DocumentCheck? LastCheck => _checks.Count == 0
         ? null
@@ -157,15 +160,31 @@ public sealed class Document : AuditableEntity
         Touch(utcNow, updatedBy);
     }
 
-    /// <summary>Схема документа неизменяема: попытка сменить — ошибка домена.</summary>
-    public void ChangeSchema(Schemas.SchemaVersion schemaVersion)
+    /// <summary>
+    /// [fix(versions-schema-xsd)] Переводит документ на другую активную версию XML-схемы.
+    /// Прежний результат проверки снимается, чтобы нельзя было выгрузить XML от старой схемы.
+    /// </summary>
+    public void ChangeSchema(Schemas.SchemaVersion schemaVersion, DateTime? utcNow = null, string? updatedBy = null)
     {
         ArgumentNullException.ThrowIfNull(schemaVersion);
+        EnsureNotArchived("Нельзя изменить архивный документ.");
 
-        if (schemaVersion.Id != SchemaVersionId)
+        if (schemaVersion.Id == SchemaVersionId)
+            return;
+
+        if (!schemaVersion.IsActive)
             throw new ConflictException(
-                ErrorCodes.DocumentSchemaImmutable,
-                "Версия схемы фиксируется при создании документа: смена схемы — это новый документ.");
+                ErrorCodes.SchemaInactive,
+                $"Версия схемы {schemaVersion.Code} выключена: перевести документ на неё нельзя.");
+
+        SchemaVersion = schemaVersion;
+        SchemaVersionId = schemaVersion.Id;
+        Kind = schemaVersion.Kind;
+        Reopen();
+        InvalidateCheck();
+
+        if (utcNow is { } now)
+            Touch(now, updatedBy);
     }
 
     /// <summary>Ответственным можно назначить только участника проекта: иначе он не увидит документ.</summary>
@@ -190,7 +209,11 @@ public sealed class Document : AuditableEntity
         if (string.IsNullOrWhiteSpace(dataJson))
             throw new ValidationException(ErrorCodes.Required, "Содержимое документа обязательно.");
 
-        DataJson = dataJson;
+        // [fix(versions-schema-xsd)] Сохраняем указатель текущей версии при замене рабочего содержимого.
+        var activeVersion = ActiveVersionNumber;
+        DataJson = activeVersion is { } number
+            ? DocumentData.WithActiveVersionNumber(dataJson, number)
+            : dataJson;
         Reopen();
         Touch(utcNow, updatedBy);
     }
@@ -283,8 +306,32 @@ public sealed class Document : AuditableEntity
         bool isAuto = false,
         string? createdBy = null)
     {
-        var version = new DocumentVersion(this, NextVersionNumber(), DataJson, Status, utcNow, comment, isAuto, createdBy);
+        // [fix(versions-schema-xsd)] Фиксируем код XML-схемы внутри снимка и делаем новую версию активной.
+        var snapshotJson = DocumentData.WithVersionMeta(DataJson, SchemaVersion?.Code, Kind);
+        var version = new DocumentVersion(this, NextVersionNumber(), snapshotJson, Status, utcNow, comment, isAuto, createdBy);
         _versions.Add(version);
+        DataJson = DocumentData.WithActiveVersionNumber(DataJson, version.Number);
+        return version;
+    }
+
+    /// <summary>
+    /// [fix(versions-schema-xsd)] Обновляет указанную версию текущим рабочим содержимым и текущей схемой документа,
+    /// не создавая лишнюю запись в истории.
+    /// </summary>
+    public DocumentVersion UpdateVersion(
+        int number,
+        DateTime utcNow,
+        string? comment = null,
+        string? updatedBy = null)
+    {
+        EnsureContentEditable("Нельзя изменить архивный документ.");
+
+        var version = FindVersion(number);
+        var snapshotJson = DocumentData.WithVersionMeta(DataJson, SchemaVersion?.Code, Kind);
+        version.UpdateSnapshot(snapshotJson, Status, utcNow, comment, updatedBy);
+        DataJson = DocumentData.WithActiveVersionNumber(DataJson, version.Number);
+        Touch(utcNow, updatedBy);
+
         return version;
     }
 
@@ -293,21 +340,33 @@ public sealed class Document : AuditableEntity
         ?? throw new NotFoundException(ErrorCodes.NotFound, $"Версия {number} не найдена.");
 
     /// <summary>
-    /// Восстановление версии: сначала автоснапшот текущего содержимого,
-    /// иначе правки затираются без возможности вернуться.
+    /// [fix(versions-schema-xsd)] Переключение на выбранную версию истории: загружает её содержимое
+    /// (и при необходимости её XML-схему) и отмечает её как текущую без создания лишних автоснапшотов.
     /// </summary>
-    public DocumentVersion RestoreVersion(int number, DateTime utcNow, string? createdBy = null)
+    public DocumentVersion RestoreVersion(
+        int number,
+        DateTime utcNow,
+        string? createdBy = null,
+        Schemas.SchemaVersion? targetSchema = null)
     {
         EnsureContentEditable("Нельзя изменить архивный документ.");
 
         var version = FindVersion(number);
-        var snapshot = AddVersion(utcNow, comment: "Перед восстановлением версии", isAuto: true, createdBy: createdBy);
+        var restoredData = DocumentData.StripMeta(version.DataJson);
+        DataJson = DocumentData.WithActiveVersionNumber(restoredData, version.Number);
 
-        DataJson = version.DataJson;
+        if (targetSchema is not null && targetSchema.Id != SchemaVersionId)
+        {
+            SchemaVersion = targetSchema;
+            SchemaVersionId = targetSchema.Id;
+            Kind = targetSchema.Kind;
+            InvalidateCheck();
+        }
+
         Reopen();
         Touch(utcNow, createdBy);
 
-        return snapshot;
+        return version;
     }
 
     /// <summary>

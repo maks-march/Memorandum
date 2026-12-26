@@ -7,12 +7,13 @@ namespace Memorandum.Application.Documents.Models;
 /// Правка документа. Незаданное поле (<c>null</c>) остаётся прежним.
 /// </summary>
 /// <remarks>
-/// Схема здесь не принимается: она фиксируется при создании, смена схемы —
-/// это новый документ (<c>DOCUMENT_SCHEMA_IMMUTABLE</c>).
+/// [fix(versions-schema-xsd)] Поддерживает смену активной XML-схемы документа (<c>SchemaCode</c> / <c>Kind</c>).
 /// </remarks>
 public sealed record UpdateDocumentRequest(
     string? Title = null,
-    long? ResponsibleUserId = null);
+    long? ResponsibleUserId = null,
+    string? SchemaCode = null,
+    string? Kind = null);
 
 /// <summary>Автосохранение одного раздела редактора.</summary>
 /// <param name="DataJson">Содержимое раздела, JSON по каталогу полей схемы; пустое — очистить.</param>
@@ -21,6 +22,10 @@ public sealed record FillSectionRequest(string? DataJson);
 /// <summary>Ручной снапшот содержимого документа.</summary>
 /// <param name="Comment">Комментарий к версии: по нему версии различают в списке.</param>
 public sealed record CreateVersionRequest(string? Comment = null);
+
+/// <summary>[fix(versions-schema-xsd)] Обновление существующей версии текущим содержимым и схемой документа.</summary>
+/// <param name="Comment">Новый комментарий; если пусто — сохраняется прежний.</param>
+public sealed record UpdateVersionRequest(string? Comment = null);
 
 /// <summary>Восстановление версии: содержимое заменяется снимком, текущее сохраняется автоснапшотом.</summary>
 public sealed record RestoreVersionRequest(int? Number);

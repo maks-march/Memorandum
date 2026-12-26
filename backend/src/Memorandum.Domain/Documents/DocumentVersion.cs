@@ -53,4 +53,31 @@ public sealed class DocumentVersion : AuditableEntity
 
     /// <summary>Автоматическая версия: создана перед восстановлением или импортом.</summary>
     public bool IsAuto { get; private set; }
+
+    /// <summary>[fix(versions-schema-xsd)] Код XML-схемы, с которой сохранён этот снимок.</summary>
+    public string? SchemaCode => DocumentData.GetVersionSchemaCode(DataJson);
+
+    /// <summary>[fix(versions-schema-xsd)] Вид документа (kind), с которым сохранён этот снимок.</summary>
+    public string? SchemaKind => DocumentData.GetVersionSchemaKind(DataJson);
+
+    /// <summary>
+    /// [fix(versions-schema-xsd)] Обновляет существующий снимок версии текущим содержимым документа
+    /// (кнопка «Обновить текущую версию»). Пустой комментарий сохраняет прежний.
+    /// </summary>
+    internal void UpdateSnapshot(
+        string? dataJson,
+        DocumentStatus status,
+        DateTime utcNow,
+        string? comment,
+        string? updatedBy)
+    {
+        DataJson = string.IsNullOrWhiteSpace(dataJson) ? "{}" : dataJson;
+        Status = status;
+        IsAuto = false;
+
+        if (!string.IsNullOrWhiteSpace(comment))
+            Comment = Guard.Optional(comment, "Комментарий к версии", CommentMaxLength);
+
+        Touch(utcNow, updatedBy);
+    }
 }

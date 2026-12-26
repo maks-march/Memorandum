@@ -350,10 +350,13 @@ public sealed class CompiledSchema
 
                 if (branches.Count > 1)
                 {
+                    // [fix(versions-schema-xsd)] По спецификации W3C XSD xs:choice обязателен только если
+                    // choice.MinOccurs > 0 И ни одна из его веток не допускает пустое содержимое (emptiable).
+                    var isEffectivelyRequired = choice.MinOccurs > 0 && !IsEmptiable(choice);
                     choiceSpecs.Add(new SchemaChoiceGroup(
                         parentPath,
                         Repeatable: isRepeatable,
-                        Required: choice.MinOccurs > 0,
+                        Required: isEffectivelyRequired,
                         Branches: branches));
 
                     if (!isRepeatable)
@@ -374,6 +377,22 @@ public sealed class CompiledSchema
                 CollectStructure(inner, parentPath, inChoice, parentRepeatable, requiredChildren, choiceOptions, choiceSpecs);
                 break;
         }
+    }
+
+    private static bool IsEmptiable(XmlSchemaParticle particle)
+    {
+        if (particle.MinOccurs == 0)
+            return true;
+
+        return particle switch
+        {
+            XmlSchemaElement => false,
+            XmlSchemaChoice choice => choice.Items.OfType<XmlSchemaParticle>().Any(IsEmptiable),
+            XmlSchemaSequence sequence => sequence.Items.OfType<XmlSchemaParticle>().All(IsEmptiable),
+            XmlSchemaAll all => all.Items.OfType<XmlSchemaParticle>().All(IsEmptiable),
+            XmlSchemaGroupRef { Particle: { } inner } => IsEmptiable(inner),
+            _ => true,
+        };
     }
 
     private static string BuildBranchLabel(

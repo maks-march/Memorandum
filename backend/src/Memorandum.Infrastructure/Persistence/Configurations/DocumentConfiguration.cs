@@ -158,6 +158,8 @@ public sealed class DocumentConfiguration : IEntityTypeConfiguration<Document>
         builder.Ignore(document => document.CanDownloadXml);
         builder.Ignore(document => document.IsArchived);
         builder.Ignore(document => document.IsDeleted);
+        // [fix(versions-schema-xsd)] Вычисляемый указатель активной версии хранится в DataJson.__meta.
+        builder.Ignore(document => document.ActiveVersionNumber);
 
         builder.Navigation(document => document.Participants).UsePropertyAccessMode(PropertyAccessMode.Field);
         builder.Navigation(document => document.Versions).UsePropertyAccessMode(PropertyAccessMode.Field);
