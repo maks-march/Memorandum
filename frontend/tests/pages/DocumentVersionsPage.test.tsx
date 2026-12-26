@@ -182,8 +182,10 @@ describe('DocumentVersionsPage', () => {
       expect(screen.getByText(/Выбрана версия ред\. 2 \(схема 01\.08\)/i)).toBeInTheDocument();
     });
 
-    // Кнопка «Загрузить текущую версию» открывает редактор
+    // Кнопка «Загрузить текущую версию» восстанавливает снимок текущей версии и открывает редактор
     await user.click(screen.getByRole('button', { name: 'Загрузить текущую версию' }));
-    expect(screen.getByText('Экран редактора')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('Экран редактора')).toBeInTheDocument();
+    });
   });
 });

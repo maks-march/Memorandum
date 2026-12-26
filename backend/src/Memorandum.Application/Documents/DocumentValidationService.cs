@@ -78,11 +78,19 @@ public sealed class DocumentValidationService(
             return Result<DocumentCheckDto>.Failure(
                 Error.Business(ErrorCodes.Forbidden, "Роль не позволяет изменять документы."));
 
-        Guard.PositiveId(documentId, "Документ");
+        // [fix(audit-2026-12-26)] Безопасная проверка id <= 0 (404 вместо 500) и защита от проверки в архивном проекте.
+        if (documentId <= 0)
+            return Result<DocumentCheckDto>.Failure(Error.NotFound("Документ", documentId));
+
         var document = await documents.GetDetailsAsync(documentId, cancellationToken);
 
         if (document is null || document.OrganizationId != membership.OrganizationId || document.IsDeleted)
             return Result<DocumentCheckDto>.Failure(Error.NotFound("Документ", documentId));
+
+        if (document.Project?.IsArchived == true)
+            return Result<DocumentCheckDto>.Failure(Error.Business(
+                ErrorCodes.ProjectArchived,
+                "Нельзя проверять документы в архивном проекте."));
 
         var schema = document.SchemaVersion;
         var contours = request.EffectiveContours;
@@ -101,7 +109,12 @@ public sealed class DocumentValidationService(
                 ErrorCodes.SectionNotFound,
                 $"Раздел «{sectionCode}» не объявлен в версии схемы {schema?.Code ?? "—"}."));
 
-        var partial = sectionCode is { Length: > 0 };
+        var isSectionCheck = sectionCode is { Length: > 0 };
+        // [fix(audit-2026-12-26)] Частичный прогон (один раздел или неполные контуры без fields/xsd)
+        // не может перевести документ в статус Verified и разблокировать выгрузку XML.
+        var partialVerification = isSectionCheck
+                                  || !request.Includes(DocumentContour.Fields)
+                                  || !request.Includes(DocumentContour.Xsd);
         var activeObjectKind = document.Object.ObjectKind;
 
         if (request.Includes(DocumentContour.Fields))
@@ -126,7 +139,7 @@ public sealed class DocumentValidationService(
             contours = contours.Where(contour => contour != DocumentContour.Xsd).ToArray();
 
         // XML собирается по всему документу, поэтому в режиме раздела схема не запускается.
-        if (request.Includes(DocumentContour.Xsd) && !partial)
+        if (request.Includes(DocumentContour.Xsd) && !isSectionCheck)
         {
             var xml = new DocumentXmlValidator(schemaSets).Validate(document.DataJson, schema, activeObjectKind);
 
@@ -154,12 +167,12 @@ public sealed class DocumentValidationService(
                 issues,
                 timeProvider.GetUtcNow().UtcDateTime,
                 currentUser.Name,
-                xmlText: partial ? null : lastXml,
+                xmlText: isSectionCheck ? null : lastXml,
                 contours: contours);
 
-            // Проверка раздела не подтверждает весь документ: прежний успех теряет силу,
-            // иначе XML выгружался бы по проверке, которой не было.
-            if (partial)
+            // Проверка раздела или неполного набора контуров (например только rules/fields без XSD)
+            // не подтверждает весь документ: прежний успех теряет силу, иначе XML выгружался бы без полной проверки.
+            if (partialVerification || string.IsNullOrWhiteSpace(lastXml))
                 document.InvalidateCheck();
 
             // Вложения не меняют содержимое и не входят в выгрузку: правка файлов после

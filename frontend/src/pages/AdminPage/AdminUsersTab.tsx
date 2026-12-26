@@ -217,26 +217,30 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = React.memo(({
                     <td className={styles.td}>{u.email}</td>
                     <td className={styles.td}>{u.organizationName || '—'}</td>
                     <td className={styles.td}>
-                      <select
-                        className={styles.roleSelect}
-                        value={u.role ?? 'Editor'}
-                        disabled={!canEditRole || isBusy}
-                        title={
-                          !canEditRole
-                            ? 'Смена роли доступна администратору внутри своей организации'
-                            : undefined
-                        }
-                        aria-label={`Роль пользователя ${u.fullName}`}
-                        onChange={(e) =>
-                          void handleChangeOwnOrgRole(u, e.target.value as OrganizationRole)
-                        }
-                      >
-                        {ASSIGNABLE_ROLES.map((r) => (
-                          <option key={r} value={r}>
-                            {ORGANIZATION_ROLE_LABELS[r]}
-                          </option>
-                        ))}
-                      </select>
+                      {u.role === null ? (
+                        <span>{u.isServiceAdmin ? 'Администратор сервиса' : '—'}</span>
+                      ) : (
+                        <select
+                          className={styles.roleSelect}
+                          value={u.role}
+                          disabled={!canEditRole || isBusy}
+                          title={
+                            !canEditRole
+                              ? 'Смена роли доступна администратору внутри своей организации'
+                              : undefined
+                          }
+                          aria-label={`Роль пользователя ${u.fullName}`}
+                          onChange={(e) =>
+                            void handleChangeOwnOrgRole(u, e.target.value as OrganizationRole)
+                          }
+                        >
+                          {ASSIGNABLE_ROLES.map((r) => (
+                            <option key={r} value={r}>
+                              {ORGANIZATION_ROLE_LABELS[r]}
+                            </option>
+                          ))}
+                        </select>
+                      )}
                     </td>
                     <td className={styles.td}>
                       <span

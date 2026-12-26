@@ -206,12 +206,15 @@ public sealed class DocumentService(
         if (access.IsFailure)
             return Result<(Document, ActiveMembership)>.Failure(access.Error);
 
-        Guard.PositiveId(documentId, "Документ");
+        // [fix(audit-2026-12-26)] Безопасная проверка id <= 0 и запрет архивирования soft-deleted документов.
+        if (documentId <= 0)
+            return Result<(Document, ActiveMembership)>.Failure(Error.NotFound("Документ", documentId));
+
         var document = await documents.GetForUpdateAsync(documentId, cancellationToken);
 
         // Чужой документ неотличим от несуществующего: иначе по коду ответа
         // можно перебрать документы других организаций.
-        if (document is null || document.OrganizationId != access.Value.OrganizationId)
+        if (document is null || document.OrganizationId != access.Value.OrganizationId || document.IsDeleted)
             return Result<(Document, ActiveMembership)>.Failure(Error.NotFound("Документ", documentId));
 
         return Result<(Document, ActiveMembership)>.Success((document, access.Value));
@@ -226,7 +229,9 @@ public sealed class DocumentService(
         if (access.IsFailure)
             return Result<(Project, ActiveMembership)>.Failure(access.Error);
 
-        Guard.PositiveId(projectId, "Проект");
+        if (projectId <= 0)
+            return Result<(Project, ActiveMembership)>.Failure(Error.NotFound("Проект", projectId));
+
         var project = await projects.GetByIdAsync(projectId, cancellationToken);
 
         if (project is null || project.OrganizationId != access.Value.OrganizationId)

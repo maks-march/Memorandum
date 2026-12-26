@@ -48,17 +48,25 @@ export const NewProjectPage: React.FC = () => {
   }, [isViewer, navigate]);
 
   useEffect(() => {
+    if (isViewer) return;
     let isMounted = true;
     getOrganizationMembers().then((membersRes) => {
       if (!isMounted) return;
       if (membersRes.ok) {
         setMembers(membersRes.data);
+        setResponsibleId((prev) => {
+          if (prev !== null && membersRes.data.some((m) => m.userId === prev)) return prev;
+          if (currentUser && membersRes.data.some((m) => m.userId === currentUser.id)) {
+            return currentUser.id;
+          }
+          return membersRes.data[0]?.userId ?? null;
+        });
       }
     });
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [isViewer, currentUser]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -97,13 +105,15 @@ export const NewProjectPage: React.FC = () => {
     }
   };
 
+  if (isViewer) return null;
+
   return (
     <div className={styles.container}>
       <h1 className={styles.title}>Новый проект</h1>
 
       <div className={styles.card}>
         <form onSubmit={handleSubmit} className={styles.form}>
-          {error && <div className={styles.errorMessage}>{error}</div>}
+          {error && <div role="alert" className={styles.errorMessage}>{error}</div>}
 
           {/* 1. Наименование проекта * */}
           <div className={styles.field}>

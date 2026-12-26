@@ -141,10 +141,14 @@ public sealed class DocumentXmlService(
 
         var check = document.LastCheck!;
 
+        // [fix(audit-2026-12-26)] Запрещаем отдачу устаревшего XML-артефакта от прошлой проверки/схемы:
+        // ищем артефакт строго для текущей проверки или с тем же SHA-256 (при дедупликации SaveAsync).
+        var expectedHash = check.XmlText is { Length: > 0 } xmlText ? Hash(xmlText) : null;
         var artifact = document.XmlArtifacts.FirstOrDefault(item => item.CheckId == check.Id)
-                       ?? document.XmlArtifacts
-                           .OrderByDescending(item => item.GeneratedAt)
-                           .FirstOrDefault();
+                       ?? (expectedHash is not null
+                           ? document.XmlArtifacts.FirstOrDefault(item =>
+                               string.Equals(item.Sha256, expectedHash, StringComparison.OrdinalIgnoreCase))
+                           : null);
 
         if (artifact is null)
             return Result<DocumentXmlDto>.Failure(
@@ -212,11 +216,19 @@ public sealed class DocumentXmlService(
             return Result<Document>.Failure(
                 Error.Business(ErrorCodes.Forbidden, "Роль не позволяет изменять документы."));
 
-        Guard.PositiveId(documentId, "Документ");
+        // [fix(audit-2026-12-26)] Безопасная проверка id <= 0 (404 вместо 500) и блокировка записи в архивном проекте.
+        if (documentId <= 0)
+            return Result<Document>.Failure(Error.NotFound("Документ", documentId));
+
         var document = await documents.GetDetailsAsync(documentId, cancellationToken);
 
         if (document is null || document.OrganizationId != membership.OrganizationId || document.IsDeleted)
             return Result<Document>.Failure(Error.NotFound("Документ", documentId));
+
+        if (requireWrite && document.Project?.IsArchived == true)
+            return Result<Document>.Failure(Error.Business(
+                ErrorCodes.ProjectArchived,
+                "Нельзя сохранять XML в архивном проекте."));
 
         return Result<Document>.Success(document);
     }

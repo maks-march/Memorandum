@@ -1,7 +1,15 @@
 // frontend/src/components/layout/DashboardLayout/DashboardLayout.tsx
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate, useOutletContext } from 'react-router-dom';
-import { formatUserRoleLabel, getCurrentUser, logoutUser, type UserProfile } from '@/api';
+import {
+  clearCachedCsrfToken,
+  clearCurrentUserCache,
+  formatUserRoleLabel,
+  getCurrentUser,
+  logoutUser,
+  setUnauthorizedHandler,
+  type UserProfile,
+} from '@/api';
 import styles from './DashboardLayout.module.css';
 
 /** Текущий авторизованный пользователь из контекста DashboardLayout без лишних запросов /me. */
@@ -22,7 +30,9 @@ export const DashboardLayout: React.FC = () => {
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
   const navigate = useNavigate();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  const locationRef = useRef(`${pathname}${search}`);
+  locationRef.current = `${pathname}${search}`;
 
   const isDocumentsRoute =
     pathname.startsWith('/documents') || /^\/projects\/[^/]+\/documents/.test(pathname);
@@ -31,11 +41,31 @@ export const DashboardLayout: React.FC = () => {
   const canSeeAdmin = Boolean(user?.isServiceAdmin);
 
   useEffect(() => {
+    let redirected = false;
+    setUnauthorizedHandler(() => {
+      if (redirected) return;
+      redirected = true;
+      clearCurrentUserCache();
+      clearCachedCsrfToken();
+      navigate('/login', {
+        replace: true,
+        state: {
+          from: locationRef.current,
+          notice: 'Сессия истекла. Войдите снова.',
+        },
+      });
+    });
+    return () => {
+      setUnauthorizedHandler(null);
+    };
+  }, [navigate]);
+
+  useEffect(() => {
     let isMounted = true;
     getCurrentUser(true).then((u) => {
       if (!isMounted) return;
       if (!u) {
-        navigate('/login', { replace: true });
+        navigate('/login', { replace: true, state: { from: locationRef.current } });
         return;
       }
       setUser(u);

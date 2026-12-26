@@ -95,7 +95,10 @@ public sealed class ProjectService(
         if (membership is null)
             return Result<(Project, ActiveMembership)>.Failure(NoOrganization());
 
-        Guard.PositiveId(projectId, "Проект");
+        // [fix(audit-2026-12-26)] Возвращаем 404 вместо 500 при projectId <= 0.
+        if (projectId <= 0)
+            return Result<(Project, ActiveMembership)>.Failure(Error.NotFound("Проект", projectId));
+
         var project = await projects.GetByIdAsync(projectId, cancellationToken);
 
         // Чужой проект неотличим от несуществующего: иначе по коду ответа

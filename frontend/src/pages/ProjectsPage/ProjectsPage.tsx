@@ -17,6 +17,9 @@ export const ProjectsPage: React.FC = () => {
   const currentUser = useDashboardUser();
   const isViewer = Boolean(currentUser && currentUser.role === 'Viewer' && !currentUser.isServiceAdmin);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const pageSize = 20;
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -24,18 +27,36 @@ export const ProjectsPage: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [workTypeFilter, setWorkTypeFilter] = useState('all');
   const [responsibleFilter, setResponsibleFilter] = useState('all');
+  const [archiveFilter, setArchiveFilter] = useState<'active' | 'archived' | 'all'>('active');
 
   useEffect(() => {
     document.title = 'Проекты | Memorandum';
   }, []);
 
-  // Запрос проектов через API бэкенда с параметром поиска ?q=...
+  useEffect(() => {
+    setPage(1);
+  }, [searchQuery, workTypeFilter, archiveFilter]);
+
+  // Запрос проектов через API бэкенда с пагинацией и серверными фильтрами
   useEffect(() => {
     let isMounted = true;
+    const workTypeCodeMap: Record<string, string> = {
+      Строительство: 'Construction',
+      Реконструкция: 'Reconstruction',
+      'Капитальный ремонт': 'MajorRepair',
+      Снос: 'Demolition',
+    };
     const timeoutId = setTimeout(() => {
-      getProjects({ q: searchQuery }).then(({ items, error }) => {
+      getProjects({
+        q: searchQuery,
+        workType: workTypeFilter !== 'all' ? workTypeCodeMap[workTypeFilter] : undefined,
+        archived: archiveFilter === 'all' ? undefined : archiveFilter === 'archived',
+        page,
+        pageSize,
+      }).then(({ items, total: totalCount, error }) => {
         if (isMounted) {
           setProjects(items);
+          setTotal(totalCount);
           setErrorMessage(error || null);
           setLoading(false);
         }
@@ -46,7 +67,7 @@ export const ProjectsPage: React.FC = () => {
       isMounted = false;
       clearTimeout(timeoutId);
     };
-  }, [searchQuery]);
+  }, [searchQuery, workTypeFilter, archiveFilter, page]);
 
   // Динамические опции ответственных из загруженных проектов
   const responsibleOptions = useMemo(() => {
@@ -134,6 +155,17 @@ export const ProjectsPage: React.FC = () => {
             </option>
           ))}
         </select>
+
+        <select
+          className={styles.select}
+          value={archiveFilter}
+          onChange={(e) => setArchiveFilter(e.target.value as 'active' | 'archived' | 'all')}
+          aria-label="Фильтр архивных проектов"
+        >
+          <option value="active">Активные</option>
+          <option value="archived">Архивные</option>
+          <option value="all">Все проекты</option>
+        </select>
       </div>
 
       {/* Таблица проектов */}
@@ -202,6 +234,32 @@ export const ProjectsPage: React.FC = () => {
           </tbody>
         </table>
       </div>
+
+      {total > pageSize && (
+        <nav className={styles.paginationRow} aria-label="Страницы списка проектов">
+          <span className={styles.paginationInfo}>
+            Страница {page} из {Math.max(1, Math.ceil(total / pageSize))} · всего {total}
+          </span>
+          <div className={styles.paginationControls}>
+            <button
+              type="button"
+              className={styles.paginationButton}
+              disabled={page <= 1 || loading}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              Назад
+            </button>
+            <button
+              type="button"
+              className={styles.paginationButton}
+              disabled={page >= Math.ceil(total / pageSize) || loading}
+              onClick={() => setPage((p) => p + 1)}
+            >
+              Далее
+            </button>
+          </div>
+        </nav>
+      )}
     </div>
   );
 };

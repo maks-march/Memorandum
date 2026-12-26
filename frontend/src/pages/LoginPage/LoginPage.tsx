@@ -6,6 +6,7 @@ import styles from './LoginPage.module.css';
 type LoginLocationState = {
   registeredEmail?: string;
   notice?: string;
+  from?: string;
 } | null;
 
 /**
@@ -44,8 +45,16 @@ export const LoginPage: React.FC = () => {
       return;
     }
 
-    // После успешного входа переходим в рабочее пространство на /projects
-    navigate('/projects');
+    // После успешного входа возвращаем на исходный безопасный маршрут или в /projects
+    const returnTo =
+      typeof navState?.from === 'string' &&
+      navState.from.startsWith('/') &&
+      !navState.from.startsWith('//') &&
+      navState.from !== '/login' &&
+      navState.from !== '/register'
+        ? navState.from
+        : '/projects';
+    navigate(returnTo, { replace: true });
   };
 
   return (

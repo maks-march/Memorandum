@@ -93,12 +93,18 @@ public sealed class SchemaVersionRepository(AppDbContext db)
                 version => version.Kind == kind && version.IsDefault && version.IsActive,
                 cancellationToken);
 
-    // [fix(backend-schema-delete)] Удаляет историю проверок (document_checks) и soft-deleted документы
-    // удаляемой версии схемы (когда активных документов уже 0), чтобы избежать 500 по FK ON DELETE RESTRICT.
+    // [fix(audit-2026-12-26)] Проверяет, есть ли у активных (неудалённых) документов проверки/XML-артефакты по этой версии схемы.
+    public Task<bool> HasActiveDocumentChecksAsync(long schemaVersionId, CancellationToken cancellationToken = default) =>
+        Db.DocumentChecks
+            .AsNoTracking()
+            .AnyAsync(check => check.SchemaVersionId == schemaVersionId && check.Document.DeletedAt == null, cancellationToken);
+
+    // [fix(backend-schema-delete)] + [fix(audit-2026-12-26)] Удаляет историю проверок (document_checks) ТОЛЬКО для soft-deleted
+    // документов и сами soft-deleted документы удаляемой версии схемы, не затрагивая историю и артефакты активных документов.
     public async Task PurgeDeletedReferencesAsync(long schemaVersionId, CancellationToken cancellationToken = default)
     {
         await Db.DocumentChecks
-            .Where(check => check.SchemaVersionId == schemaVersionId)
+            .Where(check => check.SchemaVersionId == schemaVersionId && check.Document.DeletedAt != null)
             .ExecuteDeleteAsync(cancellationToken);
 
         await Db.Documents

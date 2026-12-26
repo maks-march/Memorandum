@@ -64,10 +64,12 @@ export const OrganizationPage: React.FC = () => {
   const removeDialogRef = useRef<HTMLDialogElement | null>(null);
 
   const [inviteCode, setInviteCode] = useState<string | null>(null);
+  const [inviteRole, setInviteRole] = useState<2 | 3>(2);
   const [inviteLoading, setInviteLoading] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  const isAdmin = Boolean(user?.role === 'OrgAdmin' || user?.isServiceAdmin);
+  // Права на управление организацией и приглашениями на бэкенде проверяются строго по OrgAdmin.
+  const isAdmin = user?.role === 'OrgAdmin';
 
   useEffect(() => {
     document.title = 'Сотрудники | Memorandum';
@@ -120,7 +122,17 @@ export const OrganizationPage: React.FC = () => {
     setActionError(null);
     setOrgSaved(false);
     setOrgSaving(true);
-    const result = await updateCurrentOrganization(orgDraft);
+    const payload = {
+      name: orgDraft.name ?? '',
+      inn: orgDraft.inn ?? '',
+      kpp: orgDraft.kpp ?? '',
+      ogrn: orgDraft.ogrn ?? '',
+      address: orgDraft.address ?? '',
+      nrsNopriz: orgDraft.nrsNopriz ?? '',
+      selfRegulatoryOrganization: orgDraft.selfRegulatoryOrganization ?? '',
+      isForeign: Boolean(orgDraft.isForeign),
+    };
+    const result = await updateCurrentOrganization(payload);
     setOrgSaving(false);
     if (!result.ok) {
       setActionError(result.error);
@@ -172,7 +184,7 @@ export const OrganizationPage: React.FC = () => {
     setInviteLoading(true);
     setCopied(false);
 
-    const res = await requestInviteCode(2);
+    const res = await requestInviteCode(inviteRole);
     setInviteLoading(false);
 
     if (!res.ok) {
@@ -315,6 +327,20 @@ export const OrganizationPage: React.FC = () => {
             </h2>
 
             <div className={styles.inviteCodeRow}>
+              <span className={styles.inviteLabel}>Роль для нового сотрудника:</span>
+              <select
+                className={styles.roleSelect}
+                aria-label="Роль приглашаемого сотрудника"
+                value={inviteRole}
+                disabled={inviteLoading}
+                onChange={(e) => setInviteRole(Number(e.target.value) === 3 ? 3 : 2)}
+              >
+                <option value={2}>Редактор</option>
+                <option value={3}>Наблюдатель</option>
+              </select>
+            </div>
+
+            <div className={styles.inviteCodeRow}>
               <span className={styles.inviteLabel}>Код Вашей организации:</span>
               <output className={styles.inviteCodeBox} aria-live="polite">
                 {inviteCode ?? 'Не создан'}
@@ -376,7 +402,7 @@ export const OrganizationPage: React.FC = () => {
                         value={String(orgDraft[key] ?? '')}
                         onChange={(e) => {
                           setOrgSaved(false);
-                          setOrgDraft((prev) => ({ ...prev, [key]: e.target.value || null }));
+                          setOrgDraft((prev) => ({ ...prev, [key]: e.target.value }));
                         }}
                       />
                     </label>
@@ -449,6 +475,7 @@ export const OrganizationPage: React.FC = () => {
           <button
             type="button"
             autoFocus
+            disabled={busyUserId !== null}
             className={styles.secondaryPillButton}
             onClick={() => setPendingRemove(null)}
           >
@@ -456,10 +483,11 @@ export const OrganizationPage: React.FC = () => {
           </button>
           <button
             type="button"
+            disabled={busyUserId !== null}
             className={styles.dangerPillButton}
             onClick={() => void handleConfirmRemove()}
           >
-            Исключить
+            {busyUserId !== null ? 'Исключение...' : 'Исключить'}
           </button>
         </div>
       </dialog>

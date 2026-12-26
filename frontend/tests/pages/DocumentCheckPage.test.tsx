@@ -315,4 +315,65 @@ describe('DocumentCheckPage & DocumentPreviewPage', () => {
     expect(capturedSearch).toContain('section=construction');
     expect(capturedSearch).toContain('xmlPath=%2FConstruction%5B1%5D%2FDesignerNote%5B1%5D');
   });
+
+  it('DocumentCheckPage на ?run=1 вызывает POST /validate ровно один раз и блокирует «Скачать XML» при canDownloadXml=false', async () => {
+    const editor: UserProfile = {
+      id: 2,
+      email: 'editor@example.ru',
+      fullName: 'Редактор',
+      phone: null,
+      position: null,
+      organizationId: 1,
+      organizationName: 'ООО Проект',
+      role: 'Editor',
+      isServiceAdmin: false,
+    };
+
+    let validateCalls = 0;
+    let checksCalls = 0;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.includes('/api/v1/auth/csrf')) return jsonResponse({ token: 'csrf' });
+      if (url.includes('/form-manifest')) {
+        return jsonResponse({ schemaCode: '01.07', schemaTitle: '01.07', sections: [], fields: [] });
+      }
+      if (url.endsWith('/checks')) {
+        checksCalls += 1;
+        return jsonResponse([]);
+      }
+      if (url.endsWith('/validate') && method === 'POST') {
+        validateCalls += 1;
+        return jsonResponse({
+          id: 99,
+          ok: true,
+          schemaCode: '01.07',
+          checkedAt: '2026-12-26T12:00:00Z',
+          checkedBy: 'Редактор',
+          errors: [],
+          counts: { errors: 0, warnings: 0 },
+          contours: ['fields', 'rules', 'xsd'],
+          dataVersion: 1,
+        });
+      }
+      return jsonResponse({ ...sampleDetails, canDownloadXml: false });
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/documents/10/check?run=1']}>
+        <Routes>
+          <Route element={withUserOutlet(editor)()}>
+            <Route path="/documents/:id/check" element={<DocumentCheckPage />} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Ошибок не обнаружено!')).toBeInTheDocument();
+    });
+    expect(validateCalls).toBe(1);
+    expect(checksCalls).toBe(0);
+    expect(screen.getByRole('button', { name: 'Скачать XML' })).toBeDisabled();
+  });
 });

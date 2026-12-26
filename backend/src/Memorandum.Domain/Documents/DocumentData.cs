@@ -37,7 +37,9 @@ public static class DocumentData
 
         var root = Parse(dataJson);
 
-        return root[code] is { } node
+        // [fix(audit-2026-12-26)] Регистронезависимый поиск ключа раздела (в согласии с DocumentFields.Sections).
+        var key = FindKeyIgnoreCase(root, code);
+        return key is not null && root[key] is { } node
             ? node.ToJsonString(Options)
             : null;
     }
@@ -49,17 +51,30 @@ public static class DocumentData
     /// <summary>Заменяет содержимое раздела по коду из манифеста.</summary>
     public static string WithSection(string? dataJson, string code, string? sectionJson)
     {
+        // [fix(audit-2026-12-26)] Запрещаем перезапись служебного ключа __meta через публичный метод раздела.
+        if (string.Equals(code, MetaKey, StringComparison.OrdinalIgnoreCase))
+            throw new Common.ValidationException(
+                Common.ErrorCodes.InvalidFormat,
+                $"Код раздела «{code}» зарезервирован системой.");
+
         var root = Parse(dataJson);
+        var existingKey = FindKeyIgnoreCase(root, code);
 
         if (string.IsNullOrWhiteSpace(sectionJson))
         {
-            root.Remove(code);
+            if (existingKey is not null)
+                root.Remove(existingKey);
+            else
+                root.Remove(code);
             return root.ToJsonString(Options);
         }
 
         try
         {
-            root[code] = JsonNode.Parse(sectionJson);
+            var parsed = JsonNode.Parse(sectionJson);
+            if (existingKey is not null && !string.Equals(existingKey, code, StringComparison.Ordinal))
+                root.Remove(existingKey);
+            root[code] = parsed;
         }
         catch (JsonException exception)
         {
@@ -75,7 +90,9 @@ public static class DocumentData
     public static string StripMeta(string? dataJson)
     {
         var root = Parse(dataJson);
-        root.Remove(MetaKey);
+        var metaKey = FindKeyIgnoreCase(root, MetaKey);
+        if (metaKey is not null)
+            root.Remove(metaKey);
         return root.ToJsonString(Options);
     }
 
@@ -83,10 +100,16 @@ public static class DocumentData
     public static int? GetActiveVersionNumber(string? dataJson)
     {
         var root = Parse(dataJson);
-        if (root[MetaKey] is not JsonObject meta || meta["activeVersion"] is null)
+        if (root[MetaKey] is not JsonObject meta || meta["activeVersion"] is not JsonValue value)
             return null;
 
-        return meta["activeVersion"]!.GetValue<int?>();
+        // [fix(audit-2026-12-26)] Безопасное чтение числа без InvalidOperationException при неверном типе в JSONB.
+        if (value.TryGetValue<int>(out var intVal))
+            return intVal > 0 ? intVal : null;
+        if (value.TryGetValue<string>(out var strVal) && int.TryParse(strVal, out var parsed) && parsed > 0)
+            return parsed;
+
+        return null;
     }
 
     /// <summary>[fix(versions-schema-xsd)] Записывает номер активной версии документа в <c>__meta.activeVersion</c>.</summary>
@@ -115,10 +138,12 @@ public static class DocumentData
     public static string? GetVersionSchemaCode(string? dataJson)
     {
         var root = Parse(dataJson);
-        if (root[MetaKey] is not JsonObject meta)
+        if (root[MetaKey] is not JsonObject meta || meta["schemaCode"] is not JsonValue value)
             return null;
 
-        var code = meta["schemaCode"]?.GetValue<string?>();
+        if (!value.TryGetValue<string>(out var code))
+            return null;
+
         return string.IsNullOrWhiteSpace(code) ? null : code.Trim();
     }
 
@@ -126,11 +151,27 @@ public static class DocumentData
     public static string? GetVersionSchemaKind(string? dataJson)
     {
         var root = Parse(dataJson);
-        if (root[MetaKey] is not JsonObject meta)
+        if (root[MetaKey] is not JsonObject meta || meta["schemaKind"] is not JsonValue value)
             return null;
 
-        var kind = meta["schemaKind"]?.GetValue<string?>();
+        if (!value.TryGetValue<string>(out var kind))
+            return null;
+
         return string.IsNullOrWhiteSpace(kind) ? null : kind.Trim();
+    }
+
+    private static string? FindKeyIgnoreCase(JsonObject root, string key)
+    {
+        if (root.ContainsKey(key))
+            return key;
+
+        foreach (var pair in root)
+        {
+            if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase))
+                return pair.Key;
+        }
+
+        return null;
     }
 
     /// <summary>[fix(versions-schema-xsd)] Готовит JSON снимка версии с привязкой к схеме (очищая activeVersion).</summary>

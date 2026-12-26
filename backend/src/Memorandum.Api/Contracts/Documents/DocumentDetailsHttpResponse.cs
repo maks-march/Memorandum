@@ -23,7 +23,8 @@ public sealed record DocumentDetailsHttpResponse(
         new(
             DocumentHttpResponse.From(dto.Document),
             DocumentObjectHttpResponse.From(dto.Object),
-            Responsible: null,
+            // [fix(audit-2026-12-26)] Передаём ответственного из домена вместо захардкоженного null.
+            dto.Responsible is { } resp ? new UserRefHttpResponse(resp.Id, resp.FullName) : null,
             dto.Sections.Select(DocumentSectionHttpResponse.From).ToArray(),
             DocumentCompletionHttpResponse.From(dto.Completion),
             dto.Participants.Select(DocumentParticipantHttpResponse.From).ToArray(),

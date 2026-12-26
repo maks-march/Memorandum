@@ -209,11 +209,13 @@ public sealed class Document : AuditableEntity
         if (string.IsNullOrWhiteSpace(dataJson))
             throw new ValidationException(ErrorCodes.Required, "Содержимое документа обязательно.");
 
-        // [fix(versions-schema-xsd)] Сохраняем указатель текущей версии при замене рабочего содержимого.
+        // [fix(versions-schema-xsd)] Сохраняем указатель текущей версии при замене рабочего содержимого
+        // и [fix(audit-2026-12-26)] всегда очищаем сторонний __meta во входящем JSON.
         var activeVersion = ActiveVersionNumber;
+        var cleanJson = DocumentData.StripMeta(dataJson);
         DataJson = activeVersion is { } number
-            ? DocumentData.WithActiveVersionNumber(dataJson, number)
-            : dataJson;
+            ? DocumentData.WithActiveVersionNumber(cleanJson, number)
+            : cleanJson;
         Reopen();
         Touch(utcNow, updatedBy);
     }
@@ -306,6 +308,9 @@ public sealed class Document : AuditableEntity
         bool isAuto = false,
         string? createdBy = null)
     {
+        // [fix(audit-2026-12-26)] Запрещаем создание новых версий для архивного документа.
+        EnsureContentEditable("Нельзя изменить архивный документ.");
+
         // [fix(versions-schema-xsd)] Фиксируем код XML-схемы внутри снимка и делаем новую версию активной.
         var snapshotJson = DocumentData.WithVersionMeta(DataJson, SchemaVersion?.Code, Kind);
         var version = new DocumentVersion(this, NextVersionNumber(), snapshotJson, Status, utcNow, comment, isAuto, createdBy);

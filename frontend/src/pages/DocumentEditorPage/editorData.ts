@@ -291,6 +291,47 @@ export function readFieldValue(
   return undefined;
 }
 
+function collectNestedValues(current: unknown, segments: string[], index: number, out: unknown[]): void {
+  if (index >= segments.length) {
+    if (Array.isArray(current)) {
+      for (const item of current) {
+        if (isValueFilled(item)) out.push(item);
+      }
+    } else if (isValueFilled(current)) {
+      out.push(current);
+    }
+    return;
+  }
+  if (Array.isArray(current)) {
+    for (const item of current) {
+      collectNestedValues(item, segments, index, out);
+    }
+    return;
+  }
+  if (current && typeof current === 'object') {
+    const hit = getPropertyIgnoreCase(current as Record<string, unknown>, segments[index]);
+    if (hit.found) {
+      collectNestedValues(hit.value, segments, index + 1, out);
+    }
+  }
+}
+
+export function readAllFieldValues(
+  values: SectionValues,
+  sectionCode: string,
+  fieldId: string
+): unknown[] {
+  const key = storageFieldKey(sectionCode, fieldId);
+  const out: unknown[] = [];
+  if (key.includes('.')) {
+    collectNestedValues(values, key.split('.'), 0, out);
+    if (out.length > 0) return out;
+  }
+  const single = readFieldValue(values, sectionCode, fieldId);
+  if (!isValueFilled(single)) return [];
+  return Array.isArray(single) ? single.filter(isValueFilled) : [single];
+}
+
 function setNestedValue(
   source: SectionValues,
   segments: string[],
@@ -298,27 +339,32 @@ function setNestedValue(
 ): SectionValues {
   const [head, ...rest] = segments;
   if (!head) return source;
+  const hit = getPropertyIgnoreCase(source, head);
+  const targetKey = hit.found ? hit.actualKey : head;
+
   if (rest.length === 0) {
     const next: SectionValues = { ...source };
     if (nextValue === undefined) {
-      delete next[head];
+      delete next[targetKey];
     } else {
-      next[head] = nextValue;
+      next[targetKey] = nextValue;
     }
     return next;
   }
 
-  const existing = source[head];
+  const existing = hit.found ? hit.value : undefined;
+  // Не затираем массив объектов при точечной записи по вложенному пути
+  if (Array.isArray(existing)) {
+    return source;
+  }
   const childObj: SectionValues =
-    existing && typeof existing === 'object' && !Array.isArray(existing)
-      ? (existing as SectionValues)
-      : {};
+    existing && typeof existing === 'object' ? (existing as SectionValues) : {};
   const updatedChild = setNestedValue(childObj, rest, nextValue);
   const next: SectionValues = { ...source };
   if (Object.keys(updatedChild).length === 0) {
-    delete next[head];
+    delete next[targetKey];
   } else {
-    next[head] = updatedChild;
+    next[targetKey] = updatedChild;
   }
   return next;
 }
@@ -878,31 +924,97 @@ export function collectSubtreeFields(node: FieldGroupNode): FormField[] {
   return out;
 }
 
+function filterNodeActiveChoice(
+  node: FieldGroupNode,
+  sectionCode: string,
+  values: SectionValues,
+  baseStoragePath: string,
+  choiceSpecs?: readonly FormChoiceGroupSpec[] | null
+): { fields: FormField[]; children: FieldGroupNode[] } {
+  if (!choiceSpecs || choiceSpecs.length === 0 || node.virtualGroup) {
+    return { fields: node.fields, children: node.children };
+  }
+  const spec = findChoiceSpecForNode(sectionCode, node.storagePath, choiceSpecs);
+  if (!spec || spec.repeatable || spec.branches.length <= 1 || isObjectKindChoiceSpec(spec)) {
+    return { fields: node.fields, children: node.children };
+  }
+
+  const activeId = resolveActiveChoiceBranchId(spec, values, node.storagePath, baseStoragePath);
+  const activeBranch = spec.branches.find((b) => b.id === activeId) ?? spec.branches[0];
+  if (!activeBranch) return { fields: node.fields, children: node.children };
+
+  const allChoiceElements = new Set(
+    spec.branches.flatMap((b) => b.elements.map((el) => el.toLowerCase()))
+  );
+  const activeElements = new Set(activeBranch.elements.map((el) => el.toLowerCase()));
+
+  const fields = node.fields.filter((f) => {
+    const rel = relativePathFrom(sectionCode, canonicalFieldPath(f), node.storagePath);
+    const first = rel.split('.')[0]?.toLowerCase() ?? '';
+    return !allChoiceElements.has(first) || activeElements.has(first);
+  });
+  const children = node.children.filter((child) => {
+    const rawLower = child.rawName.toLowerCase();
+    return !allChoiceElements.has(rawLower) || activeElements.has(rawLower);
+  });
+
+  return { fields, children };
+}
+
+export function countGroupNodeTotal(
+  node: FieldGroupNode,
+  sectionCode: string,
+  values: SectionValues,
+  baseStoragePath = '',
+  choiceSpecs?: readonly FormChoiceGroupSpec[] | null
+): number {
+  if (node.repeatable) {
+    const rel = relativeStoragePath(node.storagePath, baseStoragePath);
+    const items = readContainerItems(values, rel);
+    const sample = items[0] ?? {};
+    const { fields, children } = filterNodeActiveChoice(node, sectionCode, sample, node.storagePath, choiceSpecs);
+    let total = fields.length;
+    for (const child of children) {
+      total += countGroupNodeTotal(child, sectionCode, sample, node.storagePath, choiceSpecs);
+    }
+    return total;
+  }
+
+  const { fields, children } = filterNodeActiveChoice(node, sectionCode, values, baseStoragePath, choiceSpecs);
+  let total = fields.length;
+  for (const child of children) {
+    total += countGroupNodeTotal(child, sectionCode, values, baseStoragePath, choiceSpecs);
+  }
+  return total;
+}
+
 export function countGroupNodeFilled(
   node: FieldGroupNode,
   sectionCode: string,
   values: SectionValues,
-  baseStoragePath = ''
+  baseStoragePath = '',
+  choiceSpecs?: readonly FormChoiceGroupSpec[] | null
 ): number {
   if (node.repeatable) {
     const rel = relativeStoragePath(node.storagePath, baseStoragePath);
     const items = readContainerItems(values, rel);
     if (items.length === 0) return 0;
-    // Считаем заполненность по первому элементу (или среднее), чтобы счётчик совпадал с totalFieldsCount.
     const first = items[0];
+    const { fields, children } = filterNodeActiveChoice(node, sectionCode, first, node.storagePath, choiceSpecs);
     let count = 0;
-    for (const field of node.fields) {
+    for (const field of fields) {
       const fRel = relativePathFrom(sectionCode, canonicalFieldPath(field), node.storagePath);
       if (isValueFilled(readRelativeValue(first, fRel))) count += 1;
     }
-    for (const child of node.children) {
-      count += countGroupNodeFilled(child, sectionCode, first, node.storagePath);
+    for (const child of children) {
+      count += countGroupNodeFilled(child, sectionCode, first, node.storagePath, choiceSpecs);
     }
     return count;
   }
 
+  const { fields, children } = filterNodeActiveChoice(node, sectionCode, values, baseStoragePath, choiceSpecs);
   let count = 0;
-  for (const field of node.fields) {
+  for (const field of fields) {
     const fPath = canonicalFieldPath(field);
     const val = baseStoragePath
       ? readRelativeValue(values, relativePathFrom(sectionCode, fPath, baseStoragePath))
@@ -911,8 +1023,8 @@ export function countGroupNodeFilled(
       count += 1;
     }
   }
-  for (const child of node.children) {
-    count += countGroupNodeFilled(child, sectionCode, values, baseStoragePath);
+  for (const child of children) {
+    count += countGroupNodeFilled(child, sectionCode, values, baseStoragePath, choiceSpecs);
   }
   return count;
 }
@@ -922,7 +1034,8 @@ export function isGroupNodeComplete(
   sectionCode: string,
   values: SectionValues,
   baseStoragePath = '',
-  hasErrors = false
+  hasErrors = false,
+  choiceSpecs?: readonly FormChoiceGroupSpec[] | null
 ): boolean {
   if (hasErrors) return false;
   const all = collectSubtreeFields(node);
@@ -931,33 +1044,51 @@ export function isGroupNodeComplete(
   if (node.repeatable) {
     const rel = relativeStoragePath(node.storagePath, baseStoragePath);
     const items = readContainerItems(values, rel);
-    if (items.length === 0) return node.minItems === 0 ? false : false;
-    const reqFields = node.fields.filter((f) => f.required);
-    if (reqFields.length > 0) {
-      return items.every((item) =>
-        reqFields.every((f) =>
-          isValueFilled(readRelativeValue(item, relativePathFrom(sectionCode, canonicalFieldPath(f), node.storagePath)))
-        )
+    if (items.length === 0) return false;
+    return items.every((item) => {
+      const { fields, children } = filterNodeActiveChoice(node, sectionCode, item, node.storagePath, choiceSpecs);
+      const reqFields = fields.filter((f) => f.required);
+      const directOk = reqFields.every((f) =>
+        isValueFilled(readRelativeValue(item, relativePathFrom(sectionCode, canonicalFieldPath(f), node.storagePath)))
       );
-    }
-    return items.some((item) => isValueFilled(item));
+      if (!directOk) return false;
+      const reqChildren = children.filter((c) => collectSubtreeFields(c).some((f) => f.required));
+      if (reqChildren.length > 0) {
+        return reqChildren.every((c) =>
+          isGroupNodeComplete(c, sectionCode, item, node.storagePath, false, choiceSpecs)
+        );
+      }
+      return reqFields.length > 0 || isValueFilled(item);
+    });
   }
 
-  const required = all.filter((f) => f.required);
-  if (required.length > 0) {
-    return required.every((f) => {
+  const { fields, children } = filterNodeActiveChoice(node, sectionCode, values, baseStoragePath, choiceSpecs);
+  const activeAll: FormField[] = [...fields];
+  for (const child of children) {
+    activeAll.push(...collectSubtreeFields(child));
+  }
+  if (activeAll.length === 0) return false;
+
+  const required = fields.filter((f) => f.required);
+  const reqChildren = children.filter((c) => collectSubtreeFields(c).some((f) => f.required));
+  if (required.length > 0 || reqChildren.length > 0) {
+    const directOk = required.every((f) => {
       const fPath = canonicalFieldPath(f);
       const val = baseStoragePath
         ? readRelativeValue(values, relativePathFrom(sectionCode, fPath, baseStoragePath))
         : readFieldValue(values, sectionCode, fPath);
       return isValueFilled(val);
     });
+    if (!directOk) return false;
+    return reqChildren.every((c) =>
+      isGroupNodeComplete(c, sectionCode, values, baseStoragePath, false, choiceSpecs)
+    );
   }
 
   // Для опциональных парных блоков (Coordinates, PriceZone): засчитываем только если заполнены все поля блока.
   const rawLower = node.rawName.toLowerCase();
   if (rawLower === 'coordinates' || rawLower === 'pricezone') {
-    return all.every((f) => {
+    return activeAll.every((f) => {
       const fPath = canonicalFieldPath(f);
       const val = baseStoragePath
         ? readRelativeValue(values, relativePathFrom(sectionCode, fPath, baseStoragePath))
@@ -966,7 +1097,7 @@ export function isGroupNodeComplete(
     });
   }
 
-  return all.some((f) => {
+  return activeAll.some((f) => {
     const fPath = canonicalFieldPath(f);
     const val = baseStoragePath
       ? readRelativeValue(values, relativePathFrom(sectionCode, fPath, baseStoragePath))
@@ -1186,12 +1317,11 @@ export function computeClientFieldErrors(
     const values = sectionData[secKey] ?? {};
     const visibleFields = filterFieldsByObjectBranch(section.fields, activeObjectBranch, choiceSpecs);
 
-    // 1. Числовые диапазоны, email и регулярные ограничения xs:pattern из XSD
+    // 1. Числовые диапазоны, email и регулярные ограничения xs:pattern из XSD (проверяем ВСЕ элементы повторяемых массивов)
     for (const field of visibleFields) {
-      const raw = readFieldValue(values, section.code, canonicalFieldPath(field));
-      if (!isValueFilled(raw)) continue;
+      const rawItems = readAllFieldValues(values, section.code, canonicalFieldPath(field));
+      if (rawItems.length === 0) continue;
 
-      const rawItems = Array.isArray(raw) ? raw : [raw];
       const errKey = `${secKey}::${field.fieldId.toLowerCase()}`;
 
       if (field.kind === 'Number' && !isSchemaVersionField(field)) {
@@ -1291,15 +1421,14 @@ export function computeClientFieldErrors(
       }
     }
 
-    // 4. Универсальная проверка взаимоисключающих одиночных xs:choice из manifest.choiceSpecs
+    // 4. Универсальная проверка взаимоисключающих одиночных xs:choice из manifest.choiceSpecs (включая корневой узел)
     if (choiceSpecs && choiceSpecs.length > 0) {
       for (const spec of choiceSpecs) {
         if (spec.repeatable || isObjectKindChoiceSpec(spec)) continue;
         const segs = spec.parentPath.split('/').filter(Boolean);
         const stripped = segs[0]?.toLowerCase() === secKey ? segs.slice(1) : segs;
-        if (stripped.length === 0) continue;
         const relParent = stripped.join('.');
-        const instances = readContainerItems(values, relParent);
+        const instances = relParent ? readContainerItems(values, relParent) : [values];
 
         for (const inst of instances) {
           const filledBranches = spec.branches.filter((b) =>

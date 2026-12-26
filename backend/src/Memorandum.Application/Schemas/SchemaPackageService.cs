@@ -155,15 +155,36 @@ public sealed class SchemaPackageService(
                 version.Deactivate(now, currentUser.Name);
 
             if (request.IsDefault)
-                await AssignDefaultAsync(version, now, cancellationToken);
+            {
+                // [fix(audit-2026-12-26)] Снимаем прежнюю схему по умолчанию на отслеживаемой сущности
+                // и сохраняем в одной транзакции, иначе уникальный частичный индекс ux_schema_versions_kind_default даёт 409.
+                await unitOfWork.ExecuteInTransactionAsync(async token =>
+                {
+                    var currentDefault = await schemas.GetDefaultAsync(version.Kind, token);
+                    if (currentDefault is not null && currentDefault.Id != version.Id)
+                    {
+                        currentDefault.UnmarkDefault(now, currentUser.Name);
+                        await unitOfWork.SaveChangesAsync(token);
+                    }
 
-            if (existing is null)
-                await schemas.AddAsync(version, cancellationToken);
+                    version.MarkDefault(now, currentUser.Name);
+                    if (existing is null)
+                        await schemas.AddAsync(version, token);
 
-            var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+                    await unitOfWork.SaveChangesAsync(token);
+                    return true;
+                }, cancellationToken);
+            }
+            else
+            {
+                if (existing is null)
+                    await schemas.AddAsync(version, cancellationToken);
 
-            if (saved.IsFailure)
-                return Result<SchemaPackageDto>.Failure(saved.Error);
+                var saved = await unitOfWork.TrySaveAsync(cancellationToken);
+
+                if (saved.IsFailure)
+                    return Result<SchemaPackageDto>.Failure(saved.Error);
+            }
         }
         catch (DomainException exception)
         {
@@ -183,20 +204,7 @@ public sealed class SchemaPackageService(
             new SchemaPackageDto(ToDto(version), Existing: !created, Changed: true, archive.WarningsOrEmpty));
     }
 
-    /// <summary>Версия по умолчанию одна на сервис: прежнюю снимаем тем же сохранением.</summary>
-    private async Task AssignDefaultAsync(
-        SchemaVersion version,
-        DateTime now,
-        CancellationToken cancellationToken)
-    {
-        var active = await schemas.GetActiveAsync(version.Kind, cancellationToken);
-
-        // Версия по умолчанию одна на вид документа: у заключения своя.
-        foreach (var other in active.Where(item => item.IsDefault && item.Code != version.Code))
-            other.UnmarkDefault(now, currentUser.Name);
-
-        version.MarkDefault(now, currentUser.Name);
-    }
+    // [fix(audit-2026-12-26)] Прежний AssignDefaultAsync использовал GetActiveAsync (AsNoTracking); логика перенесена в транзакцию с GetDefaultAsync.
 
     private static DateTime? Utc(DateTime? value) => value is null ? null : Utc(value.Value);
 

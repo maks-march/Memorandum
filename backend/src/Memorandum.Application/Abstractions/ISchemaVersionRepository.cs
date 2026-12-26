@@ -52,6 +52,10 @@ public interface ISchemaVersionRepository : IRepository<SchemaVersion>
     /// </summary>
     Task<IReadOnlyList<DocumentKindItem>> GetKindsAsync(CancellationToken cancellationToken = default);
 
+    // [fix(audit-2026-12-26)] Проверка наличия проверок/артефактов у НЕудалённых документов, ссылающихся на версию схемы.
+    Task<bool> HasActiveDocumentChecksAsync(long schemaVersionId, CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
+
     // [fix(backend-schema-delete)] Очистка soft-deleted документов и их проверок (document_checks) перед
     // удалением пустой версии схемы, иначе PostgreSQL падает с 500 по ON DELETE RESTRICT.
     Task PurgeDeletedReferencesAsync(long schemaVersionId, CancellationToken cancellationToken = default) =>

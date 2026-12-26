@@ -79,7 +79,13 @@ public sealed partial class DocumentXmlValidator(SchemaSetCache cache)
                     var path = PathOf(sender, args.Exception);
                     var rawMessage = args.Message ?? args.Exception?.Message ?? string.Empty;
                     var issueCode = CodeOf(args.Exception, rawMessage);
-                    var target = ResolveTarget(schema!.Fields, path, rawMessage);
+                    // [fix(audit-2026-12-26)] При ошибке «element 'Parent' has invalid child element 'Child'»
+                    // .NET XDocument.Validate передаёт в sender дочерний узел Child, а не контейнер Parent.
+                    // Поднимаемся к родителю Parent, чтобы верно перевести ожидаемые элементы в его контексте
+                    // и при единственном пропущенном обязательном элементе сразу направить «Перейти» на него.
+                    var effectivePath = AdjustPathForInvalidChild(path, issueCode, rawMessage);
+                    var target = ResolveTarget(schema!.Fields, effectivePath, rawMessage);
+                    var jumpTarget = ResolveExpectedJumpTarget(schema.Fields, effectivePath, issueCode, rawMessage) ?? target;
                     var actual = ActualOf(sender, args.Exception);
                     var message = BuildHumanMessage(
                         issueCode,
@@ -91,9 +97,9 @@ public sealed partial class DocumentXmlValidator(SchemaSetCache cache)
                     issues.Add(Error(
                         issueCode,
                         message,
-                        target.XmlPath ?? path,
-                        target.Field,
-                        target.SectionCode));
+                        jumpTarget.XmlPath ?? target.XmlPath ?? path,
+                        jumpTarget.Field ?? target.Field,
+                        jumpTarget.SectionCode ?? target.SectionCode));
                 });
             }
             catch (XmlSchemaValidationException exception)
@@ -195,6 +201,46 @@ public sealed partial class DocumentXmlValidator(SchemaSetCache cache)
         }
 
         return string.Concat(segments);
+    }
+
+    private static string? AdjustPathForInvalidChild(string? xmlPath, string issueCode, string rawMessage)
+    {
+        if (string.IsNullOrWhiteSpace(xmlPath) || issueCode != DocumentIssueCodes.XsdUnexpected)
+            return xmlPath;
+
+        var invalidChild = ExtractInvalidChildElement(rawMessage);
+        if (string.IsNullOrWhiteSpace(invalidChild))
+            return xmlPath;
+
+        var segments = xmlPath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length < 2)
+            return xmlPath;
+
+        var lastRaw = segments[^1];
+        var lastName = lastRaw.Contains('[') ? lastRaw[..lastRaw.IndexOf('[')] : lastRaw;
+        if (!string.Equals(lastName, invalidChild, StringComparison.OrdinalIgnoreCase))
+            return xmlPath;
+
+        return "/" + string.Join('/', segments[..^1]);
+    }
+
+    private static ResolvedTarget? ResolveExpectedJumpTarget(
+        IReadOnlyCollection<SchemaField> fields,
+        string? parentPath,
+        string issueCode,
+        string rawMessage)
+    {
+        if (string.IsNullOrWhiteSpace(parentPath)
+            || (issueCode != DocumentIssueCodes.XsdUnexpected && issueCode != DocumentIssueCodes.XsdIncomplete))
+            return null;
+
+        var expected = ExtractExpectedElements(rawMessage);
+        if (expected.Length != 1)
+            return null;
+
+        var candidatePath = $"{NormalizePath(parentPath)}/{expected[0]}";
+        var resolved = ResolveTarget(fields, candidatePath, string.Empty);
+        return resolved.SectionCode is not null ? resolved : null;
     }
 
     private static string NormalizePath(string path) =>
@@ -304,6 +350,8 @@ public sealed partial class DocumentXmlValidator(SchemaSetCache cache)
             var unexpectedDesc = unexpectedElem is { Length: > 0 }
                 ? DescribeElement(target.NormalizedPath, unexpectedElem, allFields)
                 : null;
+            if (expectedFormatted is { Length: > 0 } && unexpectedDesc is not null)
+                return $"{subject}: перед элементом {unexpectedDesc} ожидается {expectedFormatted}.";
             var msg = unexpectedDesc is not null
                 ? $"{subject}: недопустимый элемент {unexpectedDesc}."
                 : $"{subject}: содержит элемент, которого нет в схеме.";

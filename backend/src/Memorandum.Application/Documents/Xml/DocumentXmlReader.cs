@@ -29,7 +29,8 @@ public sealed record XmlReadResult(
     IReadOnlyList<XmlReadWarning> Warnings,
     string? Error = null,
     bool UnknownVersion = false,
-    bool KindAmbiguous = false)
+    bool KindAmbiguous = false,
+    string? DetectedKind = null)
 {
     public bool IsValid => Error is null;
 }
@@ -131,11 +132,14 @@ public static class DocumentXmlReader
 
             foreach (var secCode in treeSections)
             {
+                // [fix(audit-2026-12-26)] Защита от дублирующихся XmlPath в каталоге (GroupBy вместо ToDictionary)
+                // и сбор warnings для нераспознанных непустых узлов/атрибутов.
                 var secFields = treeFields
                     .Where(f => string.Equals(f.Section, secCode, StringComparison.OrdinalIgnoreCase))
-                    .ToDictionary(f => NormalizePathWithAttrs(f.XmlPath!), f => f, StringComparer.OrdinalIgnoreCase);
+                    .GroupBy(f => NormalizePathWithAttrs(f.XmlPath!), StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
 
-                var built = ReadElementTree(root, "/" + root.Name.LocalName, secFields, ref imported, handledFieldIds);
+                var built = ReadElementTree(root, "/" + root.Name.LocalName, secFields, pathLookup, warnings, ref imported, handledFieldIds);
                 if (built is Dictionary<string, object?> map && map.Count > 0)
                 {
                     sections[secCode] = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
@@ -168,7 +172,8 @@ public static class DocumentXmlReader
             JsonSerializer.Serialize(sections),
             schema.Code,
             imported,
-            warnings);
+            warnings,
+            DetectedKind: schema.Kind);
     }
 
     private static string NormalizePathWithAttrs(string path) =>
@@ -214,6 +219,8 @@ public static class DocumentXmlReader
         XElement element,
         string currentPath,
         IReadOnlyDictionary<string, SchemaField> fieldsByPath,
+        IReadOnlyDictionary<string, SchemaField> allSchemaFieldsByPath,
+        List<XmlReadWarning> warnings,
         ref int imported,
         HashSet<string> handledFieldIds)
     {
@@ -226,7 +233,16 @@ public static class DocumentXmlReader
                 continue;
             var attrPath = $"{currentPath}/@{attr.Name.LocalName}";
             if (!fieldsByPath.TryGetValue(attrPath, out var attrField))
+            {
+                if (!string.IsNullOrWhiteSpace(attr.Value)
+                    && !allSchemaFieldsByPath.ContainsKey(attrPath)
+                    && warnings.Count < 100
+                    && warnings.All(w => !string.Equals(w.Path, attrPath, StringComparison.OrdinalIgnoreCase)))
+                {
+                    warnings.Add(new XmlReadWarning(attrPath, "Атрибут отсутствует в каталоге выбранной версии схемы и не перенесён."));
+                }
                 continue;
+            }
 
             var text = attr.Value.Trim();
             if (text.Length == 0)
@@ -276,12 +292,23 @@ public static class DocumentXmlReader
             var childPrefix = childPath + "/";
             var hasDescendantFields = fieldsByPath.Keys.Any(k => k.StartsWith(childPrefix, StringComparison.OrdinalIgnoreCase));
             if (!hasDescendantFields)
+            {
+                var knownElsewhere = allSchemaFieldsByPath.ContainsKey(childPath)
+                    || allSchemaFieldsByPath.Keys.Any(k => k.StartsWith(childPrefix, StringComparison.OrdinalIgnoreCase));
+                if (!knownElsewhere
+                    && items.Any(e => !string.IsNullOrWhiteSpace(e.Value) || e.HasElements)
+                    && warnings.Count < 100
+                    && warnings.All(w => !string.Equals(w.Path, childPath, StringComparison.OrdinalIgnoreCase)))
+                {
+                    warnings.Add(new XmlReadWarning(childPath, "Элемент отсутствует в каталоге выбранной версии схемы и не перенесён."));
+                }
                 continue;
+            }
 
             var nestedItems = new List<Dictionary<string, object?>>();
             foreach (var childEl in items)
             {
-                var nested = ReadElementTree(childEl, childPath, fieldsByPath, ref imported, handledFieldIds);
+                var nested = ReadElementTree(childEl, childPath, fieldsByPath, allSchemaFieldsByPath, warnings, ref imported, handledFieldIds);
                 if (nested is Dictionary<string, object?> dict && dict.Count > 0)
                     nestedItems.Add(dict);
             }
@@ -330,6 +357,39 @@ public static class DocumentXmlReader
             var sameNamespace = byRoot.Where(schema => string.Equals(
                 schema.TargetNamespace ?? string.Empty, root.Name.NamespaceName, StringComparison.Ordinal)).ToArray();
             if (sameNamespace.Length > 0) byRoot = sameNamespace;
+            if (byRoot.Length == 1) return byRoot;
+
+            // [fix(audit-2026-12-26)] Различаем версии одного корня (например 01.05 и 01.07 или 4.01 и 4.02)
+            // по <Meta><File><Version>, атрибуту @SchemaVersion или xsi:noNamespaceSchemaLocation.
+            var versionHints = ExtractVersionHints(root);
+            if (versionHints.Length > 0)
+            {
+                var byVersion = byRoot.Where(schema =>
+                    versionHints.Any(h =>
+                        string.Equals(schema.Code, h, StringComparison.OrdinalIgnoreCase)
+                        || h.Contains(schema.Code, StringComparison.OrdinalIgnoreCase)
+                        || h.Contains(schema.Code.Replace('.', '_'), StringComparison.OrdinalIgnoreCase)))
+                    .ToArray();
+                if (byVersion.Length == 1) return byVersion;
+                if (byVersion.Length > 1) byRoot = byVersion;
+            }
+
+            // Если остались кандидаты одного вида — выбираем с наибольшим числом совпавших путей XML.
+            var rootPaths = ElementPaths(root).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var scored = byRoot.Select(schema => new
+            {
+                Schema = schema,
+                Count = schema.Fields.Count(field => field.XmlPath is { Length: > 0 } path
+                    && rootPaths.Contains(NormalizePath(path))),
+            }).ToArray();
+            var bestCount = scored.Max(item => item.Count);
+            if (bestCount > 0)
+            {
+                var winners = scored.Where(item => item.Count == bestCount).Select(item => item.Schema).ToArray();
+                return winners;
+            }
+
+            return byRoot;
         }
 
         // 2) A non-empty targetNamespace is a useful discriminator. An empty
@@ -355,6 +415,32 @@ public static class DocumentXmlReader
         if (thresholdMatches.Length == 0) return [];
         var max = thresholdMatches.Max(item => item.Count);
         return thresholdMatches.Where(item => item.Count == max).Select(item => item.Schema).ToArray();
+    }
+
+    private static string[] ExtractVersionHints(XElement root)
+    {
+        var hints = new List<string>();
+        var schemaVer = root.Attributes()
+            .FirstOrDefault(a => string.Equals(a.Name.LocalName, "SchemaVersion", StringComparison.OrdinalIgnoreCase))
+            ?.Value.Trim();
+        if (!string.IsNullOrWhiteSpace(schemaVer))
+            hints.Add(schemaVer);
+
+        var xsiNs = XNamespace.Get("http://www.w3.org/2001/XMLSchema-instance");
+        var loc = root.Attribute(xsiNs + "noNamespaceSchemaLocation")?.Value.Trim()
+                  ?? root.Attribute(xsiNs + "schemaLocation")?.Value.Trim();
+        if (!string.IsNullOrWhiteSpace(loc))
+            hints.Add(loc);
+
+        var metaVer = root.Elements()
+            .FirstOrDefault(e => string.Equals(e.Name.LocalName, "Meta", StringComparison.OrdinalIgnoreCase))
+            ?.Elements().FirstOrDefault(e => string.Equals(e.Name.LocalName, "File", StringComparison.OrdinalIgnoreCase))
+            ?.Elements().FirstOrDefault(e => string.Equals(e.Name.LocalName, "Version", StringComparison.OrdinalIgnoreCase))
+            ?.Value.Trim();
+        if (!string.IsNullOrWhiteSpace(metaVer))
+            hints.Add(metaVer);
+
+        return hints.ToArray();
     }
 
     private static string RootName(SchemaReading schema) =>

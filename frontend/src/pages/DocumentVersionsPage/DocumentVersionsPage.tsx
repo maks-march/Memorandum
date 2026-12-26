@@ -50,6 +50,7 @@ export const DocumentVersionsPage: React.FC = () => {
   const [previewSnapshot, setPreviewSnapshot] = useState<DocumentVersionSnapshot | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const previewDialogRef = useRef<HTMLDialogElement | null>(null);
+  const previewReqIdRef = useRef(0);
 
   const [pendingRestore, setPendingRestore] = useState<DocumentVersionItem | null>(null);
   const [restoring, setRestoring] = useState(false);
@@ -159,9 +160,11 @@ export const DocumentVersionsPage: React.FC = () => {
   };
 
   const handleOpenPreview = async (versionNumber: number) => {
+    const reqId = ++previewReqIdRef.current;
     setError(null);
     setPreviewLoading(true);
     const res = await getDocumentVersionSnapshot(documentId, versionNumber);
+    if (previewReqIdRef.current !== reqId) return;
     setPreviewLoading(false);
 
     if (!res.ok) {
@@ -169,6 +172,26 @@ export const DocumentVersionsPage: React.FC = () => {
       return;
     }
     setPreviewSnapshot(res.data);
+  };
+
+  const handleClosePreview = () => {
+    previewReqIdRef.current += 1;
+    setPreviewLoading(false);
+    setPreviewSnapshot(null);
+  };
+
+  const handleLoadCurrentVersion = async () => {
+    if (!currentVersion) return;
+    setRestoring(true);
+    setError(null);
+    setNotice(null);
+    const res = await restoreDocumentVersion(documentId, currentVersion.number);
+    setRestoring(false);
+    if (!res.ok) {
+      setError(res.error);
+      return;
+    }
+    navigate(`/documents/${documentId}/edit`);
   };
 
   const handleConfirmRestore = async () => {
@@ -331,7 +354,13 @@ export const DocumentVersionsPage: React.FC = () => {
       </div>
 
       {/* Карточка управления версиями — только для ролей с правами редактирования */}
-      {!isViewer && (
+      {!isViewer && isArchived && (
+        <div role="status" className={styles.noticeBanner}>
+          Документ находится в архиве: создание, обновление и восстановление версий недоступны.
+        </div>
+      )}
+
+      {!isViewer && !isArchived && (
         <section className={styles.newVersionCard} aria-labelledby="new-version-title">
           <h2 id="new-version-title" className={styles.cardTitle}>
             Новая версия
@@ -356,10 +385,15 @@ export const DocumentVersionsPage: React.FC = () => {
               <button
                 type="button"
                 className={styles.secondaryPillButton}
-                disabled={busy}
-                onClick={() => navigate(`/documents/${documentId}/edit`)}
+                disabled={!canMutate || busy || !currentVersion}
+                title={
+                  !currentVersion
+                    ? 'Сначала сохраните хотя бы одну версию документа'
+                    : `Загрузить снимок ред. ${currentVersion.number} в редактор`
+                }
+                onClick={() => void handleLoadCurrentVersion()}
               >
-                Загрузить текущую версию
+                {restoring ? 'Загрузка...' : 'Загрузить текущую версию'}
               </button>
               <button
                 type="button"
@@ -391,7 +425,7 @@ export const DocumentVersionsPage: React.FC = () => {
         ref={previewDialogRef}
         className={styles.snapshotDialog}
         aria-labelledby="snapshot-title"
-        onClose={() => setPreviewSnapshot(null)}
+        onClose={handleClosePreview}
       >
         <div className={styles.snapshotHeader}>
           <h2 id="snapshot-title" className={styles.dialogTitle}>
@@ -405,7 +439,7 @@ export const DocumentVersionsPage: React.FC = () => {
             type="button"
             autoFocus
             className={styles.secondaryPillSmall}
-            onClick={() => setPreviewSnapshot(null)}
+            onClick={handleClosePreview}
           >
             Закрыть
           </button>

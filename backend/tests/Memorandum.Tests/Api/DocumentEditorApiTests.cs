@@ -1180,6 +1180,47 @@ public sealed class DocumentEditorApiTests : IClassFixture<ApiFixture>
         Assert.True(result.Ok, string.Join("; ", result.Errors.Select(issue => $"{issue.Code}: {issue.Message}")));
     }
 
+    [Fact]
+    public async Task Audit_regressions_zero_id_archived_version_responsible_and_partial_contours()
+    {
+        var (session, documentId) = await CreateDocumentAsync();
+
+        // 1. id <= 0 возвращает 404, а не 500
+        using var zeroDoc = await session.GetAsync("/api/v1/documents/0");
+        Assert.Equal(HttpStatusCode.NotFound, zeroDoc.StatusCode);
+
+        // 2. Частичная проверка contours=["rules"] НЕ выставляет verified / canDownloadXml=true
+        using var partialCheck = await session.PostAsync(
+            $"/api/v1/documents/{documentId}/validate",
+            new ValidateDocumentHttpRequest(["rules"]));
+        Assert.Equal(HttpStatusCode.OK, partialCheck.StatusCode);
+        using var afterPartial = await session.GetAsync($"/api/v1/documents/{documentId}");
+        var partialCard = await afterPartial.Content.ReadFromJsonAsync<DocumentDetailsHttpResponse>(Json);
+        Assert.NotEqual("verified", partialCard!.Document.Status);
+        Assert.False(partialCard.CanDownloadXml);
+
+        // 3. PATCH responsibleUserId с участником проекта возвращает 200 и заполняет Responsible
+        using var meResp = await session.GetAsync("/api/v1/me");
+        var me = await meResp.Content.ReadFromJsonAsync<JsonElement>(Json);
+        var myId = me.GetProperty("id").GetInt64();
+        using var assignResp = await session.SendAsync(
+            HttpMethod.Patch,
+            $"/api/v1/documents/{documentId}",
+            JsonContent.Create(new UpdateDocumentHttpRequest(ResponsibleUserId: myId)));
+        Assert.Equal(HttpStatusCode.OK, assignResp.StatusCode);
+        var assignedCard = await assignResp.Content.ReadFromJsonAsync<DocumentDetailsHttpResponse>(Json);
+        Assert.NotNull(assignedCard!.Responsible);
+        Assert.Equal(myId, assignedCard.Responsible!.Id);
+
+        // 4. В архивном документе создание версии заблокировано (409)
+        using var archived = await session.PostAsync($"/api/v1/documents/{documentId}/archive", body: null);
+        Assert.Equal(HttpStatusCode.NoContent, archived.StatusCode);
+        using var blockedVer = await session.PostAsync(
+            $"/api/v1/documents/{documentId}/versions",
+            new CreateVersionHttpRequest("На архивном"));
+        Assert.Equal(HttpStatusCode.Conflict, blockedVer.StatusCode);
+    }
+
     private async Task EnsureSchemaAsync()
     {
         await using var context = _fixture.NewContext();

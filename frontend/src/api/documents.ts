@@ -371,8 +371,8 @@ export async function importDocumentXml(
       ok: false,
       status: res.status,
       code: res.code,
-      error: res.problem?.title || res.error,
-      detail: res.problem?.detail || res.detail,
+      error: res.error,
+      detail: res.detail,
       detectedSchema: res.problem?.detectedSchema || res.problem?.detectedSchemaCode,
     };
   }

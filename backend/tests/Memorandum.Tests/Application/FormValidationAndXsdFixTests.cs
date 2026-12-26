@@ -882,4 +882,66 @@ public sealed class FormValidationAndXsdFixTests
         Assert.Contains("SubTitle", xsdIssue.Message);
         Assert.DoesNotContain("Документ: значение не соответствует типу данных", xsdIssue.Message);
     }
+
+    [Fact]
+    public void Invalid_child_element_resolves_parent_container_and_expected_field_label()
+    {
+        const string xsd = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified">
+              <xs:element name="Construction">
+                <xs:complexType>
+                  <xs:sequence>
+                    <xs:element name="NonIndustrialObject">
+                      <xs:complexType>
+                        <xs:sequence>
+                          <xs:element name="Name" type="xs:string">
+                            <xs:annotation><xs:documentation>Наименование объекта капитального строительства</xs:documentation></xs:annotation>
+                          </xs:element>
+                          <xs:element name="MainTEI" minOccurs="0" maxOccurs="unbounded">
+                            <xs:complexType>
+                              <xs:sequence>
+                                <xs:element name="Name" type="xs:string">
+                                  <xs:annotation><xs:documentation>Наименование показателя</xs:documentation></xs:annotation>
+                                </xs:element>
+                              </xs:sequence>
+                            </xs:complexType>
+                          </xs:element>
+                        </xs:sequence>
+                      </xs:complexType>
+                    </xs:element>
+                  </xs:sequence>
+                </xs:complexType>
+              </xs:element>
+            </xs:schema>
+            """;
+
+        var bytes = Encoding.UTF8.GetBytes(xsd);
+        var archive = SchemaPackage.Read(bytes, "note.xsd", null);
+        Assert.True(archive.IsValid, archive.CompileError);
+        var schema = SchemaVersion.Register(DocumentKinds.Default, null, "01.98", "Invalid child test", TestHelpers.Now, TestHelpers.Now);
+        schema.ReplacePackage(
+            [new Memorandum.Domain.Schemas.SchemaPackageFile(SchemaFileKind.Xsd, "note.xsd", "application/xml", bytes, TestHelpers.Now)],
+            TestHelpers.Now);
+        schema.MarkCompiled(archive.EntryPoint, archive.TargetNamespace, archive.Fields, TestHelpers.Now, sections: archive.Sections);
+
+        // Заполнен только MainTEI без обязательного NonIndustrialObject/Name
+        const string data = """
+            {
+              "construction": {
+                "NonIndustrialObject": {
+                  "MainTEI": [{ "Name": "Общая площадь" }]
+                }
+              }
+            }
+            """;
+
+        var xsdResult = XmlValidator.Validate(data, schema);
+        var issue = Assert.Single(xsdResult.Issues);
+        Assert.Equal(DocumentIssueCodes.XsdUnexpected, issue.Code);
+        Assert.Contains("Непроизводственный объект", issue.Message);
+        Assert.Contains("Наименование объекта капитального строительства", issue.Message);
+        Assert.Equal("/Construction/NonIndustrialObject/Name", issue.XmlPath);
+        Assert.NotNull(issue.Field);
+    }
 }

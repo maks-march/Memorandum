@@ -68,6 +68,9 @@ public sealed record DocumentCompletionDto(
 /// <summary>Прогресс по одному разделу: сколько полей заполнено из скольких.</summary>
 public sealed record DocumentSectionCompletionDto(string Code, int Filled, int Total, int Required);
 
+/// <summary>[fix(audit-2026-12-26)] Краткая ссылка на ответственного пользователя в карточке документа.</summary>
+public sealed record DocumentResponsibleDto(long Id, string FullName);
+
 /// <summary>
 /// Карточка документа: метаданные, снимок объекта, участники и прогресс.
 /// </summary>
@@ -81,7 +84,8 @@ public sealed record DocumentDetailsDto(
     IReadOnlyList<DocumentSectionDto> Sections,
     DocumentCompletionDto Completion,
     IReadOnlyList<DocumentParticipantDto> Participants,
-    bool CanDownloadXml);
+    bool CanDownloadXml,
+    DocumentResponsibleDto? Responsible = null);
 
 /// <summary>Участник документа: застройщик, ГИП, специалист и т. д.</summary>
 public sealed record DocumentParticipantDto(

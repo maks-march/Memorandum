@@ -118,6 +118,7 @@ export const ImportDocumentPage: React.FC = () => {
   }, [isViewer, navigate, numericProjectId]);
 
   useEffect(() => {
+    if (isViewer) return;
     let isMounted = true;
     getSchemaVersions().then((res) => {
       if (!isMounted) return;
@@ -150,6 +151,10 @@ export const ImportDocumentPage: React.FC = () => {
       setFormError('Загрузите файл пояснительной записки в формате XML (.xml).');
       return;
     }
+    if (file.size === 0 || file.size > 10 * 1024 * 1024) {
+      setFormError('Размер XML-файла должен быть больше 0 и не превышать 10 МБ.');
+      return;
+    }
 
     setSelectedFile(file);
     if (!titleEditedManually || !docTitle.trim()) {
@@ -170,6 +175,7 @@ export const ImportDocumentPage: React.FC = () => {
 
   const handleDragEnter = (e: React.DragEvent) => {
     e.preventDefault();
+    if (viewState.status === 'uploading') return;
     dragDepthRef.current += 1;
     setIsDragOver(true);
   };
@@ -190,6 +196,7 @@ export const ImportDocumentPage: React.FC = () => {
     e.preventDefault();
     dragDepthRef.current = 0;
     setIsDragOver(false);
+    if (viewState.status === 'uploading') return;
 
     const file = e.dataTransfer.files?.[0];
     if (file) {

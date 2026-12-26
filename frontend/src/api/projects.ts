@@ -94,12 +94,16 @@ function mapBackendProject(p: BackendProjectDto): ProjectItem {
 export async function getProjects(params?: {
   q?: string;
   archived?: boolean;
+  workType?: string;
+  responsibleId?: number;
   page?: number;
   pageSize?: number;
 }): Promise<{ items: ProjectItem[]; total: number; error?: string }> {
   const query = new URLSearchParams();
   if (params?.q?.trim()) query.set('q', params.q.trim());
   if (params?.archived !== undefined) query.set('archived', String(params.archived));
+  if (params?.workType?.trim()) query.set('workType', params.workType.trim());
+  if (params?.responsibleId !== undefined) query.set('responsibleId', String(params.responsibleId));
   if (params?.page !== undefined) query.set('page', String(params.page));
   if (params?.pageSize !== undefined) query.set('pageSize', String(params.pageSize));
   const qs = query.toString();
@@ -141,31 +145,20 @@ export async function createProject(input: CreateProjectInput): Promise<ApiResul
     code: input.code || null,
   };
 
-  const res = await apiMutate<BackendProjectDto>('/api/v1/projects', {
+  const res = await apiMutate<{ project: BackendProjectDto } | BackendProjectDto>('/api/v1/projects', {
     method: 'POST',
     jsonBody: body,
   });
   if (!res.ok) return res;
 
-  if (res.data && typeof res.data.id === 'number' && res.data.objectName) {
-    return { ok: true, data: mapBackendProject(res.data) };
+  const dto = res.data && 'project' in res.data ? res.data.project : res.data;
+  if (dto && typeof dto.id === 'number') {
+    return { ok: true, data: mapBackendProject(dto) };
   }
 
   return {
-    ok: true,
-    data: {
-      id: res.data?.id ?? Date.now(),
-      name: input.name,
-      objectName: input.objectName,
-      addressText: input.addressText,
-      workType: input.workType,
-      responsibleName: input.responsibleName || 'Не назначен',
-      responsibleUserId: input.responsibleUserId || null,
-      createdAt: input.createdAt || formatDateRu(new Date().toISOString()),
-      isArchived: false,
-      documentsCount: 0,
-      code: input.code,
-    },
+    ok: false,
+    error: 'Некорректный ответ сервера при создании проекта.',
   };
 }
 

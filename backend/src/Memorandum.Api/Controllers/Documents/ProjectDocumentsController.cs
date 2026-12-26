@@ -61,6 +61,8 @@ public sealed class ProjectDocumentsController(
     /// <response code="403">Роль не позволяет создавать документы.</response>
     /// <response code="404">Проекта нет или он принадлежит другой организации.</response>
     /// <response code="409">Документ с таким заголовком в проекте уже есть.</response>
+    // [fix(audit-2026-12-26)] Явно ограничиваем действие создания документа HTTP-методом POST.
+    [HttpPost]
     [RequireAntiforgeryToken]
     public async Task<IActionResult> Create(
         long projectId,

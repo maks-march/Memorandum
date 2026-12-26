@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   generateAndDownloadXml,
@@ -11,7 +11,11 @@ import {
   type ValidationResult,
 } from '@/api';
 import { useDashboardUser } from '@/components/layout/DashboardLayout/DashboardLayout';
-import { humanizeXmlPath, normalizeXmlPath } from '@/pages/DocumentEditorPage/editorData';
+import {
+  humanizeGroupSegment,
+  humanizeXmlPath,
+  normalizeXmlPath,
+} from '@/pages/DocumentEditorPage/editorData';
 import styles from './DocumentCheckPage.module.css';
 
 export const DocumentCheckPage: React.FC = () => {
@@ -29,6 +33,14 @@ export const DocumentCheckPage: React.FC = () => {
   const [validating, setValidating] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Фиксируем ?run=1 через ref, чтобы очистка URL (setSearchParams) не перезапускала загрузку и не гонялась с validateDocument.
+  const runParamRef = useRef(searchParams.get('run') === '1');
+  useEffect(() => {
+    if (searchParams.get('run') === '1') {
+      runParamRef.current = true;
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     document.title = 'Проверка документа | Memorandum';
@@ -65,7 +77,8 @@ export const DocumentCheckPage: React.FC = () => {
       return;
     }
 
-    const shouldRunNow = searchParams.get('run') === '1';
+    const shouldRunNow = runParamRef.current;
+    runParamRef.current = false;
 
     (async () => {
       setLoading(true);
@@ -118,7 +131,7 @@ export const DocumentCheckPage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [documentId, isViewer, runValidation, searchParams, setSearchParams]);
+  }, [documentId, isViewer, runValidation, setSearchParams]);
 
   const sectionTitleMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -203,28 +216,128 @@ export const DocumentCheckPage: React.FC = () => {
       {loading || (validating && !check) ? (
         <p className={styles.loadingText}>Выполняется проверка документа...</p>
       ) : check && !hasErrors ? (
-        <div className={styles.successBlock} role="status">
-          <p className={styles.successTitle}>Ошибок не обнаружено!</p>
-          <p className={styles.successSubtitle}>
-            Вы можете скачать XML файл по кнопке ниже.
-          </p>
+        <div>
+          <div className={styles.successBlock} role="status">
+            <p className={styles.successTitle}>Ошибок не обнаружено!</p>
+            <p className={styles.successSubtitle}>
+              {details?.canDownloadXml
+                ? 'Вы можете скачать XML файл по кнопке ниже.'
+                : 'Документ изменялся после последней проверки. Нажмите «Проверить повторно», чтобы разблокировать скачивание XML.'}
+            </p>
 
-          <div className={styles.successActions}>
-            <button
-              type="button"
-              className={styles.primaryPillButton}
-              onClick={() => void handleDownloadXml()}
-              disabled={downloading}
-            >
-              {downloading ? 'Подготовка...' : 'Скачать XML'}
-            </button>
-            <Link
-              to={`/documents/${documentId}/preview`}
-              className={styles.secondaryPillButton}
-            >
-              Предварительный просмотр
-            </Link>
+            <div className={styles.successActions}>
+              <button
+                type="button"
+                className={styles.primaryPillButton}
+                onClick={() => void handleDownloadXml()}
+                disabled={downloading || !details?.canDownloadXml}
+                title={
+                  !details?.canDownloadXml
+                    ? 'Выполните повторную проверку, чтобы подтвердить актуальное содержимое'
+                    : undefined
+                }
+              >
+                {downloading ? 'Подготовка...' : 'Скачать XML'}
+              </button>
+              <Link
+                to={`/documents/${documentId}/preview`}
+                className={styles.secondaryPillButton}
+              >
+                Предварительный просмотр
+              </Link>
+            </div>
           </div>
+
+          {errorsList.length > 0 && (
+            <div className={styles.tableWrapper}>
+              <table className={styles.table}>
+                <thead>
+                  <tr className={styles.tableHeadRow}>
+                    <th scope="col" className={styles.th}>
+                      Раздел
+                    </th>
+                    <th scope="col" className={styles.th}>
+                      Поле
+                    </th>
+                    <th scope="col" className={styles.th}>
+                      Предупреждение
+                    </th>
+                    <th scope="col" className={styles.thAction}>
+                      Действие
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {errorsList.map((item, idx) => {
+                    const normalizedPath = normalizeXmlPath(item.xmlPath);
+                    const matchedFieldByPath = normalizedPath
+                      ? manifest?.fields.find(
+                          (f) =>
+                            normalizeXmlPath(f.xmlPath).toLowerCase() === normalizedPath.toLowerCase() ||
+                            normalizeXmlPath(f.xmlPath).toLowerCase().startsWith(`${normalizedPath.toLowerCase()}/`)
+                        )
+                      : undefined;
+                    const effectiveSection = item.section || matchedFieldByPath?.section || '';
+                    const fieldTitle =
+                      fieldLabelMap.get(item.fieldId) ||
+                      fieldLabelMap.get(item.fieldId.toLowerCase()) ||
+                      fieldLabelMap.get(item.xmlPath) ||
+                      fieldLabelMap.get(normalizedPath.toLowerCase()) ||
+                      humanizeXmlPath(item.xmlPath) ||
+                      item.fieldId ||
+                      item.xmlPath ||
+                      '—';
+                    const xmlSegments = normalizedPath.split('/').filter(Boolean);
+                    const singleSectionSchema = (manifest?.sections.length ?? 0) === 1;
+                    const groupCandidate =
+                      singleSectionSchema && xmlSegments.length >= 3
+                        ? humanizeGroupSegment(xmlSegments[1])
+                        : '';
+                    const groupFallback =
+                      groupCandidate && groupCandidate.toLowerCase() !== fieldTitle.toLowerCase()
+                        ? groupCandidate
+                        : '';
+                    const sectionTitle =
+                      groupFallback ||
+                      sectionTitleMap.get(effectiveSection.toLowerCase()) ||
+                      effectiveSection ||
+                      'Документ';
+                    const targetParams = new URLSearchParams();
+                    if (effectiveSection) targetParams.set('section', effectiveSection);
+                    if (item.fieldId) targetParams.set('field', item.fieldId);
+                    if (item.xmlPath) targetParams.set('xmlPath', item.xmlPath);
+
+                    return (
+                      <tr
+                        key={`warn-${item.section}-${item.fieldId}-${item.xmlPath}-${idx}`}
+                        className={styles.tableRow}
+                      >
+                        <td className={styles.td}>{sectionTitle}</td>
+                        <td className={styles.td}>{fieldTitle}</td>
+                        <td className={styles.td}>{item.message}</td>
+                        <td className={styles.tdAction}>
+                          <button
+                            type="button"
+                            className={styles.goButton}
+                            onClick={() => {
+                              const qs = targetParams.toString();
+                              navigate(
+                                qs
+                                  ? `/documents/${documentId}/edit?${qs}`
+                                  : `/documents/${documentId}/edit`
+                              );
+                            }}
+                          >
+                            Перейти
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       ) : check ? (
         <div>
@@ -267,10 +380,6 @@ export const DocumentCheckPage: React.FC = () => {
                       )
                     : undefined;
                   const effectiveSection = item.section || matchedFieldByPath?.section || '';
-                  const sectionTitle =
-                    sectionTitleMap.get(effectiveSection.toLowerCase()) ||
-                    effectiveSection ||
-                    'Документ';
                   const fieldTitle =
                     fieldLabelMap.get(item.fieldId) ||
                     fieldLabelMap.get(item.fieldId.toLowerCase()) ||
@@ -280,6 +389,21 @@ export const DocumentCheckPage: React.FC = () => {
                     item.fieldId ||
                     item.xmlPath ||
                     '—';
+                  const xmlSegments = normalizedPath.split('/').filter(Boolean);
+                  const singleSectionSchema = (manifest?.sections.length ?? 0) === 1;
+                  const groupCandidate =
+                    singleSectionSchema && xmlSegments.length >= 3
+                      ? humanizeGroupSegment(xmlSegments[1])
+                      : '';
+                  const groupFallback =
+                    groupCandidate && groupCandidate.toLowerCase() !== fieldTitle.toLowerCase()
+                      ? groupCandidate
+                      : '';
+                  const sectionTitle =
+                    groupFallback ||
+                    sectionTitleMap.get(effectiveSection.toLowerCase()) ||
+                    effectiveSection ||
+                    'Документ';
 
                   const targetParams = new URLSearchParams();
                   if (effectiveSection) targetParams.set('section', effectiveSection);

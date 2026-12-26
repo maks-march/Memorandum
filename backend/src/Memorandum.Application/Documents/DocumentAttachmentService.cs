@@ -66,6 +66,12 @@ public sealed class DocumentAttachmentService(
                 ? upload.FieldId.Trim()
                 : $"{section}.{upload.FieldId.Trim()}";
 
+        // [fix(audit-2026-12-26)] Сначала проверяем архивность документа, затем дедупликацию по SHA-256.
+        if (document.IsArchived)
+            return Result<DocumentAttachmentDto>.Failure(Error.Business(
+                ErrorCodes.DocumentArchived,
+                "Нельзя изменить архивный документ."));
+
         var sha256 = Convert.ToHexStringLower(SHA256.HashData(upload.Content));
 
         // Тот же файл уже приложен: второй записи и второго файла в хранилище не нужно.
@@ -253,11 +259,19 @@ public sealed class DocumentAttachmentService(
             return Result<Document>.Failure(
                 Error.Business(ErrorCodes.Forbidden, "Роль не позволяет изменять документы."));
 
-        Guard.PositiveId(documentId, "Документ");
+        // [fix(audit-2026-12-26)] Безопасная проверка id <= 0 (404 вместо 500) и запрет правки вложений в архивном проекте.
+        if (documentId <= 0)
+            return Result<Document>.Failure(Error.NotFound("Документ", documentId));
+
         var document = await documents.GetDetailsAsync(documentId, cancellationToken);
 
         if (document is null || document.OrganizationId != membership.OrganizationId || document.IsDeleted)
             return Result<Document>.Failure(Error.NotFound("Документ", documentId));
+
+        if (requireWrite && document.Project?.IsArchived == true)
+            return Result<Document>.Failure(Error.Business(
+                ErrorCodes.ProjectArchived,
+                "Нельзя изменять вложения в архивном проекте."));
 
         return Result<Document>.Success(document);
     }
