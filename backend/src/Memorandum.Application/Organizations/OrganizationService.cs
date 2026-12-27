@@ -114,7 +114,8 @@ public sealed class OrganizationService(
 
             if (request.Role is { } roleText)
             {
-                if (!Enum.TryParse<OrganizationRole>(roleText, ignoreCase: true, out var role))
+                // [fix(audit-2026-12-26-v2)] Отклоняем произвольные числовые строки вроде "999" через Enum.IsDefined.
+                if (!Enum.TryParse<OrganizationRole>(roleText, ignoreCase: true, out var role) || !Enum.IsDefined(role))
                     return Result<OrganizationMemberDto>.Failure(Error.Business(
                         ErrorCodes.Validation,
                         $"Роль: допустимые значения — {string.Join(", ", Enum.GetNames<OrganizationRole>())}."));

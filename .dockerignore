@@ -27,10 +27,16 @@ infra/certs
 backups
 
 # документация и тестовые артефакты (в образы не нужны)
+.memory
 docs
-*.md
+**/*.md
 !README.md
+infra/dumps
+demo_samples
+backend/tools
 uploads
 tests/e2e/report
 backend/tests
+test-results
+vulnerable.txt
 coverage

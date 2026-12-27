@@ -50,6 +50,95 @@ function toDateTimeLocalValue(raw: string): string {
   return trimmed;
 }
 
+interface NumericTextInputProps {
+  id?: string;
+  value: unknown;
+  className: string;
+  placeholder: string;
+  disabled: boolean;
+  invalid: boolean;
+  onChange: (nextVal: unknown) => void;
+}
+
+/**
+ * Управляемое числовое поле (`type="text" inputMode="decimal"`):
+ * хранит промежуточный ввод ("56.", "56.0", "0.00", "-0.0") без мгновенной обрезки `.0`,
+ * поддерживает запятую как десятичный разделитель и нормализует число на `blur`.
+ */
+const NumericTextInput: React.FC<NumericTextInputProps> = ({
+  id,
+  value,
+  className,
+  placeholder,
+  disabled,
+  invalid,
+  onChange,
+}) => {
+  const external = value === null || value === undefined ? '' : String(value);
+  const [rawText, setRawText] = useState(external);
+  const [isFocused, setIsFocused] = useState(false);
+
+  useEffect(() => {
+    if (!isFocused) {
+      setRawText(external);
+    }
+  }, [external, isFocused]);
+
+  return (
+    <input
+      id={id}
+      type="text"
+      inputMode="decimal"
+      autoComplete="off"
+      className={className}
+      placeholder={placeholder}
+      value={isFocused ? rawText : external}
+      disabled={disabled}
+      aria-invalid={invalid}
+      onFocus={() => {
+        setIsFocused(true);
+        setRawText(external);
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setRawText(raw);
+        const trimmed = raw.trim();
+        if (trimmed === '') {
+          onChange('');
+          return;
+        }
+        const normalized = trimmed.replace(/\s+/g, '').replace(',', '.');
+        const parsed = Number(normalized);
+        // Эмитим число только когда его строковое представление не теряет хвостовые нули/точку
+        // (например "56.0" или "56." остаются строкой до завершения ввода).
+        if (Number.isFinite(parsed) && String(parsed) === normalized) {
+          onChange(parsed);
+        } else {
+          onChange(normalized);
+        }
+      }}
+      onBlur={() => {
+        setIsFocused(false);
+        const trimmed = rawText.trim();
+        if (trimmed === '') {
+          setRawText('');
+          if (external !== '') onChange('');
+          return;
+        }
+        const normalized = trimmed.replace(/\s+/g, '').replace(',', '.');
+        const parsed = Number(normalized);
+        if (Number.isFinite(parsed)) {
+          setRawText(String(parsed));
+          onChange(parsed);
+        } else {
+          setRawText(normalized);
+          onChange(normalized);
+        }
+      }}
+    />
+  );
+};
+
 function normalizeTableRows(raw: unknown): TableRowItem[] {
   if (!Array.isArray(raw)) return [];
   return raw.map((entry) => {
@@ -93,6 +182,7 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
   const [dictLoading, setDictLoading] = useState(false);
   const [dictLoaded, setDictLoaded] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [deletingAttachmentId, setDeletingAttachmentId] = useState<number | null>(null);
   const [crcMap, setCrcMap] = useState<Record<string, string>>({});
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const sigInputRef = useRef<HTMLInputElement | null>(null);
@@ -330,11 +420,6 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
       (field.xmlPath ?? '').toLowerCase().endsWith('/exportdatetime'));
   const isGuid = isGuidField(field);
   const effectiveKind = isVersionText ? 'String' : field.kind;
-  const leafLower = field.fieldId.split('.').pop()?.toLowerCase() ?? '';
-  const effectiveMin =
-    field.min ?? (leafLower === 'latitude' ? -90 : leafLower === 'longitude' ? -180 : undefined);
-  const effectiveMax =
-    field.max ?? (leafLower === 'latitude' ? 90 : leafLower === 'longitude' ? 180 : undefined);
 
   // Повторяемое листовое поле (поддерживает String, Text, Number, Date и Reference)
   if (repeatableLeaf) {
@@ -381,6 +466,11 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
                         onChange={(e) => updateItem(idx, e.target.value)}
                       >
                         <option value="">Ничего не выбрано</option>
+                        {itemStr &&
+                          !dictLoading &&
+                          !dictOptions.some((opt) => opt.code === itemStr) && (
+                            <option value={itemStr}>{itemStr}</option>
+                          )}
                         {dictOptions.map((opt) => (
                           <option key={opt.code} value={opt.code}>
                             {opt.name}
@@ -399,36 +489,37 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
                         onChange={(e) => updateItem(idx, e.target.value)}
                       />
                     ) : effectiveKind === 'Number' ? (
-                      <input
+                      <NumericTextInput
                         id={idx === 0 ? inputId : undefined}
-                        type="number"
-                        step="any"
-                        min={effectiveMin}
-                        max={effectiveMax}
+                        value={itemVal}
                         className={`${styles.textInput} ${errorText ? styles.inputError : ''}`}
                         placeholder="Введите число"
-                        value={itemStr}
                         disabled={readOnly}
-                        aria-invalid={Boolean(errorText)}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          if (raw.trim() === '') {
-                            updateItem(idx, '');
-                          } else {
-                            const num = Number(raw);
-                            updateItem(idx, Number.isFinite(num) ? num : raw);
-                          }
-                        }}
+                        invalid={Boolean(errorText)}
+                        onChange={(next) =>
+                          updateItem(idx, typeof next === 'number' ? next : String(next ?? ''))
+                        }
                       />
                     ) : effectiveKind === 'Date' ? (
                       <input
                         id={idx === 0 ? inputId : undefined}
                         type={field.format?.toLowerCase() === 'datetime' ? 'datetime-local' : 'date'}
                         className={`${styles.textInput} ${errorText ? styles.inputError : ''}`}
-                        value={itemStr}
+                        value={
+                          field.format?.toLowerCase() === 'datetime'
+                            ? toDateTimeLocalValue(itemStr)
+                            : itemStr
+                        }
                         disabled={readOnly}
                         aria-invalid={Boolean(errorText)}
-                        onChange={(e) => updateItem(idx, e.target.value)}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (field.format?.toLowerCase() === 'datetime') {
+                            updateItem(idx, raw ? (raw.length === 16 ? `${raw}:00` : raw) : '');
+                          } else {
+                            updateItem(idx, raw);
+                          }
+                        }}
                       />
                     ) : (
                       <input
@@ -535,6 +626,16 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
               onChange(raw ? (raw.length === 16 ? `${raw}:00` : raw) : '');
             }}
           />
+        ) : effectiveKind === 'Number' ? (
+          <NumericTextInput
+            id={inputId}
+            value={value}
+            className={`${styles.textInput} ${errorText ? styles.inputError : ''}`}
+            placeholder="Введите число"
+            disabled={readOnly}
+            invalid={Boolean(errorText)}
+            onChange={onChange}
+          />
         ) : (
           <div className={isGuid && !readOnly ? styles.inputWithAction : undefined}>
             <input
@@ -542,15 +643,10 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
               type={
                 effectiveKind === 'Date'
                   ? 'date'
-                  : effectiveKind === 'Number'
-                    ? 'number'
-                    : field.format === 'email'
-                      ? 'email'
-                      : 'text'
+                  : field.format === 'email'
+                    ? 'email'
+                    : 'text'
               }
-              step={effectiveKind === 'Number' ? 'any' : undefined}
-              min={effectiveKind === 'Number' && effectiveMin != null ? effectiveMin : undefined}
-              max={effectiveKind === 'Number' && effectiveMax != null ? effectiveMax : undefined}
               maxLength={effectiveKind === 'String' && field.maxLength != null ? field.maxLength : undefined}
               className={`${styles.textInput} ${errorText ? styles.inputError : ''}`}
               placeholder={
@@ -564,26 +660,12 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
                         ? 'ИНН (10 или 12 цифр)'
                         : field.format === 'snils'
                           ? '000-000-000 00'
-                          : effectiveKind === 'Number'
-                            ? 'Введите число'
-                            : 'Введите текст'
+                          : 'Введите текст'
               }
               value={stringValue}
               disabled={readOnly}
               aria-invalid={Boolean(errorText)}
-              onChange={(e) => {
-                const raw = e.target.value;
-                if (effectiveKind === 'Number') {
-                  if (raw === '') {
-                    onChange('');
-                    return;
-                  }
-                  const parsed = Number(raw);
-                  onChange(Number.isFinite(parsed) ? parsed : raw);
-                  return;
-                }
-                onChange(raw);
-              }}
+              onChange={(e) => onChange(e.target.value)}
             />
             {isGuid && !readOnly && (
               <button
@@ -614,8 +696,15 @@ export const FieldRenderer: React.FC<FieldRendererProps> = React.memo(({
                       <button
                         type="button"
                         className={styles.trashButton}
+                        disabled={deletingAttachmentId === att.id}
                         aria-label={`Удалить файл ${att.fileName}`}
-                        onClick={() => void onDeleteAttachment(att.id)}
+                        onClick={() => {
+                          if (deletingAttachmentId === att.id) return;
+                          setDeletingAttachmentId(att.id);
+                          void onDeleteAttachment(att.id).finally(() => {
+                            setDeletingAttachmentId((prev) => (prev === att.id ? null : prev));
+                          });
+                        }}
                       >
                         ×
                       </button>

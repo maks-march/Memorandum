@@ -23,7 +23,8 @@ public sealed class DocumentImportService(
     ISchemaVersionRepository schemas,
     IUnitOfWork unitOfWork,
     ICurrentUser currentUser,
-    TimeProvider timeProvider) : IDocumentImportService
+    TimeProvider timeProvider,
+    IUserRepository? users = null) : IDocumentImportService
 {
     /// <summary>Предел размера файла импорта: пояснительная записка меньше на порядки.</summary>
     public const int MaxFileBytes = 10 * 1024 * 1024;
@@ -77,6 +78,11 @@ public sealed class DocumentImportService(
 
         // Разбор без сети и без сущностей: чужой XML не должен читать файлы сервера.
         var activeSchemas = await schemas.GetActiveAsync(cancellationToken: cancellationToken);
+        // [fix(audit-2026-12-26-v2)] Скрываем приватные (IsPublic = false) схемы от обычных пользователей при импорте и автоопределении.
+        var isServiceAdmin = users is not null
+                             && (await users.GetByIdAsync(userId, cancellationToken)) is { IsActive: true, IsServiceAdmin: true };
+        if (!isServiceAdmin)
+            activeSchemas = activeSchemas.Where(version => version.IsPublic).ToArray();
         SchemaVersion? explicitSchema = null;
 
         // [fix(import-schema-title)] При явном выборе версии схемы на форме импорта ограничиваем разбор этой версией.

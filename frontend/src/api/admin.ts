@@ -178,7 +178,7 @@ export async function uploadAdminSchemaVersion(input: {
   code: string;
   title: string;
   effectiveFrom: string;
-  publishedAt?: string;
+  effectiveTo?: string;
   isPublic: boolean;
   isDefault?: boolean;
   kind?: string;
@@ -190,7 +190,7 @@ export async function uploadAdminSchemaVersion(input: {
   formData.append('code', input.code.trim());
   formData.append('title', input.title.trim());
   formData.append('effectiveFrom', toUtcDateIso(input.effectiveFrom));
-  if (input.publishedAt) formData.append('publishedAt', toUtcDateIso(input.publishedAt));
+  if (input.effectiveTo) formData.append('effectiveTo', toUtcDateIso(input.effectiveTo));
   formData.append('isPublic', String(input.isPublic));
   formData.append('isActive', 'true');
   if (input.isDefault !== undefined) formData.append('isDefault', String(input.isDefault));
@@ -230,6 +230,35 @@ export async function updateAdminSchemaVersion(
   );
   if (res.ok) clearSchemaCaches();
   return res;
+}
+
+export interface AdminErrorItem {
+  id: number;
+  level: string;
+  code: string;
+  message: string;
+  path: string | null;
+  traceId: string | null;
+  repeatCount: number;
+  lastOccurredAt: string;
+}
+
+export async function getAdminErrors(params?: {
+  level?: string;
+  page?: number;
+  pageSize?: number;
+}): Promise<ApiResult<PagedResponse<AdminErrorItem>>> {
+  const query = new URLSearchParams();
+  if (params?.level && params.level !== 'all') query.set('level', params.level);
+  if (params?.page !== undefined) query.set('page', String(params.page));
+  if (params?.pageSize !== undefined) query.set('pageSize', String(params.pageSize));
+  const qs = query.toString();
+
+  const res = await apiGet<PagedResponse<AdminErrorItem> | AdminErrorItem[]>(
+    `/api/v1/admin/errors${qs ? `?${qs}` : ''}`
+  );
+  if (!res.ok) return res;
+  return { ok: true, data: unwrapPaged(res.data) };
 }
 
 export async function compileAdminSchemaVersion(

@@ -89,7 +89,7 @@ export const AdminOrganizationsTab: React.FC<AdminOrganizationsTabProps> = React
             ) : (
               filtered.map((org) => (
                 <tr key={org.id} className={styles.tableRow}>
-                  <td className={styles.td}>{String(org.id).padStart(2, '0')}</td>
+                  <td className={styles.td}>{org.id}</td>
                   <td className={styles.td}>
                     <span className={styles.boldText}>{org.name}</span>
                   </td>

@@ -944,4 +944,91 @@ public sealed class FormValidationAndXsdFixTests
         Assert.Equal("/Construction/NonIndustrialObject/Name", issue.XmlPath);
         Assert.NotNull(issue.Field);
     }
+
+    // [fix(audit-2026-12-26-v2)] Регрессионные тесты аудита: защита от рекурсивного XSD, цепочки simpleType,
+    // точная классификация XSD-ошибок, кириллический корень + dd.MM.yyyy и откреплённые подписи .sig/.p7s.
+    [Fact]
+    public void Recursive_xsd_type_terminates_cleanly_without_exhausting_memory()
+    {
+        const string xsd = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified">
+              <xs:complexType name="tNode">
+                <xs:sequence>
+                  <xs:element name="Title" type="xs:string" />
+                  <xs:element name="Child" type="tNode" minOccurs="0" maxOccurs="unbounded" />
+                </xs:sequence>
+              </xs:complexType>
+              <xs:element name="Root" type="tNode" />
+            </xs:schema>
+            """;
+
+        var bytes = Encoding.UTF8.GetBytes(xsd);
+        var archive = SchemaPackage.Read(bytes, "recursive.xsd", null);
+        Assert.True(archive.IsValid, archive.CompileError);
+        Assert.NotEmpty(archive.Fields);
+        Assert.True(archive.Fields.Count < 100);
+    }
+
+    [Fact]
+    public void Derived_decimal_and_order_date_element_are_classified_accurately()
+    {
+        const string xsd = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified">
+              <xs:simpleType name="tAmount">
+                <xs:restriction base="xs:decimal">
+                  <xs:fractionDigits value="2" />
+                </xs:restriction>
+              </xs:simpleType>
+              <xs:simpleType name="tPositiveAmount">
+                <xs:restriction base="tAmount">
+                  <xs:minExclusive value="0" />
+                </xs:restriction>
+              </xs:simpleType>
+              <xs:element name="Doc">
+                <xs:complexType>
+                  <xs:sequence>
+                    <xs:element name="Cost" type="tPositiveAmount" />
+                    <xs:element name="OrderDate" type="xs:date" />
+                  </xs:sequence>
+                </xs:complexType>
+              </xs:element>
+            </xs:schema>
+            """;
+
+        var bytes = Encoding.UTF8.GetBytes(xsd);
+        var archive = SchemaPackage.Read(bytes, "derived.xsd", null);
+        Assert.True(archive.IsValid, archive.CompileError);
+
+        var costField = Assert.Single(archive.Fields, f => f.XmlPath == "/Doc/Cost");
+        Assert.Equal(FieldKind.Number, costField.Kind);
+
+        var schema = SchemaVersion.Register(DocumentKinds.Default, null, "01.99", "Derived test", TestHelpers.Now, TestHelpers.Now);
+        schema.ReplacePackage(
+            [new Memorandum.Domain.Schemas.SchemaPackageFile(SchemaFileKind.Xsd, "derived.xsd", "application/xml", bytes, TestHelpers.Now)],
+            TestHelpers.Now);
+        schema.MarkCompiled(archive.EntryPoint, archive.TargetNamespace, archive.Fields, TestHelpers.Now, sections: archive.Sections);
+
+        // Валидные число с пробелом-разделителем тысяч (NBSP) и русская дата dd.MM.yyyy должны пройти XSD
+        const string validData = """{"doc":{"Cost":"1\u00A0250,50","OrderDate":"26.12.2026"}}""";
+        var okResult = XmlValidator.Validate(validData, schema);
+        Assert.True(okResult.IsBuilt && okResult.Issues.Count == 0, string.Join("; ", okResult.Issues.Select(i => i.Message)));
+
+        // Ошибка типа в элементе OrderDate не должна ошибочно получить код XsdOrder
+        const string badDateData = """{"doc":{"Cost":"100","OrderDate":"not-a-date"}}""";
+        var badResult = XmlValidator.Validate(badDateData, schema);
+        var issue = Assert.Single(badResult.Issues);
+        Assert.NotEqual(DocumentIssueCodes.XsdOrder, issue.Code);
+        Assert.Equal(DocumentIssueCodes.XsdType, issue.Code);
+    }
+
+    [Fact]
+    public void Detached_electronic_signature_extensions_are_accepted()
+    {
+        Assert.True(DocumentAttachment.IsAllowedType("sign.pdf.sig", "application/octet-stream"));
+        Assert.True(DocumentAttachment.IsAllowedType("sign.pdf.sgn", "application/pkcs7-signature"));
+        Assert.True(DocumentAttachment.IsAllowedType("sign.pdf.p7s", "application/pkcs7-signature"));
+        Assert.False(DocumentAttachment.IsAllowedType("evil.exe", "application/octet-stream"));
+    }
 }

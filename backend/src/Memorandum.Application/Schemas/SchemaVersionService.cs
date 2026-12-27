@@ -335,11 +335,13 @@ public sealed class SchemaVersionService(
     public async Task<Result<IReadOnlyList<DocumentKindDto>>> GetKindsAsync(
         CancellationToken cancellationToken = default)
     {
-        if (currentUser.Id is null)
+        if (currentUser.Id is not { } userId)
             return Result<IReadOnlyList<DocumentKindDto>>.Failure(
                 Error.Business(ErrorCodes.InvalidCredentials, "Требуется вход."));
 
-        var kinds = await schemas.GetKindsAsync(cancellationToken);
+        // [fix(audit-2026-12-26-v2)] Обычным пользователям показываем только виды, в которых есть публичные активные схемы.
+        var isServiceAdmin = await IsServiceAdminAsync(userId, cancellationToken);
+        var kinds = await schemas.GetKindsAsync(cancellationToken, includePrivate: isServiceAdmin);
 
         return Result<IReadOnlyList<DocumentKindDto>>.Success(
             kinds.Select(item => new DocumentKindDto(item.Code, item.Title)).ToArray());
@@ -440,10 +442,11 @@ public sealed class SchemaVersionService(
         }
 
         var active = await schemas.GetActiveAsync(cancellationToken: cancellationToken);
-        var visible = new List<SchemaVersion>(active.Count);
-        foreach (var item in active)
-            if (await CanViewAsync(item, cancellationToken))
-                visible.Add(item);
+        // [fix(audit-2026-12-26-v2)] Проверяем IsServiceAdmin один раз вне цикла вместо N+1 запросов к БД.
+        var isServiceAdmin = currentUser.Id is { } uid && await IsServiceAdminAsync(uid, cancellationToken);
+        var visible = isServiceAdmin
+            ? active
+            : active.Where(item => item.IsPublic).ToArray();
 
         var matches = visible
             .Where(version => string.Equals(version.Code, code, StringComparison.OrdinalIgnoreCase))

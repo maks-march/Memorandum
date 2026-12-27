@@ -1,5 +1,5 @@
 // frontend/src/components/layout/DashboardLayout/DashboardLayout.tsx
-import React, { useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate, useOutletContext } from 'react-router-dom';
 import {
   clearCachedCsrfToken,
@@ -8,13 +8,21 @@ import {
   getCurrentUser,
   logoutUser,
   setUnauthorizedHandler,
+  updateCurrentUserProfile,
   type UserProfile,
 } from '@/api';
 import styles from './DashboardLayout.module.css';
 
+const DashboardRefreshContext = createContext<() => Promise<void>>(async () => {});
+
 /** Текущий авторизованный пользователь из контекста DashboardLayout без лишних запросов /me. */
 export function useDashboardUser(): UserProfile | null {
   return useOutletContext<UserProfile | null>();
+}
+
+/** Принудительно обновить профиль пользователя (например, после переименования организации). */
+export function useDashboardUserRefresh(): () => Promise<void> {
+  return useContext(DashboardRefreshContext);
 }
 
 /**
@@ -29,10 +37,75 @@ export const DashboardLayout: React.FC = () => {
   const [authChecked, setAuthChecked] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 900px)').matches
+      : false
+  );
+  const [profileDialogOpen, setProfileDialogOpen] = useState(false);
+  const [profileFullName, setProfileFullName] = useState('');
+  const [profilePhone, setProfilePhone] = useState('');
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const profileDialogRef = useRef<HTMLDialogElement | null>(null);
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
   const locationRef = useRef(`${pathname}${search}`);
   locationRef.current = `${pathname}${search}`;
+
+  const refreshUser = useCallback(async () => {
+    const fresh = await getCurrentUser(true);
+    if (fresh) setUser(fresh);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 900px)');
+    const handleChange = (e: MediaQueryListEvent) => setIsMobileViewport(e.matches);
+    setIsMobileViewport(mq.matches);
+    mq.addEventListener('change', handleChange);
+    return () => mq.removeEventListener('change', handleChange);
+  }, []);
+
+  useEffect(() => {
+    const dialog = profileDialogRef.current;
+    if (!dialog) return;
+    if (profileDialogOpen && !dialog.open) {
+      dialog.showModal();
+    } else if (!profileDialogOpen && dialog.open) {
+      dialog.close();
+    }
+  }, [profileDialogOpen]);
+
+  const openProfileDialog = () => {
+    if (!user) return;
+    setProfileFullName(user.fullName);
+    setProfilePhone(user.phone ?? '');
+    setProfileError(null);
+    setProfileDialogOpen(true);
+  };
+
+  const handleProfileSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedName = profileFullName.trim();
+    if (!trimmedName) {
+      setProfileError('Укажите ФИО');
+      return;
+    }
+    setProfileError(null);
+    setProfileSaving(true);
+    const res = await updateCurrentUserProfile({
+      fullName: trimmedName,
+      phone: profilePhone.trim() || null,
+    });
+    setProfileSaving(false);
+    if (!res.ok) {
+      setProfileError(res.error);
+      return;
+    }
+    setUser(res.data);
+    setProfileDialogOpen(false);
+  };
 
   const isDocumentsRoute =
     pathname.startsWith('/documents') || /^\/projects\/[^/]+\/documents/.test(pathname);
@@ -209,6 +282,7 @@ export const DashboardLayout: React.FC = () => {
       <aside
         className={`${styles.sidebar} ${isMobileNavOpen ? styles.sidebarOpen : ''}`}
         aria-label="Основная навигация"
+        inert={isMobileViewport && !isMobileNavOpen ? true : undefined}
       >
         {/* Фоновый геометрический шеврон `>` строго по макету Figma */}
         <svg
@@ -339,9 +413,14 @@ export const DashboardLayout: React.FC = () => {
 
         {/* Подвал сайдбара: «ФИО - Роль» и кнопка «Выйти» */}
         <div className={styles.sidebarFooter}>
-          <span className={styles.userName} title={user?.email ?? undefined}>
+          <button
+            type="button"
+            className={styles.userProfileButton}
+            title={user?.email ? `${user.email} — открыть профиль` : 'Открыть профиль'}
+            onClick={openProfileDialog}
+          >
             {user ? `${user.fullName} - ${formatUserRoleLabel(user)}` : 'Пользователь'}
-          </span>
+          </button>
           <button
             type="button"
             onClick={handleLogout}
@@ -355,8 +434,82 @@ export const DashboardLayout: React.FC = () => {
 
       {/* Основная область контента */}
       <main className={styles.main}>
-        <Outlet context={user} />
+        <DashboardRefreshContext.Provider value={refreshUser}>
+          <Outlet context={user} />
+        </DashboardRefreshContext.Provider>
       </main>
+
+      {/* Модальное окно редактирования профиля (PATCH /api/v1/me) */}
+      <dialog
+        ref={profileDialogRef}
+        className={styles.profileDialog}
+        aria-labelledby="user-profile-dialog-title"
+        onClose={() => {
+          if (!profileSaving) setProfileDialogOpen(false);
+        }}
+      >
+        <form onSubmit={handleProfileSave} className={styles.profileForm} noValidate>
+          <h2 id="user-profile-dialog-title" className={styles.profileDialogTitle}>
+            Профиль пользователя
+          </h2>
+          {user?.email && <p className={styles.profileDialogEmail}>{user.email}</p>}
+
+          {profileError && (
+            <div role="alert" className={styles.profileError}>
+              {profileError}
+            </div>
+          )}
+
+          <div className={styles.profileField}>
+            <label htmlFor="profile-fullname" className={styles.profileLabel}>
+              ФИО
+            </label>
+            <input
+              id="profile-fullname"
+              type="text"
+              autoComplete="name"
+              className={styles.profileInput}
+              value={profileFullName}
+              onChange={(e) => setProfileFullName(e.target.value)}
+              disabled={profileSaving}
+            />
+          </div>
+
+          <div className={styles.profileField}>
+            <label htmlFor="profile-phone" className={styles.profileLabel}>
+              Телефон
+            </label>
+            <input
+              id="profile-phone"
+              type="tel"
+              autoComplete="tel"
+              className={styles.profileInput}
+              placeholder="+7 (999) 123-45-67"
+              value={profilePhone}
+              onChange={(e) => setProfilePhone(e.target.value)}
+              disabled={profileSaving}
+            />
+          </div>
+
+          <div className={styles.profileActions}>
+            <button
+              type="button"
+              className={styles.profileSecondaryButton}
+              disabled={profileSaving}
+              onClick={() => setProfileDialogOpen(false)}
+            >
+              Отмена
+            </button>
+            <button
+              type="submit"
+              className={styles.profilePrimaryButton}
+              disabled={profileSaving}
+            >
+              {profileSaving ? 'Сохранение...' : 'Сохранить'}
+            </button>
+          </div>
+        </form>
+      </dialog>
     </div>
   );
 };

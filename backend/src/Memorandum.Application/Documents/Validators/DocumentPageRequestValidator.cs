@@ -8,8 +8,9 @@ public sealed class DocumentPageRequestValidator : AbstractValidator<DocumentPag
 {
     public const int MaxPageSize = 100;
 
-    /// <summary>Сортировки из макета: последнее изменение, название, статус.</summary>
-    public static readonly IReadOnlyCollection<string> Sorts = ["-updatedAt", "updatedAt", "title", "-title", "status"];
+    /// <summary>Сортировки из макета и ТЗ п. 5.16: последнее изменение, дата создания, название, статус.</summary>
+    // [fix(audit-2026-12-26-v2)] Разрешаем сортировку по дате создания (createdAt/-createdAt) и статусу (-status).
+    public static readonly IReadOnlyCollection<string> Sorts = ["-updatedAt", "updatedAt", "-createdAt", "createdAt", "title", "-title", "status", "-status"];
 
     public DocumentPageRequestValidator()
     {

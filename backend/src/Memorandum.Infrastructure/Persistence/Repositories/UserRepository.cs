@@ -46,7 +46,12 @@ public sealed class UserRepository(AppDbContext db) : EfRepository<User>(db), IU
 
         if (search is { Length: > 0 } needle)
         {
-            var pattern = $"%{needle.Trim()}%";
+            // [fix(audit-2026-12-26-v2)] Экранируем спецсимволы ILIKE (%, _, \) так же, как в DocumentRepository.
+            var escaped = needle.Trim()
+                .Replace("\\", "\\\\", StringComparison.Ordinal)
+                .Replace("%", "\\%", StringComparison.Ordinal)
+                .Replace("_", "\\_", StringComparison.Ordinal);
+            var pattern = $"%{escaped}%";
             query = query.Where(user =>
                 EF.Functions.ILike(user.FullName, pattern) || EF.Functions.ILike(user.Email, pattern));
         }
@@ -62,7 +67,7 @@ public sealed class UserRepository(AppDbContext db) : EfRepository<User>(db), IU
 
         if (role is { Length: > 0 })
         {
-            if (!Enum.TryParse<OrganizationRole>(role, ignoreCase: true, out var parsed))
+            if (!Enum.TryParse<OrganizationRole>(role, ignoreCase: true, out var parsed) || !Enum.IsDefined(parsed))
                 return [];
 
             query = query.Where(user => memberships.Any(membership =>

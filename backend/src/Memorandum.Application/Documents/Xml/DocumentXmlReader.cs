@@ -125,6 +125,8 @@ public static class DocumentXmlReader
 
         if (treeFields.Length > 0)
         {
+            // [fix(audit-2026-12-26-v2)] Предвычисляем множества родительских путей O(1) вместо сканирования Keys.Any(...) на каждом узле XML.
+            var allAncestors = BuildAncestorSet(pathLookup.Keys);
             var treeSections = treeFields
                 .Select(f => f.Section)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -138,8 +140,9 @@ public static class DocumentXmlReader
                     .Where(f => string.Equals(f.Section, secCode, StringComparison.OrdinalIgnoreCase))
                     .GroupBy(f => NormalizePathWithAttrs(f.XmlPath!), StringComparer.OrdinalIgnoreCase)
                     .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+                var secAncestors = BuildAncestorSet(secFields.Keys);
 
-                var built = ReadElementTree(root, "/" + root.Name.LocalName, secFields, pathLookup, warnings, ref imported, handledFieldIds);
+                var built = ReadElementTree(root, "/" + root.Name.LocalName, secFields, secAncestors, pathLookup, allAncestors, warnings, ref imported, handledFieldIds);
                 if (built is Dictionary<string, object?> map && map.Count > 0)
                 {
                     sections[secCode] = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
@@ -215,11 +218,28 @@ public static class DocumentXmlReader
         return true;
     }
 
+    private static HashSet<string> BuildAncestorSet(IEnumerable<string> paths)
+    {
+        var ancestors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in paths)
+        {
+            var idx = path.LastIndexOf('/');
+            while (idx > 0)
+            {
+                ancestors.Add(path[..idx]);
+                idx = path.LastIndexOf('/', idx - 1);
+            }
+        }
+        return ancestors;
+    }
+
     private static object? ReadElementTree(
         XElement element,
         string currentPath,
         IReadOnlyDictionary<string, SchemaField> fieldsByPath,
+        HashSet<string> sectionAncestors,
         IReadOnlyDictionary<string, SchemaField> allSchemaFieldsByPath,
+        HashSet<string> allSchemaAncestors,
         List<XmlReadWarning> warnings,
         ref int imported,
         HashSet<string> handledFieldIds)
@@ -289,12 +309,11 @@ public static class DocumentXmlReader
                 continue;
             }
 
-            var childPrefix = childPath + "/";
-            var hasDescendantFields = fieldsByPath.Keys.Any(k => k.StartsWith(childPrefix, StringComparison.OrdinalIgnoreCase));
+            var hasDescendantFields = sectionAncestors.Contains(childPath);
             if (!hasDescendantFields)
             {
                 var knownElsewhere = allSchemaFieldsByPath.ContainsKey(childPath)
-                    || allSchemaFieldsByPath.Keys.Any(k => k.StartsWith(childPrefix, StringComparison.OrdinalIgnoreCase));
+                    || allSchemaAncestors.Contains(childPath);
                 if (!knownElsewhere
                     && items.Any(e => !string.IsNullOrWhiteSpace(e.Value) || e.HasElements)
                     && warnings.Count < 100
@@ -308,7 +327,7 @@ public static class DocumentXmlReader
             var nestedItems = new List<Dictionary<string, object?>>();
             foreach (var childEl in items)
             {
-                var nested = ReadElementTree(childEl, childPath, fieldsByPath, allSchemaFieldsByPath, warnings, ref imported, handledFieldIds);
+                var nested = ReadElementTree(childEl, childPath, fieldsByPath, sectionAncestors, allSchemaFieldsByPath, allSchemaAncestors, warnings, ref imported, handledFieldIds);
                 if (nested is Dictionary<string, object?> dict && dict.Count > 0)
                     nestedItems.Add(dict);
             }
@@ -351,12 +370,21 @@ public static class DocumentXmlReader
         // official no-targetNamespace schema packages.
         var byRoot = candidates.Where(schema => string.Equals(
             RootName(schema), root.Name.LocalName, StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (byRoot.Length == 1) return byRoot;
+        // [fix(audit-2026-12-26-v2)] Если у входящего XML задан непустой namespace, не сопоставляем его со схемой другого namespace
+        // даже при единственном кандидате по имени корня.
+        if (byRoot.Length == 1)
+        {
+            if (!string.IsNullOrEmpty(root.Name.NamespaceName)
+                && !string.Equals(byRoot[0].TargetNamespace ?? string.Empty, root.Name.NamespaceName, StringComparison.Ordinal))
+                return [];
+            return byRoot;
+        }
         if (byRoot.Length > 1)
         {
             var sameNamespace = byRoot.Where(schema => string.Equals(
                 schema.TargetNamespace ?? string.Empty, root.Name.NamespaceName, StringComparison.Ordinal)).ToArray();
             if (sameNamespace.Length > 0) byRoot = sameNamespace;
+            else if (!string.IsNullOrEmpty(root.Name.NamespaceName)) return [];
             if (byRoot.Length == 1) return byRoot;
 
             // [fix(audit-2026-12-26)] Различаем версии одного корня (например 01.05 и 01.07 или 4.01 и 4.02)
@@ -374,13 +402,13 @@ public static class DocumentXmlReader
                 if (byVersion.Length > 1) byRoot = byVersion;
             }
 
-            // Если остались кандидаты одного вида — выбираем с наибольшим числом совпавших путей XML.
+            // Если остались кандидаты одного вида — выбираем с наибольшим числом совпавших путей XML (включая @атрибуты).
             var rootPaths = ElementPaths(root).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var scored = byRoot.Select(schema => new
             {
                 Schema = schema,
                 Count = schema.Fields.Count(field => field.XmlPath is { Length: > 0 } path
-                    && rootPaths.Contains(NormalizePath(path))),
+                    && rootPaths.Contains(NormalizePathWithAttrs(path))),
             }).ToArray();
             var bestCount = scored.Max(item => item.Count);
             if (bestCount > 0)
@@ -408,7 +436,7 @@ public static class DocumentXmlReader
         {
             Schema = schema,
             Count = schema.Fields.Count(field => field.XmlPath is { Length: > 0 } path
-                && paths.Contains(NormalizePath(path))),
+                && paths.Contains(NormalizePathWithAttrs(path))),
         }).Where(item => item.Schema.Fields.Count > 0
                          && item.Count * 2 >= item.Schema.Fields.Count)
           .ToArray();

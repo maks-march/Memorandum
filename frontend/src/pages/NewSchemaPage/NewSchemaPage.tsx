@@ -30,8 +30,8 @@ export const NewSchemaPage: React.FC = () => {
   const [selectedKind, setSelectedKind] = useState<string>(DEFAULT_KIND.code);
   const [customKind, setCustomKind] = useState('');
   const [customKindTitle, setCustomKindTitle] = useState('');
-  const [publishedAt, setPublishedAt] = useState(todayIso);
   const [effectiveFrom, setEffectiveFrom] = useState(todayIso);
+  const [effectiveTo, setEffectiveTo] = useState('');
   const [isPublic, setIsPublic] = useState(true);
   const [isDefault, setIsDefault] = useState(false);
   const [rootSection, setRootSection] = useState('');
@@ -43,12 +43,13 @@ export const NewSchemaPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
   const codeId = useId();
   const kindId = useId();
   const customKindId = useId();
   const customKindTitleId = useId();
-  const pubDateId = useId();
-  const effDateId = useId();
+  const effFromId = useId();
+  const effToId = useId();
   const rootId = useId();
 
   useEffect(() => {
@@ -88,6 +89,10 @@ export const NewSchemaPage: React.FC = () => {
       setError('Укажите дату начала действия');
       return;
     }
+    if (effectiveTo && effectiveTo < effectiveFrom) {
+      setError('Дата окончания действия не может быть раньше даты начала действия');
+      return;
+    }
     if (selectedKind === CUSTOM_KIND_VALUE && !customKind.trim()) {
       setError('Укажите код вида документа (латиницей, например, estimate-note)');
       return;
@@ -110,7 +115,7 @@ export const NewSchemaPage: React.FC = () => {
       code: code.trim(),
       title: `Редакция ${code.trim()}`,
       effectiveFrom,
-      publishedAt: publishedAt || undefined,
+      effectiveTo: effectiveTo || undefined,
       isPublic,
       isDefault,
       kind: resolvedKind,
@@ -211,28 +216,28 @@ export const NewSchemaPage: React.FC = () => {
 
           <div className={styles.dateGrid}>
             <div className={styles.field}>
-              <label htmlFor={pubDateId} className={styles.label}>
-                Дата публикации
-              </label>
-              <input
-                id={pubDateId}
-                type="date"
-                className={styles.input}
-                value={publishedAt}
-                onChange={(e) => setPublishedAt(e.target.value)}
-              />
-            </div>
-
-            <div className={styles.field}>
-              <label htmlFor={effDateId} className={styles.label}>
+              <label htmlFor={effFromId} className={styles.label}>
                 Дата начала действия
               </label>
               <input
-                id={effDateId}
+                id={effFromId}
                 type="date"
                 className={styles.input}
                 value={effectiveFrom}
                 onChange={(e) => setEffectiveFrom(e.target.value)}
+              />
+            </div>
+
+            <div className={styles.field}>
+              <label htmlFor={effToId} className={styles.label}>
+                Дата окончания действия (необязательно)
+              </label>
+              <input
+                id={effToId}
+                type="date"
+                className={styles.input}
+                value={effectiveTo}
+                onChange={(e) => setEffectiveTo(e.target.value)}
               />
             </div>
           </div>
@@ -289,13 +294,22 @@ export const NewSchemaPage: React.FC = () => {
           {/* Зона перетаскивания XSD (Figma Page 15) */}
           <div
             className={`${styles.dropZone} ${isDragOver ? styles.dropZoneActive : ''}`}
+            onDragEnter={(e) => {
+              e.preventDefault();
+              dragDepthRef.current += 1;
+              setIsDragOver(true);
+            }}
             onDragOver={(e) => {
               e.preventDefault();
               setIsDragOver(true);
             }}
-            onDragLeave={() => setIsDragOver(false)}
+            onDragLeave={() => {
+              dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+              if (dragDepthRef.current === 0) setIsDragOver(false);
+            }}
             onDrop={(e) => {
               e.preventDefault();
+              dragDepthRef.current = 0;
               setIsDragOver(false);
               acceptFile(e.dataTransfer.files?.[0] ?? null);
             }}
@@ -304,6 +318,7 @@ export const NewSchemaPage: React.FC = () => {
               ref={fileInputRef}
               type="file"
               accept=".xsd"
+              aria-label="Выберите XSD-файл схемы"
               className={styles.hiddenInput}
               onChange={(e) => {
                 acceptFile(e.target.files?.[0] ?? null);
@@ -314,7 +329,7 @@ export const NewSchemaPage: React.FC = () => {
             <p className={styles.dropTitle}>
               {file
                 ? `Выбран файл: ${file.name} (${(file.size / 1024).toFixed(1)} КБ)`
-                : 'Выберите XSD-файлы на компьютере или перетащите в это окно'}
+                : 'Выберите XSD-файл на компьютере или перетащите в это окно'}
             </p>
 
             <button

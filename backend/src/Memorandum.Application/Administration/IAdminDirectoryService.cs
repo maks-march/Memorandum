@@ -200,7 +200,9 @@ public sealed record AdminDocumentDto(
     string SchemaCode,
     string Kind,
     string KindTitle,
-    DateTime UpdatedAt);
+    DateTime UpdatedAt,
+    // [fix(audit-2026-12-26-v2)] Передаём идентификатор организации, чтобы админка не сверяла принадлежность по строковому имени.
+    long OrganizationId = 0);
 
 /// <summary>Страница админского перечня документов.</summary>
 public sealed record AdminDocumentPageDto(

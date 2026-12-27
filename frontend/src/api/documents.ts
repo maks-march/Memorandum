@@ -36,6 +36,7 @@ export interface DocumentItem {
   projectId: number;
   projectName: string;
   title: string;
+  organizationId?: number;
   organizationName: string;
   author: string | null;
   status: DocumentStatus;
@@ -105,6 +106,7 @@ export interface DocumentDetails {
   completion: DocumentCompletion;
   participants: DocumentParticipant[];
   canDownloadXml: boolean;
+  projectIsArchived?: boolean;
 }
 
 export type ValidationContour = 'fields' | 'rules' | 'xsd';
@@ -185,6 +187,7 @@ interface BackendDocumentDto {
   projectId: number;
   projectName: string;
   title: string;
+  organizationId?: number;
   organizationName: string;
   author?: string | null;
   status: string;
@@ -202,6 +205,7 @@ interface BackendDocumentDetailsDto {
   completion: DocumentCompletion;
   participants: DocumentParticipant[];
   canDownloadXml: boolean;
+  projectIsArchived?: boolean;
 }
 
 interface BackendImportDto {
@@ -220,6 +224,7 @@ export function mapBackendDocument(dto: BackendDocumentDto): DocumentItem {
     projectId: dto.projectId,
     projectName: dto.projectName,
     title: dto.title,
+    organizationId: dto.organizationId,
     organizationName: dto.organizationName,
     author: dto.author ?? null,
     status: normalizeDocumentStatus(dto.status),
@@ -234,6 +239,7 @@ function mapDetails(dto: BackendDocumentDetailsDto): DocumentDetails {
   return {
     ...dto,
     document: mapBackendDocument(dto.document),
+    projectIsArchived: Boolean(dto.projectIsArchived),
   };
 }
 
@@ -242,6 +248,7 @@ export async function getDocuments(params?: {
   q?: string;
   status?: string;
   schemaCode?: string;
+  authorId?: number;
   sort?: string;
   page?: number;
   pageSize?: number;
@@ -254,6 +261,7 @@ export async function getDocuments(params?: {
   if (params?.schemaCode && params.schemaCode !== 'all') {
     query.set('schemaCode', params.schemaCode);
   }
+  if (params?.authorId !== undefined) query.set('authorId', String(params.authorId));
   if (params?.sort) query.set('sort', params.sort);
   if (params?.page !== undefined) query.set('page', String(params.page));
   if (params?.pageSize !== undefined) query.set('pageSize', String(params.pageSize));

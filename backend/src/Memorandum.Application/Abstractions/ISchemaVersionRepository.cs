@@ -50,7 +50,10 @@ public interface ISchemaVersionRepository : IRepository<SchemaVersion>
     /// Виды документа, у которых есть активные версии: перечень для формы создания
     /// документа. Название вида — из версии, у встроенных видов — из домена.
     /// </summary>
-    Task<IReadOnlyList<DocumentKindItem>> GetKindsAsync(CancellationToken cancellationToken = default);
+    // [fix(audit-2026-12-26-v2)] Поддержка фильтрации приватных версий (includePrivate = false для обычных пользователей).
+    Task<IReadOnlyList<DocumentKindItem>> GetKindsAsync(
+        CancellationToken cancellationToken = default,
+        bool includePrivate = true);
 
     // [fix(audit-2026-12-26)] Проверка наличия проверок/артефактов у НЕудалённых документов, ссылающихся на версию схемы.
     Task<bool> HasActiveDocumentChecksAsync(long schemaVersionId, CancellationToken cancellationToken = default) =>

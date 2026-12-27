@@ -497,6 +497,7 @@ export function relativePathFrom(
 
 export function relativeStoragePath(fullStoragePath: string, baseStoragePath: string): string {
   if (!baseStoragePath) return fullStoragePath;
+  if (fullStoragePath.toLowerCase() === baseStoragePath.toLowerCase()) return '';
   const prefix = `${baseStoragePath}.`;
   if (fullStoragePath.toLowerCase().startsWith(prefix.toLowerCase())) {
     return fullStoragePath.slice(prefix.length);

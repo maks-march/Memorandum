@@ -19,23 +19,49 @@ internal static class ValueKinds
     /// <summary>Значение соответствует типу поля.</summary>
     public static bool Matches(string value, FieldKind kind) => kind switch
     {
-        // Разделитель разрядов и запятая как десятичный знак допустимы: так пишут в записке.
+        // [fix(audit-2026-12-26-v2)] Убираем обычный и неразрывный пробел (\u00A0); даты проверяем строго (ISO или ДД.ММ.ГГГГ).
         FieldKind.Number => decimal.TryParse(
-            value.Replace(" ", string.Empty).Replace(',', '.'),
+            value.Replace(" ", string.Empty).Replace("\u00A0", string.Empty).Replace(',', '.'),
             NumberStyles.Number,
             CultureInfo.InvariantCulture,
             out _),
-        FieldKind.Date => DateTime.TryParse(
-            value,
-            CultureInfo.InvariantCulture,
-            DateTimeStyles.None,
-            out _),
+        FieldKind.Date => MatchesDate(value),
         FieldKind.Boolean => bool.TryParse(value, out _)
                              || value is "0" or "1"
                              || value.Equals("да", StringComparison.OrdinalIgnoreCase)
                              || value.Equals("нет", StringComparison.OrdinalIgnoreCase),
         _ => true,
     };
+
+    private static readonly string[] DateFormats =
+    [
+        "yyyy-MM-dd",
+        "dd.MM.yyyy",
+        "yyyy-MM-ddTHH:mm",
+        "yyyy-MM-ddTHH:mm:ss",
+        "yyyy-MM-ddTHH:mm:ssK",
+        "yyyy-MM-ddTHH:mm:ss.fffK",
+        "yyyy-MM-ddTHH:mm:ss.fffffffK",
+        "yyyy-MM",
+        "yyyy",
+    ];
+
+    private static bool MatchesDate(string value)
+    {
+        var trimmed = value.Trim();
+        return DateTime.TryParseExact(
+                   trimmed,
+                   DateFormats,
+                   CultureInfo.InvariantCulture,
+                   DateTimeStyles.None,
+                   out _)
+               || DateTimeOffset.TryParseExact(
+                   trimmed,
+                   ["yyyy-MM-ddTHH:mm:sszzz", "yyyy-MM-ddTHH:mm:ss.fffzzz"],
+                   CultureInfo.InvariantCulture,
+                   DateTimeStyles.None,
+                   out _);
+    }
 
     /// <summary>Чем должно быть значение: часть текста замечания.</summary>
     public static string Expected(FieldKind kind) => kind switch

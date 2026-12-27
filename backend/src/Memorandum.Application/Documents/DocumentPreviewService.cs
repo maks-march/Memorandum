@@ -31,7 +31,7 @@ public sealed class DocumentPreviewService(
         var access = await ResolveAsync(documentId, cancellationToken);
 
         return access.IsSuccess
-            ? Result<DocumentPreviewDto>.Success(ToDto(access.Value))
+            ? Result<DocumentPreviewDto>.Success(ToDto(access.Value, schemaSets?.Get(access.Value.SchemaVersion)))
             : Result<DocumentPreviewDto>.Failure(access.Error);
     }
 
@@ -45,8 +45,8 @@ public sealed class DocumentPreviewService(
             return Result<string>.Failure(access.Error);
 
         var document = access.Value;
-        var preview = ToDto(document);
         var compiled = schemaSets?.Get(document.SchemaVersion);
+        var preview = ToDto(document, compiled);
 
         return Result<string>.Success(
             Xml.DocumentPreviewRenderer.Render(preview, document, document.SchemaVersion, compiled));
@@ -80,7 +80,7 @@ public sealed class DocumentPreviewService(
     }
 
     /// <summary>Данные предпросмотра из документа и каталога полей его схемы.</summary>
-    private static DocumentPreviewDto ToDto(Document document)
+    private static DocumentPreviewDto ToDto(Document document, CompiledSchema? compiled)
     {
         var schema = document.SchemaVersion;
         var sections = DocumentFields.Sections(document.DataJson);
@@ -100,7 +100,7 @@ public sealed class DocumentPreviewService(
                     participant.NrsNopriz,
                     participant.Order))
                 .ToArray(),
-            Sections(sections, schema, document.Object.ObjectKind));
+            Sections(sections, schema, document.Object.ObjectKind, compiled));
     }
 
     /// <summary>
@@ -109,14 +109,15 @@ public sealed class DocumentPreviewService(
     private static IReadOnlyList<DocumentPreviewSectionDto> Sections(
         Dictionary<string, System.Text.Json.JsonElement> data,
         SchemaVersion? schema,
-        Domain.Projects.ObjectKind objectKind)
+        Domain.Projects.ObjectKind objectKind,
+        CompiledSchema? compiled)
     {
         // Комплект второго вида документа объявляет свои разделы: код, подпись и порядок.
         if (schema is { Sections.Count: > 0 })
             return schema.Sections
                 .OrderBy(section => section.Order)
                 .ThenBy(section => section.Code, StringComparer.Ordinal)
-                .Select(section => Section(section.Code, section.Title, data, schema, objectKind))
+                .Select(section => Section(section.Code, section.Title, data, schema, objectKind, compiled))
                 .ToArray();
 
         return Enum.GetValues<DocumentSectionCode>()
@@ -125,7 +126,8 @@ public sealed class DocumentPreviewService(
                 Title(section),
                 data,
                 schema,
-                objectKind))
+                objectKind,
+                compiled))
             .ToArray();
     }
 
@@ -139,13 +141,15 @@ public sealed class DocumentPreviewService(
         string title,
         Dictionary<string, System.Text.Json.JsonElement> sections,
         SchemaVersion? schema,
-        Domain.Projects.ObjectKind objectKind)
+        Domain.Projects.ObjectKind objectKind,
+        CompiledSchema? compiled)
     {
         sections.TryGetValue(code, out var data);
 
-        // [fix(form-validation)] Скрываем поля неактивных веток xs:choice и читаем значения с учётом полного XmlPath (для усечённых ~N FieldId).
+        // [fix(form-validation)] + [fix(audit-2026-12-26-v2)] Передаём compiled и code в IsInactiveBranch,
+        // чтобы скрывать неактивные ветки всех одиночных xs:choice (не только ObjectDescription).
         var fields = SchemaFields.Of(schema, code)
-            .Where(field => !ObjectDescriptionScope.IsInactiveBranch(field, objectKind, data))
+            .Where(field => !ObjectDescriptionScope.IsInactiveBranch(field, objectKind, data, compiled, code))
             .Select(field => new DocumentPreviewFieldDto(
                 field.FieldId,
                 field.Label,

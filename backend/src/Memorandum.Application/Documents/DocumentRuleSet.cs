@@ -33,7 +33,7 @@ internal static partial class DocumentRuleSet
         foreach (var issue in ManifestRules(context, schema))
             yield return issue;
 
-        foreach (var issue in BuiltInRules(context, dictionariesByCode, compiled))
+        foreach (var issue in BuiltInRules(context, schema, dictionariesByCode, compiled))
             yield return issue;
     }
 
@@ -149,11 +149,19 @@ internal static partial class DocumentRuleSet
     /// </summary>
     private static IEnumerable<DocumentCheckIssue> BuiltInRules(
         DocumentContext context,
+        SchemaVersion? schema,
         IReadOnlyDictionary<string, IReadOnlySet<string>>? dictionariesByCode,
         CompiledSchema? compiled)
     {
+        // [fix(audit-2026-12-26-v2)] Правило ИНН заказчика применимо только для схем с разделом participants/object,
+        // иначе на сметной схеме (<Construction>) при добавлении участника-юрлица возникала неисправимая ошибка.
+        var hasLegacyParticipantsOrObject = schema is null
+            || SchemaSections.Codes(schema).Any(sec =>
+                string.Equals(sec, "participants", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(sec, "object", StringComparison.OrdinalIgnoreCase));
+
         // Юридическому лицу ИНН обязателен: без него организация не идентифицируется.
-        if (IsLegalEntity(context))
+        if (hasLegacyParticipantsOrObject && IsLegalEntity(context))
         {
             var inn = context.Text("participants.customer.inn") ?? context.Text("object.inn");
 

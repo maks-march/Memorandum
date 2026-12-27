@@ -362,6 +362,13 @@ public sealed class CompiledSchema
                     if (!isRepeatable)
                         choiceOptions.AddRange(localOptions);
                 }
+
+                // [fix(audit-2026-12-26-v2)] Рекурсивно собираем вложенные xs:choice внутри составных веток выбора.
+                foreach (var item in choice.Items.OfType<XmlSchemaParticle>())
+                {
+                    if (item is not XmlSchemaElement)
+                        CollectStructure(item, parentPath, inChoice: true, parentRepeatable: isRepeatable, requiredChildren, choiceOptions, choiceSpecs);
+                }
                 break;
             }
 
@@ -487,7 +494,8 @@ public sealed class CompiledSchema
     private static string? PatternOf(XmlSchemaType? type)
     {
         var seen = new HashSet<XmlSchemaType>();
-        var current = type as XmlSchemaSimpleType;
+        // [fix(audit-2026-12-26-v2)] Разворачиваем simpleContent complexType (TextOnly), чтобы не терять pattern на атрибутных текстах.
+        var current = UnwrapSimpleType(type);
 
         while (current is not null && seen.Add(current))
         {
@@ -552,7 +560,8 @@ public sealed class CompiledSchema
     private static HashSet<string>? EnumerationOf(XmlSchemaType? type)
     {
         var seen = new HashSet<XmlSchemaType>();
-        var current = type as XmlSchemaSimpleType;
+        // [fix(audit-2026-12-26-v2)] Разворачиваем simpleContent complexType (TextOnly) для xs:enumeration.
+        var current = UnwrapSimpleType(type);
 
         while (current is not null && seen.Add(current))
         {
@@ -575,6 +584,13 @@ public sealed class CompiledSchema
 
         return null;
     }
+
+    private static XmlSchemaSimpleType? UnwrapSimpleType(XmlSchemaType? type) => type switch
+    {
+        XmlSchemaSimpleType simple => simple,
+        XmlSchemaComplexType { ContentType: XmlSchemaContentType.TextOnly } complex => complex.BaseXmlSchemaType as XmlSchemaSimpleType,
+        _ => null,
+    };
 }
 
 /// <summary>
@@ -597,7 +613,8 @@ public sealed class SchemaSetCache
         if (schema is null || schema.PackageFiles.Count == 0)
             return null;
 
-        var key = $"{schema.Code}:{schema.Sha256}";
+        // [fix(audit-2026-12-26-v2)] Включаем Kind в ключ кэша, чтобы одинаковые коды у разных видов документов не конфликтовали.
+        var key = $"{schema.Kind}:{schema.Code}:{schema.Sha256}";
 
         var entry = _sets.GetOrAdd(
             key,
@@ -616,9 +633,13 @@ public sealed class SchemaSetCache
     /// Сброс набора версии: пересборка комплекта в админке должна поменять
     /// и то, что видит проверка документов, а не только запись версии.
     /// </summary>
-    public void Invalidate(string code)
+    public void Invalidate(string code, string? kind = null)
     {
-        foreach (var key in _sets.Keys.Where(key => key.StartsWith($"{code}:", StringComparison.Ordinal)))
+        var matches = string.IsNullOrWhiteSpace(kind)
+            ? _sets.Keys.Where(key => key.Contains($":{code}:", StringComparison.Ordinal))
+            : _sets.Keys.Where(key => key.StartsWith($"{kind}:{code}:", StringComparison.Ordinal));
+
+        foreach (var key in matches.ToArray())
             _sets.TryRemove(key, out _);
     }
 

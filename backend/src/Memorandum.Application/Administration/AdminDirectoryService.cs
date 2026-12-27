@@ -266,8 +266,8 @@ public sealed class AdminDirectoryService(
         if (saved.IsFailure)
             return Result<AdminUserDto>.Failure(saved.Error);
 
-        // Ответ — строка перечня: фронт заменяет ею запись в таблице.
-        var items = await users.GetAdminListAsync(null, null, null, null, cancellationToken);
+        // [fix(audit-2026-12-26-v2)] Загружаем строку одного пользователя по email вместо выгрузки всей таблицы users.
+        var items = await users.GetAdminListAsync(user.Email, null, null, null, cancellationToken);
         var item = items.First(entry => entry.Id == userId);
 
         return Result<AdminUserDto>.Success(new AdminUserDto(
@@ -341,7 +341,7 @@ public sealed class AdminDirectoryService(
             return Result.Failure(Error.FromDomainException(exception));
         }
 
-        schemaSets?.Invalidate(version.Code);
+        schemaSets?.Invalidate(version.Code, version.Kind);
         return Result.Success();
     }
 
@@ -465,7 +465,8 @@ public sealed class AdminDirectoryService(
         if (string.IsNullOrWhiteSpace(value))
             return Result<string?>.Success(null);
 
-        return Enum.TryParse<OrganizationRole>(value, ignoreCase: true, out var role)
+        // [fix(audit-2026-12-26-v2)] Enum.IsDefined отклоняет произвольные числовые строки ("999").
+        return Enum.TryParse<OrganizationRole>(value, ignoreCase: true, out var role) && Enum.IsDefined(role)
             ? Result<string?>.Success(role.ToString())
             : Result<string?>.Failure(Error.Business(
                 ErrorCodes.InvalidFormat,
@@ -478,7 +479,7 @@ public sealed class AdminDirectoryService(
         if (string.IsNullOrWhiteSpace(value))
             return Result<AppErrorLevel?>.Success(null);
 
-        return Enum.TryParse<AppErrorLevel>(value, ignoreCase: true, out var level)
+        return Enum.TryParse<AppErrorLevel>(value, ignoreCase: true, out var level) && Enum.IsDefined(level)
             ? Result<AppErrorLevel?>.Success(level)
             : Result<AppErrorLevel?>.Failure(Error.Business(
                 ErrorCodes.InvalidFormat,
@@ -501,7 +502,8 @@ public sealed class AdminDirectoryService(
             item.Document.SchemaVersion?.Code ?? string.Empty,
             item.Document.Kind,
             item.Document.SchemaVersion?.TitleOfKind ?? DocumentKinds.ToTitle(item.Document.Kind) ?? item.Document.Kind,
-            item.Document.UpdatedAt);
+            item.Document.UpdatedAt,
+            item.Document.OrganizationId);
 
     /// <summary>Код статуса: наружу и в фильтре одно написание (<c>has_errors</c>).</summary>
     private static Result<DocumentStatus?> ParseStatus(string? value)

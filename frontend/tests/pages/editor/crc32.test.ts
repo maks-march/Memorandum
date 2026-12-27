@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { computeFileCrc32 } from '@/pages/DocumentEditorPage/crc32';
 

@@ -153,6 +153,9 @@ public sealed partial class DocumentXmlValidator(SchemaSetCache cache)
     {
         var sectionCode = definition?.Section ?? fallbackSectionCode;
         var truncated = message.Length <= 500 ? message : message[..499] + "…";
+        // [fix(audit-2026-12-26-v2)] Сохраняем XPath с индексом элемента [2]+ для повторяющихся блоков (MainTEI[2] и т.д.),
+        // чтобы «Перейти» в редакторе фокусировал точную строку массива.
+        var xmlPath = HasNonFirstIndex(path) ? path : (definition?.XmlPath ?? path);
         return new DocumentCheckIssue(
             DocumentIssueSeverity.Error,
             code,
@@ -160,9 +163,15 @@ public sealed partial class DocumentXmlValidator(SchemaSetCache cache)
             section: sectionCode is null ? null : DocumentSections.ParseCode(sectionCode),
             field: definition?.FieldId,
             DocumentContour.Xsd,
-            definition?.XmlPath ?? path,
+            xmlPath,
             sectionCode: sectionCode);
     }
+
+    private static bool HasNonFirstIndex(string? path) =>
+        path is { Length: > 0 } && NonFirstIndexRegex().IsMatch(path);
+
+    [GeneratedRegex(@"\[(?:[2-9]|\d{2,})\]")]
+    private static partial Regex NonFirstIndexRegex();
 
     /// <summary>Адрес ошибки в XML: по нему фронт делает «Перейти».</summary>
     private static string? PathOf(XmlSchemaException? exception) => PathOf(null, exception);
@@ -546,6 +555,8 @@ public sealed partial class DocumentXmlValidator(SchemaSetCache cache)
     {
         var text = $"{message} {exception?.Message}";
 
+        // [fix(audit-2026-12-26-v2)] Проверяем точные диагностические фразы .NET XSD вместо одиночных слов
+        // ("order", "required", "missing"), которые ложно срабатывали на именах элементов вроде <OrderDate> или <RequiredCode>.
         if (text.Contains("has invalid child element", StringComparison.OrdinalIgnoreCase)
             || text.Contains("unexpected", StringComparison.OrdinalIgnoreCase)
             || text.Contains("недопустимый дочерний", StringComparison.OrdinalIgnoreCase))
@@ -553,22 +564,21 @@ public sealed partial class DocumentXmlValidator(SchemaSetCache cache)
 
         if (text.Contains("incomplete content", StringComparison.OrdinalIgnoreCase)
             || text.Contains("неполное содержимое", StringComparison.OrdinalIgnoreCase)
-            || text.Contains("missing", StringComparison.OrdinalIgnoreCase)
-            || text.Contains("required", StringComparison.OrdinalIgnoreCase)
-            || text.Contains("отсутствует", StringComparison.OrdinalIgnoreCase))
+            || text.Contains("required attribute", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("missing required", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("отсутствует обязательн", StringComparison.OrdinalIgnoreCase))
             return DocumentIssueCodes.XsdIncomplete;
 
-        if (text.Contains("pattern", StringComparison.OrdinalIgnoreCase)
-            || text.Contains("шаблон", StringComparison.OrdinalIgnoreCase))
+        if (text.Contains("pattern constraint", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("не соответствует шаблону", StringComparison.OrdinalIgnoreCase))
             return DocumentIssueCodes.XsdPattern;
 
-        if (text.Contains("enumeration", StringComparison.OrdinalIgnoreCase)
-            || text.Contains("перечислен", StringComparison.OrdinalIgnoreCase))
+        if (text.Contains("enumeration constraint", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("списку допустимых значений", StringComparison.OrdinalIgnoreCase))
             return DocumentIssueCodes.XsdEnum;
 
-        if (text.Contains("order", StringComparison.OrdinalIgnoreCase)
-            || text.Contains("sequence", StringComparison.OrdinalIgnoreCase)
-            || text.Contains("порядок", StringComparison.OrdinalIgnoreCase))
+        if (text.Contains("out of order", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("нарушен порядок", StringComparison.OrdinalIgnoreCase))
             return DocumentIssueCodes.XsdOrder;
 
         return DocumentIssueCodes.XsdType;

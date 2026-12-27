@@ -15,7 +15,7 @@ import {
   formatDocumentDate,
   STATUS_LABELS,
   STATUS_SORT_ORDER,
-  useProjectTitle,
+  useProjectInfo,
 } from './documentHelpers';
 import styles from './DocumentsPage.module.css';
 
@@ -41,7 +41,9 @@ export const DocumentsPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const currentUser = useDashboardUser();
-  const isViewer = Boolean(currentUser && currentUser.role === 'Viewer' && !currentUser.isServiceAdmin);
+  const isViewer = Boolean(
+    currentUser && currentUser.role !== 'OrgAdmin' && currentUser.role !== 'Editor'
+  );
 
   const numericProjectId =
     projectIdParam !== undefined ? Number(projectIdParam) : undefined;
@@ -52,7 +54,7 @@ export const DocumentsPage: React.FC = () => {
     numericProjectId !== undefined && !hasInvalidProjectParam;
 
   const locationState = location.state as LocationState;
-  const projectTitle = useProjectTitle(
+  const { name: projectTitle, isArchived: isProjectArchived } = useProjectInfo(
     isProjectView ? numericProjectId : undefined,
     locationState?.projectName
   );
@@ -68,6 +70,7 @@ export const DocumentsPage: React.FC = () => {
   const [pendingDeleteDoc, setPendingDeleteDoc] = useState<DocumentItem | null>(null);
   const [deleting, setDeleting] = useState(false);
   const deleteDialogRef = useRef<HTMLDialogElement | null>(null);
+  const fetchReqIdRef = useRef(0);
 
   // Фильтры и сортировка
   const [searchQuery, setSearchQuery] = useState('');
@@ -113,6 +116,7 @@ export const DocumentsPage: React.FC = () => {
   }, []);
 
   const fetchDocuments = useCallback(async () => {
+    const reqId = ++fetchReqIdRef.current;
     if (hasInvalidProjectParam) {
       setDocuments([]);
       setTotal(0);
@@ -121,6 +125,7 @@ export const DocumentsPage: React.FC = () => {
       return;
     }
 
+    setLoading(true);
     const { items, total: totalCount, error } = await getDocuments({
       projectId: isProjectView ? numericProjectId : undefined,
       q: searchQuery,
@@ -130,6 +135,7 @@ export const DocumentsPage: React.FC = () => {
       page,
       pageSize,
     });
+    if (fetchReqIdRef.current !== reqId) return;
     setDocuments(items);
     setTotal(totalCount);
     setErrorMessage(error || null);
@@ -240,7 +246,7 @@ export const DocumentsPage: React.FC = () => {
       return true;
     });
 
-    if (sortBy === '-updatedAt') {
+    if (sortBy === '-updatedAt' || sortBy === '-createdAt' || sortBy === 'createdAt') {
       return filtered;
     }
 
@@ -303,7 +309,11 @@ export const DocumentsPage: React.FC = () => {
     }
 
     setPendingDeleteDoc(null);
-    await fetchDocuments();
+    if (documents.length <= 1 && page > 1) {
+      setPage((prev) => Math.max(1, prev - 1));
+    } else {
+      await fetchDocuments();
+    }
   };
 
   const pageTitle = isProjectView ? 'Документы проекта' : 'Все документы';
@@ -338,7 +348,7 @@ export const DocumentsPage: React.FC = () => {
           )}
         </div>
 
-        {isProjectView && !isViewer && (
+        {isProjectView && !isViewer && !isProjectArchived && (
           <div className={styles.headerActions}>
             <Link
               to={`/projects/${numericProjectId}/documents/import`}
@@ -357,6 +367,12 @@ export const DocumentsPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      {isProjectView && isProjectArchived && (
+        <div role="status" className={styles.actionError}>
+          Проект находится в архиве: создание, импорт и изменение документов недоступны.
+        </div>
+      )}
 
       {/* Панель поиска и фильтров */}
       <search className={styles.toolbar} aria-label="Поиск и фильтрация документов">
@@ -461,6 +477,8 @@ export const DocumentsPage: React.FC = () => {
         >
           <option value="-updatedAt">Сначала новые (изменены)</option>
           <option value="updatedAt">Сначала старые (изменены)</option>
+          <option value="-createdAt">Сначала новые (созданы)</option>
+          <option value="createdAt">Сначала старые (созданы)</option>
           <option value="title">По названию (А–Я)</option>
           <option value="-title">По названию (Я–А)</option>
           <option value="status">По статусу</option>

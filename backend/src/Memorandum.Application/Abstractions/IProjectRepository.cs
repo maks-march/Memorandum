@@ -54,4 +54,15 @@ public interface IProjectRepository : IRepository<Project>
         IReadOnlyCollection<DocumentStatus>? statuses = null,
         CancellationToken cancellationToken = default,
         bool includeDeleted = false);
+
+    // [fix(audit-2026-12-26-v2)] Один GROUP BY вместо 5 последовательных COUNT(*) для счётчиков карточки проекта.
+    async Task<IReadOnlyDictionary<DocumentStatus, int>> CountDocumentsByStatusAsync(
+        long projectId,
+        CancellationToken cancellationToken = default)
+    {
+        var result = new Dictionary<DocumentStatus, int>();
+        foreach (var status in Enum.GetValues<DocumentStatus>())
+            result[status] = await CountDocumentsAsync(projectId, [status], cancellationToken);
+        return result;
+    }
 }

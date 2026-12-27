@@ -76,12 +76,15 @@ export const ImportDocumentPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const currentUser = useDashboardUser();
-  const isViewer = Boolean(currentUser && currentUser.role === 'Viewer' && !currentUser.isServiceAdmin);
+  const isViewer = Boolean(
+    currentUser && currentUser.role !== 'OrgAdmin' && currentUser.role !== 'Editor'
+  );
 
   const numericProjectId = Number(projectIdParam);
+  const validProjectId = Number.isInteger(numericProjectId) && numericProjectId > 0;
   const locationState = location.state as LocationState;
   const projectTitle = useProjectTitle(
-    !Number.isNaN(numericProjectId) ? numericProjectId : undefined,
+    validProjectId ? numericProjectId : undefined,
     locationState?.projectName
   );
 
@@ -89,7 +92,8 @@ export const ImportDocumentPage: React.FC = () => {
   const [titleEditedManually, setTitleEditedManually] = useState(false);
   const [schemas, setSchemas] = useState<SchemaVersionItem[]>([]);
   const [schemasLoading, setSchemasLoading] = useState(true);
-  const [selectedSchemaKey, setSelectedSchemaKey] = useState('');
+  // По ТЗ п. 5.4 версия схемы определяется автоматически по содержимому XML (с возможностью явного выбора)
+  const [selectedSchemaKey, setSelectedSchemaKey] = useState('auto');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -126,10 +130,6 @@ export const ImportDocumentPage: React.FC = () => {
 
       if (res.ok) {
         setSchemas(res.data);
-        const defaultSchema = res.data.find((s) => s.isDefault) ?? res.data[0];
-        if (defaultSchema) {
-          setSelectedSchemaKey(`${defaultSchema.kind ?? ''}::${defaultSchema.code}`);
-        }
       } else {
         setFormError(res.error);
       }
@@ -138,12 +138,11 @@ export const ImportDocumentPage: React.FC = () => {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [isViewer]);
 
-  const projectDocsUrl =
-    !Number.isNaN(numericProjectId) && numericProjectId > 0
-      ? `/projects/${numericProjectId}/documents`
-      : '/documents';
+  const projectDocsUrl = validProjectId
+    ? `/projects/${numericProjectId}/documents`
+    : '/documents';
 
   const handleSelectFile = (file: File) => {
     setFormError(null);
@@ -208,7 +207,7 @@ export const ImportDocumentPage: React.FC = () => {
     e.preventDefault();
     setFormError(null);
 
-    if (Number.isNaN(numericProjectId)) {
+    if (!validProjectId) {
       setFormError('Некорректный идентификатор проекта.');
       return;
     }
@@ -219,10 +218,11 @@ export const ImportDocumentPage: React.FC = () => {
       return;
     }
 
-    const selectedSchema = schemas.find(
-      (s) => `${s.kind ?? ''}::${s.code}` === selectedSchemaKey
-    );
-    if (schemas.length > 0 && !selectedSchema) {
+    const isAutoDetect = !selectedSchemaKey || selectedSchemaKey === 'auto';
+    const selectedSchema = isAutoDetect
+      ? undefined
+      : schemas.find((s) => `${s.kind ?? ''}::${s.code}` === selectedSchemaKey);
+    if (!isAutoDetect && schemas.length > 0 && !selectedSchema) {
       setFormError('Выберите версию XML-схемы.');
       return;
     }
@@ -268,6 +268,8 @@ export const ImportDocumentPage: React.FC = () => {
   };
 
   const isUploading = viewState.status === 'uploading';
+
+  if (isViewer) return null;
 
   return (
     <div className={styles.container}>
@@ -336,6 +338,28 @@ export const ImportDocumentPage: React.FC = () => {
                 <div className={styles.schemaLoading}>Нет доступных версий XML-схем</div>
               ) : (
                 <div className={styles.radioList}>
+                  <label
+                    htmlFor="import-schema-auto"
+                    className={
+                      selectedSchemaKey === 'auto' ? styles.radioCardActive : styles.radioCard
+                    }
+                  >
+                    <input
+                      id="import-schema-auto"
+                      type="radio"
+                      name="schemaCode"
+                      value="auto"
+                      checked={selectedSchemaKey === 'auto'}
+                      onChange={() => {
+                        setSelectedSchemaKey('auto');
+                        if (formError) setFormError(null);
+                      }}
+                      className={styles.radioInput}
+                    />
+                    <span className={styles.radioText}>
+                      Определить автоматически по содержимому файла
+                    </span>
+                  </label>
                   {schemas.map((schema) => {
                     const itemKey = `${schema.kind ?? ''}::${schema.code}`;
                     const isSelected = selectedSchemaKey === itemKey;

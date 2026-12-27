@@ -17,17 +17,21 @@ server {
     root /usr/share/nginx/html;
     index index.html;
 
-    client_max_body_size 20m;
+    client_max_body_size 22m;
     server_tokens off;
+    sendfile on;
+    tcp_nopush on;
 
     # ── сжатие ───────────────────────────────────────────────────────────────
     gzip on;
+    gzip_static on;
     gzip_comp_level 5;
     gzip_min_length 1024;
     gzip_proxied any;
     gzip_vary on;
     gzip_types
-        text/plain text/css text/xml application/javascript application/json
+        text/plain text/css text/xml text/javascript application/javascript
+        application/json application/problem+json
         application/xml application/xml+rss image/svg+xml;
 
     # ── security-заголовки ───────────────────────────────────────────────────
@@ -45,6 +49,7 @@ server {
     # API
     location /api/ {
         limit_req zone=api_zone burst=60 nodelay;
+        limit_req_status 429;
         proxy_pass http://api_upstream;          # URI не меняем: версия в пути (/api/v1/...)
         include /etc/nginx/snippets/proxy.conf;
         include /etc/nginx/snippets/security-headers.conf;
@@ -53,16 +58,16 @@ server {
     # ассеты Vite — с хэшем в имени, можно кэшировать надолго
     location /assets/ {
         try_files $uri =404;
-        expires 1y;
+        access_log off;
         include /etc/nginx/snippets/security-headers.conf;
-        add_header Cache-Control "public, immutable";
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
     }
 
     # SPA
     location / {
         try_files $uri $uri/ /index.html;
         include /etc/nginx/snippets/security-headers.conf;
-        add_header Cache-Control "no-cache";
+        add_header Cache-Control "no-cache" always;
     }
 }
 

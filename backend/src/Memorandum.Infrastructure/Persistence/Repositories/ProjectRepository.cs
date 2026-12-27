@@ -107,6 +107,17 @@ public sealed class ProjectRepository(AppDbContext db) : EfRepository<Project>(d
         return documents.CountAsync(cancellationToken);
     }
 
+    // [fix(audit-2026-12-26-v2)] Считаем все статусы документов проекта за 1 SQL-запрос GROUP BY.
+    public async Task<IReadOnlyDictionary<DocumentStatus, int>> CountDocumentsByStatusAsync(
+        long projectId,
+        CancellationToken cancellationToken = default) =>
+        await Db.Documents
+            .AsNoTracking()
+            .Where(document => document.ProjectId == projectId && document.DeletedAt == null)
+            .GroupBy(document => document.Status)
+            .Select(group => new { Status = group.Key, Count = group.Count() })
+            .ToDictionaryAsync(item => item.Status, item => item.Count, cancellationToken);
+
     // ILIKE считает «%» и «_» шаблонами: символы, введённые пользователем,
     // должны искаться буквально.
     private static string Escape(string value) =>

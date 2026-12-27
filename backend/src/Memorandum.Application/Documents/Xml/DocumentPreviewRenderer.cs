@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Memorandum.Application.Common;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -21,6 +22,11 @@ namespace Memorandum.Application.Documents.Xml;
 /// </remarks>
 public static class DocumentPreviewRenderer
 {
+    // [fix(audit-2026-12-26-v2)] Кэшируем скомпилированный XslCompiledTransform по хешу XSL,
+    // чтобы избежать утечки динамических сборок и повторной JIT-компиляции на каждый запрос предпросмотра.
+    private const int XslCacheCapacity = 16;
+    private static readonly ConcurrentDictionary<string, Lazy<XslCompiledTransform>> XslCache = new(StringComparer.Ordinal);
+
     /// <summary>HTML предпросмотра: <c>text/html; charset=utf-8</c>.</summary>
     public static string Render(
         DocumentPreviewDto preview,
@@ -78,12 +84,24 @@ public static class DocumentPreviewRenderer
 
         try
         {
-            using var xslReader = XmlReader.Create(
-                new MemoryStream(xsl.Content),
-                ReaderSettings());
+            var cacheKey = $"{schema.Kind}:{schema.Code}:{xsl.Sha256}";
+            var transform = XslCache.GetOrAdd(
+                cacheKey,
+                _ => new Lazy<XslCompiledTransform>(() =>
+                {
+                    using var xslReader = XmlReader.Create(
+                        new MemoryStream(xsl.Content),
+                        ReaderSettings());
+                    var compiledXsl = new XslCompiledTransform();
+                    compiledXsl.Load(xslReader, XsltSettings.Default, stylesheetResolver: null);
+                    return compiledXsl;
+                }, LazyThreadSafetyMode.ExecutionAndPublication)).Value;
 
-            var transform = new XslCompiledTransform();
-            transform.Load(xslReader, XsltSettings.Default, stylesheetResolver: null);
+            if (XslCache.Count > XslCacheCapacity)
+            {
+                foreach (var oldKey in XslCache.Keys.Where(k => !string.Equals(k, cacheKey, StringComparison.Ordinal)).Take(XslCache.Count - XslCacheCapacity))
+                    XslCache.TryRemove(oldKey, out _);
+            }
 
             using var source = XmlReader.Create(new StringReader(xml), ReaderSettings());
             using var writer = new StringWriter();
@@ -96,6 +114,7 @@ public static class DocumentPreviewRenderer
         }
         catch (Exception exception) when (exception is XsltException or XmlException or InvalidOperationException)
         {
+            XslCache.TryRemove($"{schema.Kind}:{schema.Code}:{xsl.Sha256}", out _);
             // Сломанный XSL не должен ломать предпросмотр: покажем шаблон.
             return false;
         }
@@ -124,9 +143,10 @@ public static class DocumentPreviewRenderer
             "</style></head><body>");
 
         html.Append($"<h1>{Escape(preview.Header.Title)}</h1>");
+        // [fix(audit-2026-12-26-v2)] Локализуем статусы, виды работ/объекта и роли участников прямо на сервере.
         html.Append(
             $"<div class=\"meta\">Схема {Escape(preview.Header.SchemaCode)} · {Escape(preview.Header.SchemaTitle)}" +
-            $" · статус {Escape(preview.Header.Status)}</div>");
+            $" · статус {Escape(LocalizeStatus(preview.Header.Status))}</div>");
 
         html.Append("<table>");
         Row(html, "Проект", preview.Header.ProjectName);
@@ -134,8 +154,8 @@ public static class DocumentPreviewRenderer
         Row(html, "Объект", preview.Header.ObjectName);
         Row(html, "Адрес", preview.Header.AddressText);
         Row(html, "ОКТМО", preview.Header.OktmoCode);
-        Row(html, "Вид работ", preview.Header.WorkType);
-        Row(html, "Вид объекта", preview.Header.ObjectKind);
+        Row(html, "Вид работ", LocalizeWorkType(preview.Header.WorkType));
+        Row(html, "Вид объекта", LocalizeObjectKind(preview.Header.ObjectKind));
         html.Append("</table>");
 
         if (preview.Participants.Count > 0)
@@ -145,7 +165,7 @@ public static class DocumentPreviewRenderer
             foreach (var participant in preview.Participants)
             {
                 html.Append(
-                    $"<tr><td>{Escape(participant.KindCode)}</td><td>{Escape(participant.FullName)}</td></tr>");
+                    $"<tr><td>{Escape(LocalizeParticipantRole(participant.KindCode))}</td><td>{Escape(participant.FullName)}</td></tr>");
             }
 
             html.Append("</table>");
@@ -184,4 +204,42 @@ public static class DocumentPreviewRenderer
     private static readonly HtmlEncoder Encoder = HtmlEncoder.Create(UnicodeRanges.All);
 
     private static string Escape(string value) => Encoder.Encode(value);
+
+    private static string LocalizeStatus(string? value) => value?.ToLowerInvariant() switch
+    {
+        "draft" => "Черновик",
+        "has_errors" or "haserrors" => "С ошибками",
+        "verified" => "Проверен",
+        "archived" => "Архивный",
+        _ => value ?? string.Empty,
+    };
+
+    private static string LocalizeWorkType(string? value) => value?.ToLowerInvariant() switch
+    {
+        "construction" => "Строительство",
+        "reconstruction" => "Реконструкция",
+        "majorrepair" => "Капитальный ремонт",
+        "demolition" => "Снос",
+        "heritagepreservation" => "Сохранение ОКН",
+        _ => value ?? string.Empty,
+    };
+
+    private static string LocalizeObjectKind(string? value) => value?.ToLowerInvariant() switch
+    {
+        "industrial" => "Производственный",
+        "nonindustrial" => "Непроизводственный",
+        "linear" => "Линейный",
+        _ => value ?? string.Empty,
+    };
+
+    private static string LocalizeParticipantRole(string? value) => value?.ToLowerInvariant() switch
+    {
+        "developer" => "Застройщик",
+        "customer" => "Технический заказчик",
+        "designer" => "Проектировщик",
+        "contractor" => "Подрядчик",
+        "gip" => "ГИП",
+        "nrs" => "Специалист НРС",
+        _ => value ?? string.Empty,
+    };
 }

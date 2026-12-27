@@ -41,27 +41,36 @@ export function formatDocumentDate(isoDate: string): string {
 }
 
 /**
- * Загрузка названия проекта для хлебных крошек («Проекты / Название»)
- * с использованием уже переданного имени или GET /api/v1/projects/{id}.
+ * Загрузка названия и архивности проекта для хлебных крошек («Проекты / Название»)
+ * и read-only блокировки документов в архивном проекте.
  */
-export function useProjectTitle(projectId: number | undefined, initialName?: string): string {
-  const [projectTitle, setProjectTitle] = useState<string>(
+export function useProjectInfo(
+  projectId: number | undefined,
+  initialName?: string
+): { name: string; isArchived: boolean } {
+  const [name, setName] = useState<string>(
     initialName || (projectId ? `Проект #${projectId}` : '')
   );
+  const [isArchived, setIsArchived] = useState(false);
 
   useEffect(() => {
     if (initialName) {
-      setProjectTitle(initialName);
+      setName(initialName);
     }
   }, [initialName]);
 
   useEffect(() => {
-    if (!projectId || Number.isNaN(projectId)) return;
+    if (!projectId || !Number.isInteger(projectId) || projectId <= 0) {
+      setIsArchived(false);
+      return;
+    }
 
     let isMounted = true;
     getProjectById(projectId).then((res) => {
-      if (isMounted && res.ok && res.data.name) {
-        setProjectTitle(res.data.name);
+      if (!isMounted) return;
+      if (res.ok) {
+        if (res.data.name) setName(res.data.name);
+        setIsArchived(Boolean(res.data.isArchived));
       }
     });
 
@@ -70,5 +79,9 @@ export function useProjectTitle(projectId: number | undefined, initialName?: str
     };
   }, [projectId]);
 
-  return projectTitle;
+  return { name, isArchived };
+}
+
+export function useProjectTitle(projectId: number | undefined, initialName?: string): string {
+  return useProjectInfo(projectId, initialName).name;
 }

@@ -150,13 +150,35 @@
   gap: 12px;
 }
 
-.userName {
+.userName,
+.userProfileButton {
   font-size: 13px;
   font-weight: 500;
   line-height: 1.35;
   color: var(--color-text-secondary);
   min-width: 0;
   word-break: break-word;
+}
+
+.userProfileButton {
+  background: none;
+  border: none;
+  padding: 0;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: color 0.15s ease-in-out;
+}
+
+.userProfileButton:hover {
+  color: var(--color-primary);
+  text-decoration: underline;
+}
+
+.userProfileButton:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .logoutButton {
@@ -375,5 +397,128 @@
 
 .accessDeniedLink:hover {
   background-color: var(--color-primary-light-hover);
+}
+
+.profileDialog {
+  padding: 24px;
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  background-color: var(--color-bg-primary);
+  max-width: 420px;
+  width: calc(100% - 32px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
+}
+
+.profileDialog:modal {
+  overscroll-behavior: contain;
+}
+
+.profileDialog::backdrop {
+  background-color: rgba(29, 29, 31, 0.36);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.profileForm {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.profileDialogTitle {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.profileDialogEmail {
+  margin: -6px 0 4px;
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.profileError {
+  padding: 10px 12px;
+  border: 1px solid var(--color-status-error-border);
+  border-radius: 10px;
+  background-color: var(--color-status-error-bg);
+  color: var(--color-status-error);
+  font-size: 13px;
+}
+
+.profileField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.profileLabel {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+.profileInput {
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background-color: var(--color-bg-primary);
+  font-family: inherit;
+  font-size: 14px;
+  color: var(--color-text-primary);
+}
+
+.profileInput:focus {
+  outline: none;
+  border-color: var(--color-primary);
+}
+
+.profileActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.profileSecondaryButton,
+.profilePrimaryButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 18px;
+  border: none;
+  border-radius: 9999px;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.profileSecondaryButton {
+  background-color: var(--color-primary-light);
+  color: var(--color-primary);
+}
+
+.profileSecondaryButton:hover:not(:disabled) {
+  background-color: var(--color-primary-light-hover);
+}
+
+.profilePrimaryButton {
+  background-color: var(--color-primary);
+  color: #FFFFFF;
+}
+
+.profilePrimaryButton:hover:not(:disabled) {
+  background-color: var(--color-primary-hover);
+}
+
+.profileSecondaryButton:disabled,
+.profilePrimaryButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import {
   addDocumentParticipant,
   deleteDocumentParticipant,
@@ -38,6 +38,174 @@ const PARTY_LABELS: Record<ParticipantPartyType, string> = {
 const ALL_KINDS = Object.keys(KIND_LABELS) as ParticipantKind[];
 const ALL_PARTIES = Object.keys(PARTY_LABELS) as ParticipantPartyType[];
 
+interface ParticipantCardProps {
+  participant: DocumentParticipant;
+  readOnly: boolean;
+  busy: boolean;
+  onUpdate: (
+    participant: DocumentParticipant,
+    patch: Partial<Omit<DocumentParticipant, 'kind' | 'partyType'>>
+  ) => Promise<boolean>;
+  onDelete: (targetKind: ParticipantKind) => Promise<void>;
+}
+
+const ParticipantCard: React.FC<ParticipantCardProps> = React.memo(({
+  participant: p,
+  readOnly,
+  busy,
+  onUpdate,
+  onDelete,
+}) => {
+  const baseId = useId();
+  const [fullName, setFullName] = useState(p.fullName);
+  const [position, setPosition] = useState(p.position ?? '');
+  const [snils, setSnils] = useState(p.snils ?? '');
+  const [nrsNopriz, setNrsNopriz] = useState(p.nrsNopriz ?? '');
+
+  useEffect(() => {
+    setFullName(p.fullName);
+    setPosition(p.position ?? '');
+    setSnils(p.snils ?? '');
+    setNrsNopriz(p.nrsNopriz ?? '');
+  }, [p.fullName, p.position, p.snils, p.nrsNopriz]);
+
+  return (
+    <div className={styles.subCard}>
+      <div className={styles.subCardStaticHeader}>
+        <span className={styles.subCardTitle}>
+          {KIND_LABELS[p.kind] ?? p.kind} — {PARTY_LABELS[p.partyType] ?? p.partyType}
+        </span>
+        {!readOnly && (
+          <button
+            type="button"
+            className={styles.trashButton}
+            disabled={busy}
+            aria-label={`Удалить участника ${p.fullName}`}
+            onClick={() => void onDelete(p.kind)}
+          >
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="3 6 5 6 21 6" />
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+              <path d="M10 11v6" />
+              <path d="M14 11v6" />
+            </svg>
+          </button>
+        )}
+      </div>
+
+      <div className={styles.subCardBody}>
+        <div className={styles.fieldRow}>
+          <label htmlFor={`${baseId}-name`} className={styles.fieldLabel}>
+            Наименование / ФИО *
+          </label>
+          <input
+            id={`${baseId}-name`}
+            type="text"
+            className={styles.textInput}
+            value={fullName}
+            disabled={readOnly || busy}
+            onChange={(e) => setFullName(e.target.value)}
+            onBlur={() => {
+              const next = fullName.trim();
+              if (!next) {
+                setFullName(p.fullName);
+                return;
+              }
+              if (next !== p.fullName) {
+                void onUpdate(p, { fullName: next }).then((ok) => {
+                  if (!ok) setFullName(p.fullName);
+                });
+              }
+            }}
+          />
+        </div>
+
+        <div className={styles.fieldRow}>
+          <label htmlFor={`${baseId}-pos`} className={styles.fieldLabel}>
+            Должность
+          </label>
+          <input
+            id={`${baseId}-pos`}
+            type="text"
+            className={styles.textInput}
+            value={position}
+            placeholder="Введите текст"
+            disabled={readOnly || busy}
+            onChange={(e) => setPosition(e.target.value)}
+            onBlur={() => {
+              const trimmed = position.trim();
+              const prev = p.position ?? '';
+              if (trimmed !== prev) {
+                void onUpdate(p, { position: trimmed }).then((ok) => {
+                  if (!ok) setPosition(prev);
+                });
+              }
+            }}
+          />
+        </div>
+
+        <div className={styles.fieldRow}>
+          <label htmlFor={`${baseId}-snils`} className={styles.fieldLabel}>
+            СНИЛС
+          </label>
+          <input
+            id={`${baseId}-snils`}
+            type="text"
+            className={styles.textInput}
+            value={snils}
+            placeholder="123-456-789 01"
+            disabled={readOnly || busy}
+            onChange={(e) => setSnils(e.target.value)}
+            onBlur={() => {
+              const trimmed = snils.trim();
+              const prev = p.snils ?? '';
+              if (trimmed !== prev) {
+                void onUpdate(p, { snils: trimmed }).then((ok) => {
+                  if (!ok) setSnils(prev);
+                });
+              }
+            }}
+          />
+        </div>
+
+        <div className={styles.fieldRow}>
+          <label htmlFor={`${baseId}-nrs`} className={styles.fieldLabel}>
+            Реестровый номер НРС / НОПРИЗ
+          </label>
+          <input
+            id={`${baseId}-nrs`}
+            type="text"
+            className={styles.textInput}
+            value={nrsNopriz}
+            placeholder="П-123456"
+            disabled={readOnly || busy}
+            onChange={(e) => setNrsNopriz(e.target.value)}
+            onBlur={() => {
+              const trimmed = nrsNopriz.trim();
+              const prev = p.nrsNopriz ?? '';
+              if (trimmed !== prev) {
+                void onUpdate(p, { nrsNopriz: trimmed }).then((ok) => {
+                  if (!ok) setNrsNopriz(prev);
+                });
+              }
+            }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+});
+
 export const ParticipantsBlock: React.FC<ParticipantsBlockProps> = React.memo(({
   documentId,
   participants,
@@ -46,11 +214,25 @@ export const ParticipantsBlock: React.FC<ParticipantsBlockProps> = React.memo(({
   onChange,
   onError,
 }) => {
+  const newFormId = useId();
   // По XSD 01.07 тип tForeignOrganization упразднён; оставляем только для 01.06
-  const availableParties =
-    schemaCode?.trim() === '01.06'
-      ? ALL_PARTIES
-      : ALL_PARTIES.filter((pt) => pt !== 'Foreign');
+  const availableParties = useMemo(
+    () =>
+      schemaCode?.trim() === '01.06'
+        ? ALL_PARTIES
+        : ALL_PARTIES.filter((pt) => pt !== 'Foreign'),
+    [schemaCode]
+  );
+
+  const usedKinds = useMemo(
+    () => new Set(participants.map((p) => p.kind)),
+    [participants]
+  );
+  const availableKinds = useMemo(
+    () => ALL_KINDS.filter((k) => !usedKinds.has(k)),
+    [usedKinds]
+  );
+
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -66,6 +248,12 @@ export const ParticipantsBlock: React.FC<ParticipantsBlockProps> = React.memo(({
       setPartyType('Organization');
     }
   }, [availableParties, partyType]);
+
+  useEffect(() => {
+    if (availableKinds.length > 0 && !availableKinds.includes(kind)) {
+      setKind(availableKinds[0]);
+    }
+  }, [availableKinds, kind]);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -127,145 +315,36 @@ export const ParticipantsBlock: React.FC<ParticipantsBlockProps> = React.memo(({
   return (
     <div className={styles.participantsWrapper}>
       {participants.map((p) => (
-        <div
-          key={`${p.kind}-${p.order}-${p.fullName}-${p.position ?? ''}-${p.snils ?? ''}-${p.nrsNopriz ?? ''}`}
-          className={styles.subCard}
-        >
-          <div className={styles.subCardStaticHeader}>
-            <span className={styles.subCardTitle}>
-              {KIND_LABELS[p.kind] ?? p.kind} — {PARTY_LABELS[p.partyType] ?? p.partyType}
-            </span>
-            {!readOnly && (
-              <button
-                type="button"
-                className={styles.trashButton}
-                disabled={busy}
-                aria-label={`Удалить участника ${p.fullName}`}
-                onClick={() => void handleDelete(p.kind)}
-              >
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <polyline points="3 6 5 6 21 6" />
-                  <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                  <path d="M10 11v6" />
-                  <path d="M14 11v6" />
-                </svg>
-              </button>
-            )}
-          </div>
-
-          <div className={styles.subCardBody}>
-            <div className={styles.fieldRow}>
-              <span className={styles.fieldLabel}>Наименование / ФИО *</span>
-              <input
-                type="text"
-                className={styles.textInput}
-                defaultValue={p.fullName}
-                disabled={readOnly || busy}
-                onBlur={(e) => {
-                  const el = e.currentTarget;
-                  const next = el.value.trim();
-                  if (!next) {
-                    el.value = p.fullName;
-                    return;
-                  }
-                  if (next !== p.fullName) {
-                    void handleUpdate(p, { fullName: next }).then((ok) => {
-                      if (!ok) el.value = p.fullName;
-                    });
-                  }
-                }}
-              />
-            </div>
-
-            <div className={styles.fieldRow}>
-              <span className={styles.fieldLabel}>Должность</span>
-              <input
-                type="text"
-                className={styles.textInput}
-                defaultValue={p.position ?? ''}
-                placeholder="Введите текст"
-                disabled={readOnly || busy}
-                onBlur={(e) => {
-                  const el = e.currentTarget;
-                  const next = el.value.trim() || null;
-                  if (next !== p.position) {
-                    void handleUpdate(p, { position: next }).then((ok) => {
-                      if (!ok) el.value = p.position ?? '';
-                    });
-                  }
-                }}
-              />
-            </div>
-
-            <div className={styles.fieldRow}>
-              <span className={styles.fieldLabel}>СНИЛС</span>
-              <input
-                type="text"
-                className={styles.textInput}
-                defaultValue={p.snils ?? ''}
-                placeholder="123-456-789 01"
-                disabled={readOnly || busy}
-                onBlur={(e) => {
-                  const el = e.currentTarget;
-                  const next = el.value.trim() || null;
-                  if (next !== p.snils) {
-                    void handleUpdate(p, { snils: next }).then((ok) => {
-                      if (!ok) el.value = p.snils ?? '';
-                    });
-                  }
-                }}
-              />
-            </div>
-
-            <div className={styles.fieldRow}>
-              <span className={styles.fieldLabel}>Реестровый номер НРС / НОПРИЗ</span>
-              <input
-                type="text"
-                className={styles.textInput}
-                defaultValue={p.nrsNopriz ?? ''}
-                placeholder="П-123456"
-                disabled={readOnly || busy}
-                onBlur={(e) => {
-                  const el = e.currentTarget;
-                  const next = el.value.trim() || null;
-                  if (next !== p.nrsNopriz) {
-                    void handleUpdate(p, { nrsNopriz: next }).then((ok) => {
-                      if (!ok) el.value = p.nrsNopriz ?? '';
-                    });
-                  }
-                }}
-              />
-            </div>
-          </div>
-        </div>
+        <ParticipantCard
+          key={`${p.kind}-${p.order}`}
+          participant={p}
+          readOnly={readOnly}
+          busy={busy}
+          onUpdate={handleUpdate}
+          onDelete={handleDelete}
+        />
       ))}
 
-      {adding && !readOnly && (
+      {adding && !readOnly && availableKinds.length > 0 && (
         <form onSubmit={handleAdd} className={styles.subCard}>
           <div className={styles.subCardStaticHeader}>
             <span className={styles.subCardTitle}>Новый участник</span>
           </div>
           <div className={styles.subCardBody}>
             <div className={styles.fieldRow}>
-              <span className={styles.fieldLabel}>Роль *</span>
+              <label htmlFor={`${newFormId}-kind`} className={styles.fieldLabel}>
+                Роль *
+              </label>
               <select
+                id={`${newFormId}-kind`}
                 className={styles.selectInput}
                 value={kind}
                 onChange={(e) => setKind(e.target.value as ParticipantKind)}
               >
                 {ALL_KINDS.map((k) => (
-                  <option key={k} value={k}>
+                  <option key={k} value={k} disabled={usedKinds.has(k)}>
                     {KIND_LABELS[k]}
+                    {usedKinds.has(k) ? ' (уже добавлен)' : ''}
                   </option>
                 ))}
               </select>
@@ -273,7 +352,7 @@ export const ParticipantsBlock: React.FC<ParticipantsBlockProps> = React.memo(({
 
             <div className={styles.fieldRow}>
               <span className={styles.fieldLabel}>Выберите один из вариантов: *</span>
-              <div className={styles.radioStack}>
+              <div className={styles.radioStack} role="radiogroup" aria-label="Тип участника">
                 {availableParties.map((pt) => (
                   <label
                     key={pt}
@@ -292,8 +371,11 @@ export const ParticipantsBlock: React.FC<ParticipantsBlockProps> = React.memo(({
             </div>
 
             <div className={styles.fieldRow}>
-              <span className={styles.fieldLabel}>Наименование / ФИО *</span>
+              <label htmlFor={`${newFormId}-name`} className={styles.fieldLabel}>
+                Наименование / ФИО *
+              </label>
               <input
+                id={`${newFormId}-name`}
                 type="text"
                 className={styles.textInput}
                 placeholder="Введите текст"
@@ -303,8 +385,11 @@ export const ParticipantsBlock: React.FC<ParticipantsBlockProps> = React.memo(({
             </div>
 
             <div className={styles.fieldRow}>
-              <span className={styles.fieldLabel}>Должность</span>
+              <label htmlFor={`${newFormId}-pos`} className={styles.fieldLabel}>
+                Должность
+              </label>
               <input
+                id={`${newFormId}-pos`}
                 type="text"
                 className={styles.textInput}
                 placeholder="Введите текст"
@@ -314,8 +399,11 @@ export const ParticipantsBlock: React.FC<ParticipantsBlockProps> = React.memo(({
             </div>
 
             <div className={styles.fieldRow}>
-              <span className={styles.fieldLabel}>СНИЛС</span>
+              <label htmlFor={`${newFormId}-snils`} className={styles.fieldLabel}>
+                СНИЛС
+              </label>
               <input
+                id={`${newFormId}-snils`}
                 type="text"
                 className={styles.textInput}
                 placeholder="123-456-789 01"
@@ -325,8 +413,11 @@ export const ParticipantsBlock: React.FC<ParticipantsBlockProps> = React.memo(({
             </div>
 
             <div className={styles.fieldRow}>
-              <span className={styles.fieldLabel}>Номер НРС / НОПРИЗ</span>
+              <label htmlFor={`${newFormId}-nrs`} className={styles.fieldLabel}>
+                Номер НРС / НОПРИЗ
+              </label>
               <input
+                id={`${newFormId}-nrs`}
                 type="text"
                 className={styles.textInput}
                 placeholder="П-123456"
@@ -352,7 +443,7 @@ export const ParticipantsBlock: React.FC<ParticipantsBlockProps> = React.memo(({
         </form>
       )}
 
-      {!readOnly && !adding && (
+      {!readOnly && !adding && availableKinds.length > 0 && (
         <button
           type="button"
           className={styles.addSmallPill}

@@ -21,7 +21,12 @@ import styles from './NewProjectPage.module.css';
 export const NewProjectPage: React.FC = () => {
   const navigate = useNavigate();
   const currentUser = useDashboardUser();
-  const isViewer = Boolean(currentUser && currentUser.role === 'Viewer' && !currentUser.isServiceAdmin);
+  const isViewer = Boolean(
+    currentUser &&
+      currentUser.role !== 'OrgAdmin' &&
+      currentUser.role !== 'Editor' &&
+      !currentUser.isServiceAdmin
+  );
   const [members, setMembers] = useState<OrganizationMember[]>([]);
 
   // Состояние полей формы

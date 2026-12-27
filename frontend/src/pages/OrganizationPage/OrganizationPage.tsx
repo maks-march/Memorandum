@@ -11,7 +11,10 @@ import {
   type OrganizationMember,
   type OrganizationRole,
 } from '@/api';
-import { useDashboardUser } from '@/components/layout/DashboardLayout/DashboardLayout';
+import {
+  useDashboardUser,
+  useDashboardUserRefresh,
+} from '@/components/layout/DashboardLayout/DashboardLayout';
 import styles from './OrganizationPage.module.css';
 
 const ASSIGNABLE_ROLES: OrganizationRole[] = ['OrgAdmin', 'Editor', 'Viewer'];
@@ -50,8 +53,10 @@ function writeStoredInvite(invite: StoredInvite): void {
 
 export const OrganizationPage: React.FC = () => {
   const user = useDashboardUser();
+  const refreshUser = useDashboardUserRefresh();
   const [organization, setOrganization] = useState<OrganizationInfo | null>(null);
   const [members, setMembers] = useState<OrganizationMember[]>([]);
+  const [positionDrafts, setPositionDrafts] = useState<Record<number, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -96,6 +101,11 @@ export const OrganizationPage: React.FC = () => {
 
     if (membersRes.ok) {
       setMembers(membersRes.data);
+      const drafts: Record<number, string> = {};
+      for (const m of membersRes.data) {
+        drafts[m.userId] = m.position ?? '';
+      }
+      setPositionDrafts(drafts);
     } else if (orgRes.ok) {
       setError(membersRes.error);
     }
@@ -141,6 +151,28 @@ export const OrganizationPage: React.FC = () => {
     setOrganization(result.data);
     setOrgDraft(result.data);
     setOrgSaved(true);
+    void refreshUser();
+  };
+
+  const handlePositionSave = async (member: OrganizationMember) => {
+    const nextPosition = (positionDrafts[member.userId] ?? '').trim();
+    const currentPosition = (member.position ?? '').trim();
+    if (nextPosition === currentPosition) return;
+    setActionError(null);
+    setBusyUserId(member.userId);
+    const res = await updateOrganizationMember(member.userId, {
+      position: nextPosition || null,
+    });
+    setBusyUserId(null);
+    if (!res.ok) {
+      setActionError(res.error);
+      setPositionDrafts((prev) => ({ ...prev, [member.userId]: member.position ?? '' }));
+      return;
+    }
+    setMembers((prev) =>
+      prev.map((item) => (item.userId === member.userId ? res.data : item))
+    );
+    setPositionDrafts((prev) => ({ ...prev, [member.userId]: res.data.position ?? '' }));
   };
 
   const handleRoleChange = async (member: OrganizationMember, nextRole: OrganizationRole) => {
@@ -269,7 +301,33 @@ export const OrganizationPage: React.FC = () => {
                 return (
                   <tr key={member.userId} className={styles.tableRow}>
                     <td className={styles.td}>
-                      <span className={styles.memberName}>{member.fullName}</span>
+                      <div className={styles.memberCell}>
+                        <span className={styles.memberName}>{member.fullName}</span>
+                        {isAdmin ? (
+                          <input
+                            type="text"
+                            className={styles.positionInput}
+                            value={positionDrafts[member.userId] ?? ''}
+                            placeholder="Должность не указана"
+                            aria-label={`Должность сотрудника ${member.fullName}`}
+                            disabled={isBusy}
+                            onChange={(e) =>
+                              setPositionDrafts((prev) => ({
+                                ...prev,
+                                [member.userId]: e.target.value,
+                              }))
+                            }
+                            onBlur={() => void handlePositionSave(member)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.currentTarget.blur();
+                              }
+                            }}
+                          />
+                        ) : member.position ? (
+                          <span className={styles.memberPosition}>{member.position}</span>
+                        ) : null}
+                      </div>
                     </td>
                     <td className={styles.td}>
                       <span className={styles.memberEmail}>{member.email}</span>
@@ -445,6 +503,7 @@ export const OrganizationPage: React.FC = () => {
                     ['Адрес', organization.address],
                     ['Реестр НОПРИЗ', organization.nrsNopriz],
                     ['Саморегулируемая организация', organization.selfRegulatoryOrganization],
+                    ['Иностранная организация', organization.isForeign ? 'Да' : 'Нет'],
                   ] as const
                 ).map(([label, value]) => (
                   <div key={label} className={styles.orgDetailsItem}>

@@ -281,11 +281,18 @@ public sealed class AdminSchemaVersionsController(
                     Domain.Common.ErrorCodes.SchemaCompileFailed,
                     "Схема загружается файлом XSD: расширение файла — .xsd."));
 
-        if (file.Length == 0 || file.Length > SchemaPackage.MaxFileBytes)
+        // [fix(audit-2026-12-26-v2)] Превышение размера XSD (>16 МБ) отдаёт 413 FILE_TOO_LARGE по контракту docs/api.md §10.3.
+        if (file.Length > SchemaPackage.MaxFileBytes)
+            return Application.Common.Result<SchemaPackageFile>.Failure(
+                Application.Common.Error.Business(
+                    Domain.Common.ErrorCodes.FileTooLarge,
+                    $"Файл схемы больше {SchemaPackage.MaxFileBytes / (1024 * 1024)} МБ."));
+
+        if (file.Length == 0)
             return Application.Common.Result<SchemaPackageFile>.Failure(
                 Application.Common.Error.Business(
                     Domain.Common.ErrorCodes.SchemaCompileFailed,
-                    $"Файл схемы пуст или больше {SchemaPackage.MaxFileBytes / (1024 * 1024)} МБ."));
+                    "Файл схемы пуст."));
 
         using var content = new MemoryStream();
         await file.CopyToAsync(content, cancellationToken);

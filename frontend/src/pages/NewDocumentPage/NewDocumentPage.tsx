@@ -26,7 +26,12 @@ export const NewDocumentPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const currentUser = useDashboardUser();
-  const isViewer = Boolean(currentUser && currentUser.role === 'Viewer' && !currentUser.isServiceAdmin);
+  const isViewer = Boolean(
+    currentUser &&
+      currentUser.role !== 'OrgAdmin' &&
+      currentUser.role !== 'Editor' &&
+      !currentUser.isServiceAdmin
+  );
 
   const numericProjectId = Number(projectIdParam);
   const locationState = location.state as LocationState;
@@ -92,7 +97,7 @@ export const NewDocumentPage: React.FC = () => {
     e.preventDefault();
     setError(null);
 
-    if (Number.isNaN(numericProjectId)) {
+    if (!Number.isInteger(numericProjectId) || numericProjectId <= 0) {
       setError('Некорректный идентификатор проекта');
       return;
     }
@@ -131,6 +136,8 @@ export const NewDocumentPage: React.FC = () => {
       setError(result.error || 'Не удалось создать пояснительную записку');
     }
   };
+
+  if (isViewer) return null;
 
   return (
     <div className={styles.container}>

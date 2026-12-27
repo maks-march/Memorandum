@@ -280,7 +280,15 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     public async Task Kinds_endpoint_lists_only_kinds_with_active_versions()
     {
         await PrepareTestDataAsync();
-        var (session, _) = await SignInAsync();
+        // [fix(audit-2026-12-26-v2)] ConclusionCode скрыта от организаций (isPublic = false),
+        // поэтому проверяем: администратору сервиса видны оба вида, а обычному пользователю — только публичный.
+        var (regularSession, _) = await SignInAsync();
+        using var regularResp = await regularSession.GetAsync("/api/v1/document-kinds");
+        Assert.Equal(HttpStatusCode.OK, regularResp.StatusCode);
+        var regularKinds = await regularResp.Content.ReadFromJsonAsync<DocumentKindHttpResponse[]>(Json);
+        Assert.DoesNotContain(regularKinds!, kind => kind.Code == "conclusion");
+
+        var (session, _) = await SignInServiceAdminAsync();
 
         using var response = await session.GetAsync("/api/v1/document-kinds");
 
@@ -350,11 +358,10 @@ public sealed class DocumentKindApiTests : IClassFixture<ApiFixture>
     {
         await PrepareTestDataAsync();
 
-        var session = await Session.StartAsync(Client);
-        var email = $"kinds-doc-{Guid.NewGuid():N}@example.ru";
-
-        await session.RegisterAsync(email, "ООО Документы видов");
-        await session.LoginAsync(email);
+        // [fix(audit-2026-12-26-v2)] Приватная схема ConclusionCode (isPublic = false) доступна только администратору сервиса.
+        var (session, _) = kind == DocumentKinds.Conclusion
+            ? await SignInServiceAdminAsync()
+            : await SignInAsync();
 
         var projectId = await CreateProjectAsync(session);
 

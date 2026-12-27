@@ -102,10 +102,21 @@ internal static class DocumentFields
 
         if (fieldId.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             yield return fieldId[prefix.Length..];
+        else
+        {
+            // [fix(audit-2026-12-26-v2)] Для кириллических/подчёркнутых корней (например «Документ.ТЭП.Площадь» в разделе «dokument»)
+            // пробуем путь без корневого префикса, аналогично DocumentXmlBuilder.
+            var firstDot = fieldId.IndexOf('.');
+            if (firstDot > 0 && firstDot < fieldId.Length - 1)
+                yield return fieldId[(firstDot + 1)..];
+        }
 
+        // [fix(audit-2026-12-26-v2)] Фолбэк на голое имя листа ограничиваем плоскими 2-сегментными путями (например tep.area -> area),
+        // чтобы глубокие вложенные поля (ObjectPart.Name) не наследовали чужое корневое поле Name.
+        var first = fieldId.IndexOf('.');
         var dot = fieldId.LastIndexOf('.');
 
-        if (dot > 0 && dot < fieldId.Length - 1)
+        if (dot > 0 && dot == first && dot < fieldId.Length - 1)
             yield return fieldId[(dot + 1)..];
     }
 
@@ -227,13 +238,26 @@ internal static class DocumentFields
 
         var stripped = containerPath;
         var prefix = sectionCode + ".";
+        var strippedSectionPrefix = false;
         if (stripped.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
             stripped = stripped[prefix.Length..];
+            strippedSectionPrefix = true;
+        }
 
         var effectiveData = UnwrapSectionRoot(data, sectionCode);
         var parts = stripped.Split('.', StringSplitOptions.RemoveEmptyEntries);
         var list = new List<JsonElement>();
         CollectContainers(effectiveData, parts, 0, list);
+
+        // [fix(audit-2026-12-26-v2)] Для кириллических/подчёркнутых корней (когда код раздела != имени корневого XML-элемента)
+        // если корневой сегмент уже развёрнут в объекте раздела, пробуем путь без parts[0].
+        if (list.Count == 0 && !strippedSectionPrefix && parts.Length > 1
+            && !TryGetPropertyIgnoreCase(effectiveData, parts[0], out _))
+        {
+            CollectContainers(effectiveData, parts[1..], 0, list);
+        }
+
         return list;
     }
 
@@ -384,7 +408,21 @@ internal static class ObjectDescriptionScope
 
         if (sectionData is { ValueKind: JsonValueKind.Object } data)
         {
-            var effective = DocumentFields.UnwrapSectionRoot(data, "Construction");
+            // [fix(audit-2026-12-26-v2)] Ищем ObjectDescription без хардкода имени корня "Construction":
+            // сначала прямо в объекте раздела, затем внутри обёрнутого корневого узла.
+            JsonElement effective = data;
+            if (!DocumentFields.TryGet(effective, "ObjectDescription", out _))
+            {
+                foreach (var prop in data.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.Object
+                        && DocumentFields.TryGet(prop.Value, "ObjectDescription", out _))
+                    {
+                        effective = prop.Value;
+                        break;
+                    }
+                }
+            }
 
             if (DocumentFields.TryGet(effective, "ObjectDescription", out var objDesc)
                 && objDesc.ValueKind == JsonValueKind.Object)

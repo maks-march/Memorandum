@@ -16,7 +16,13 @@ internal static class ApplicationPipelineExtensions
     public static WebApplication UseApiPipeline(this WebApplication app)
     {
         app.UseForwardedHeaders();
+        // [fix(audit-2026-12-26-v2)] Обработчик исключений перенесён в начало конвейера (до auth/rate-limit/antiforgery),
+        // чтобы сбои в OnValidatePrincipal и других middleware возвращали ProblemDetails с traceId; CORS включён до rate-limit.
+        app.UseApiExceptionHandler();
         app.UseRouting();
+
+        if (app.Environment.IsDevelopment())
+            app.UseCors(ServiceCollectionExtensions.DevCorsPolicy);
 
         app.UseRateLimiter();
 
@@ -24,7 +30,6 @@ internal static class ApplicationPipelineExtensions
         app.UseAuthorization();
         app.UseAntiforgery();
 
-        app.UseApiExceptionHandler();
         app.UseStatusCodePages();
 
         return app;
